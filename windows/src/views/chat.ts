@@ -23,6 +23,7 @@ const BACKEND_ERRORS: Record<string, TextKey> = {
   "oczi:quota": "chat.errQuota",
   "oczi:busy": "chat.errBusy",
   "oczi:noanswer": "chat.errNoAnswer",
+  "oczi:search": "chat.errSearch",
 };
 
 function errorText(err: unknown): string {
@@ -315,7 +316,12 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
 
     try {
       const reply = await withDeadline(Bridge.chatSend(query, context), TURN_DEADLINE_MS);
-      State.chatHistory.push({ id: nextId++, role: "assistant", content: reply.text });
+      const noticeKey = reply.notice ? BACKEND_ERRORS[reply.notice] : undefined;
+      State.chatHistory.push({
+        id: nextId++,
+        role: "assistant",
+        content: noticeKey ? `${reply.text}\n\n${t(noticeKey)}` : reply.text,
+      });
       // The picture is in the conversation now, so the chip has done its job.
       State.snip = null;
       State.stateOverride = null;

@@ -87,7 +87,12 @@ pub async fn search(provider: &str, query: &str) -> Result<Vec<Hit>, String> {
 /// internet, a fetched page is untrusted input, and it must not be able to
 /// point the app back at the machine it runs on.
 pub async fn fetch(url: &str) -> Result<String, String> {
-    let body = fetch_html(url, PAGE_BYTES).await?;
+    let body = fetch_html(url, PAGE_BYTES).await.map_err(|err| {
+        // A refused page is exactly what the user hears about second-hand ("the wiki blocked me"),
+        // so the reason belongs in the log where it can be checked.
+        crate::log::line(format!("web  fetch {url} failed: {err}"));
+        err
+    })?;
     let text = page_text(&body);
     if text.trim().is_empty() {
         return Err("The page has no readable text (it may need JavaScript).".to_string());
@@ -110,6 +115,11 @@ pub(crate) async fn fetch_html(url: &str, cap: usize) -> Result<String, String> 
     if is_private_host(&host) {
         return Err(format!("{host} to adres lokalny — nie czytam go."));
     }
+    if host_refused(&host) {
+        return Err(format!(
+            "{host} refused this client a moment ago (403). Read a different source for this."
+        ));
+    }
 
     let response = client()?
         .get(url)
@@ -118,7 +128,17 @@ pub(crate) async fn fetch_html(url: &str, cap: usize) -> Result<String, String> 
         .map_err(|e| format!("Could not open the page: {e}"))?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("The page answered {status}."));
+        // A refusal belongs to the host, not to this one address: the whole wiki answers the same
+        // way, and every retry is a round the answer does not get.
+        if status == reqwest::StatusCode::FORBIDDEN
+            || status == reqwest::StatusCode::UNAUTHORIZED
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        {
+            refuse_host(&host);
+        }
+        return Err(format!(
+            "The page answered {status}. Use another source for this question."
+        ));
     }
     let kind = response
         .headers()
@@ -233,6 +253,35 @@ fn cool_down(engine: &'static str, for_: Duration) {
         .insert(engine, Instant::now() + for_);
 }
 
+/// How long a host that refused a page is left alone. A wiki behind a WAF answers 403 to this
+/// client every single time, and asking it again costs a round while the model learns nothing:
+/// half an hour is long enough to matter inside one conversation.
+const HOST_REFUSAL: Duration = Duration::from_secs(30 * 60);
+
+fn refused_hosts() -> &'static Mutex<HashMap<String, Instant>> {
+    static CELL: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn host_refused(host: &str) -> bool {
+    let mut cell = refused_hosts().lock().unwrap_or_else(|e| e.into_inner());
+    match cell.get(host).copied() {
+        Some(until) if until > Instant::now() => true,
+        Some(_) => {
+            cell.remove(host);
+            false
+        }
+        None => false,
+    }
+}
+
+fn refuse_host(host: &str) {
+    refused_hosts()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(host.to_string(), Instant::now() + HOST_REFUSAL);
+}
+
 /// The free path: every keyless engine in turn, skipping whichever ones refused
 /// us a moment ago. Returns the first non-empty set of hits.
 async fn free_search(client: &reqwest::Client, query: &str) -> Result<Vec<Hit>, String> {
@@ -298,7 +347,7 @@ async fn duckduckgo(client: &reqwest::Client, query: &str) -> Attempt {
     if !status.is_success() {
         return Attempt::Failed(format!("answered {status}"));
     }
-    settled(parse_ddg(&html), &html)
+    settled(parse_ddg(&html), &html, query)
 }
 
 /// Bing's result page. The markup has been the same for a decade and an app
@@ -306,7 +355,7 @@ async fn duckduckgo(client: &reqwest::Client, query: &str) -> Attempt {
 /// engine.
 async fn bing(client: &reqwest::Client, query: &str) -> Attempt {
     match search_page(client, "https://www.bing.com/search", query).await {
-        Ok(html) => settled(parse_bing(&html), &html),
+        Ok(html) => settled(parse_bing(&html), &html, query),
         Err(attempt) => attempt,
     }
 }
@@ -315,7 +364,7 @@ async fn bing(client: &reqwest::Client, query: &str) -> Attempt {
 /// API wants a key; this page does not.
 async fn brave_page(client: &reqwest::Client, query: &str) -> Attempt {
     match search_page(client, "https://search.brave.com/search", query).await {
-        Ok(html) => settled(parse_brave(&html), &html),
+        Ok(html) => settled(parse_brave(&html), &html, query),
         Err(attempt) => attempt,
     }
 }
@@ -355,9 +404,35 @@ async fn search_page(client: &reqwest::Client, url: &str, query: &str) -> Result
 /// A parse that found nothing means either "no such page on the web" or "this is
 /// the engine's block page". Only the second is worth a cooldown, so the body is
 /// read for the words those pages carry.
-fn settled(hits: Vec<Hit>, html: &str) -> Attempt {
-    if !hits.is_empty() {
-        return Attempt::Hits(hits);
+/// Keeps a result set only when it is about the query. Bing answers a client it does not
+/// recognise with a page of unrelated results (a question about a game comes back as Microsoft
+/// Project), and handing that to the model is worse than telling it nothing was found.
+fn settled(hits: Vec<Hit>, html: &str, query: &str) -> Attempt {
+    let words: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 4)
+        .map(|word| word.to_lowercase())
+        .collect();
+    let relevant: Vec<Hit> = if words.is_empty() {
+        hits
+    } else {
+        // One shared word is not enough: a page about Microsoft Project also carries "project".
+        // Two of them, or every word of a one-word query, is what "about the query" looks like.
+        let needed = words.len().min(2);
+        hits.into_iter()
+            .filter(|hit| {
+                let shared = words
+                    .iter()
+                    .filter(|word| {
+                        find_ci(&hit.title, word).is_some() || find_ci(&hit.snippet, word).is_some()
+                    })
+                    .count();
+                shared >= needed
+            })
+            .collect()
+    };
+    if !relevant.is_empty() {
+        return Attempt::Hits(relevant);
     }
     match blocked_marker(html) {
         Some(why) => Attempt::Blocked(why.to_string()),
@@ -990,14 +1065,50 @@ mod tests {
     /// word that says so. This is the case that has to cool the engine down — an
     /// empty page without it is a query that simply found nothing.
     #[test]
+    fn a_host_that_refused_is_left_alone() {
+        assert!(!host_refused("pzwiki.test"));
+        refuse_host("pzwiki.test");
+        assert!(host_refused("pzwiki.test"));
+        // Another host is unaffected: only the one that said no is skipped.
+        assert!(!host_refused("projectzomboid.test"));
+    }
+
+    #[test]
     fn a_block_page_cools_the_engine_down_and_an_empty_one_does_not() {
-        match settled(Vec::new(), "<html><body>No results found for that query.</body></html>") {
+        let query = "euro exchange rate today";
+        match settled(
+            Vec::new(),
+            "<html><body>No results found for that query.</body></html>",
+            query,
+        ) {
             Attempt::Empty => {}
             _ => panic!("an empty answer with no block word must not cool anything down"),
         }
-        match settled(Vec::new(), "<html><h1>Please solve this CAPTCHA</h1></html>") {
+        match settled(Vec::new(), "<html><h1>Please solve this CAPTCHA</h1></html>", query) {
             Attempt::Blocked(_) => {}
             _ => panic!("a captcha page must be reported as a block"),
+        }
+    }
+
+    /// Bing serves a page of unrelated results to a client it does not recognise: the answer to
+    /// "project zomboid oven temperature" came back as Microsoft Project. Those must not reach
+    /// the model as sources.
+    #[test]
+    fn results_about_something_else_are_not_results() {
+        let hit = |title: &str| Hit {
+            title: title.to_string(),
+            url: "https://example.com".to_string(),
+            snippet: String::new(),
+        };
+        let hits = vec![hit("Install Project | Microsoft Support"), hit("Project Zomboid oven guide")];
+        match settled(hits, "", "project zomboid oven temperature") {
+            Attempt::Hits(hits) => assert_eq!(hits.len(), 1),
+            _ => panic!("the one result about the query was thrown away with the rest"),
+        }
+        let junk = vec![hit("Microsoft Project"), hit("project.microsoft.com")];
+        match settled(junk, "", "project zomboid oven temperature") {
+            Attempt::Empty => {}
+            _ => panic!("a page about something else must not count as an answer"),
         }
     }
 
