@@ -2,6 +2,15 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.22 — 2026-11-29
+
+**Gdy nic nie da się sprawdzić w sieci, odpowiedź mówi to wprost i podaje, co zmienić, zamiast zmyślać szczegóły z pamięci modelu.**
+
+- Wyniki, które nie dotyczą pytania, są odrzucane. Bing podaje klientowi, którego nie zna, stronę o czymś zupełnie innym, a to trafiało do modelu jako „źródła".
+- Strona, która raz odmówiła (403), jest omijana przez pół godziny, więc tura nie traci rund na to samo wiki.
+- Pod odpowiedzią pojawia się zdanie, że wyszukiwarki nie odpowiadają i że naprawia się to w Ustawieniach: wybór Brave albo Tavily i klucz do niego.
+- Odmowa strony i błąd wyszukiwania są w logu, zamiast docierać do użytkownika jako zagadka.
+
 ## 0.5.21 — 2026-11-28
 
 **Pytanie idzie najpierw do wyszukiwarki, więc odpowiedź o grze, programie czy wersji stoi na tym, co model przeczytał, a nie na pamięci.**

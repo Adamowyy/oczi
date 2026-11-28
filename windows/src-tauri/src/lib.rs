@@ -1485,6 +1485,35 @@ pub fn run() {
         return;
     }
 
+    // One page through the same fetch the model's tool calls, and the first of its text: a wiki
+    // that answers 403 to this client is a fact to read here rather than off a card.
+    if let Some(url) = flag_value("--fetch") {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("async runtime");
+        match runtime.block_on(web::fetch(&url)) {
+            Ok(text) => println!("{}", text.chars().take(1500).collect::<String>()),
+            Err(err) => println!("fetch: {err}"),
+        }
+        return;
+    }
+
+    // One search through the same backends and parsers the model's tool calls, printed as the
+    // hits the model would read: a backend that answers a consent page shows up here first.
+    if let Some(query) = flag_value("--search") {
+        let settings = settings::load();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("async runtime");
+        match runtime.block_on(web::search(&settings.search_provider, &query)) {
+            Ok(hits) => println!("{}", web::format_hits(&hits)),
+            Err(err) => println!("search: {err}"),
+        }
+        return;
+    }
+
     // One question through the same `send` the card calls, printed to stdout: a chat answer can
     // be tried without opening an island or typing into one.
     if let Some(query) = flag_value("--chat") {
@@ -1504,7 +1533,12 @@ pub fn run() {
             language: &settings.language,
         };
         match runtime.block_on(deepseek::send(&chat, options, query, None, None)) {
-            Ok(reply) => println!("{}", reply.text),
+            Ok(reply) => {
+                println!("{}", reply.text);
+                if let Some(notice) = reply.notice {
+                    println!("notice: {notice}");
+                }
+            }
             Err(err) => println!("chat: {err}"),
         }
         return;
