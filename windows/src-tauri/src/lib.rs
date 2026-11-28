@@ -1485,6 +1485,31 @@ pub fn run() {
         return;
     }
 
+    // One question through the same `send` the card calls, printed to stdout: a chat answer can
+    // be tried without opening an island or typing into one.
+    if let Some(query) = flag_value("--chat") {
+        let settings = settings::load();
+        let chat = Chat::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("async runtime");
+        let options = Options {
+            model: &settings.model,
+            thinking: settings.thinking,
+            llm: &settings.provider,
+            web: settings.web_search,
+            provider: &settings.search_provider,
+            terminal: false,
+            language: &settings.language,
+        };
+        match runtime.block_on(deepseek::send(&chat, options, query, None, None)) {
+            Ok(reply) => println!("{}", reply.text),
+            Err(err) => println!("chat: {err}"),
+        }
+        return;
+    }
+
     // The debloat list, without a window: what the catalogue is willing to offer, read from
     // Windows right now — the same enumeration the window draws.
     if std::env::args().any(|arg| arg == "--debloat") {

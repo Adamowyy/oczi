@@ -2,6 +2,13 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.21 — 2026-11-28
+
+**Pytanie idzie najpierw do wyszukiwarki, więc odpowiedź o grze, programie czy wersji stoi na tym, co model przeczytał, a nie na pamięci.**
+
+- Pierwsza runda takiego pytania to wymuszone `web_search`: „jak", „czy", „co się zmieniło w wersji 42" nie kończą się już odpowiedzią z danych sprzed dwóch lat.
+- Prośba o zrobienie czegoś, na przykład otwarcie programu albo ustawienie przypomnienia, wyszukiwarki nie rusza i odpowiada tak szybko jak wcześniej.
+
 ## 0.5.20 — 2026-11-28
 
 **Odpowiedzi DeepSeeka trzymają się bliżej tego, co da się sprawdzić, a myślenie nie zjada już końca odpowiedzi.**
