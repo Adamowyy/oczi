@@ -2,6 +2,13 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.20 — 2026-11-28
+
+**Odpowiedzi DeepSeeka trzymają się bliżej tego, co da się sprawdzić, a myślenie nie zjada już końca odpowiedzi.**
+
+- Tura bez myślenia prosi model o mniejszą losowość (0,3 zamiast domyślnej 1,0), więc rzadziej dorzuca szczegół, którego nie ma z czego potwierdzić.
+- Z włączonym myśleniem odpowiedź ma 32 tys. tokenów zamiast 8 tys. Wcześniej rozumowanie zabierało miejsce na samą odpowiedź i ucinało ją w połowie.
+
 ## 0.5.19 — 2026-11-28
 
 **Przypomnienia czekają na Twoje „Jasne", a prawy klik nie otwiera już menu przeglądarki.**

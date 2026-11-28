@@ -11,6 +11,14 @@ use crate::providers::{self, Provider};
 use crate::secrets;
 
 const MAX_TOKENS: u32 = 8192;
+/// A thinking turn spends part of the budget on the reasoning itself, and DeepSeek's own
+/// default there is 64K — the same 8K cap would cut the conclusion off to save room for
+/// the thinking that produced it.
+const MAX_TOKENS_THINKING: u32 = 32_768;
+/// DeepSeek samples at 1.0 unless told otherwise: a two-line answer has no room to check a
+/// detail it invented, so the turn asks for focus instead of variety. Ignored in thinking
+/// mode, which is why it is only sent when thinking is off.
+const TEMPERATURE: f32 = 0.3;
 /// Text and code files are inlined; anything larger is skipped.
 const MAX_INLINE_TEXT: u64 = 1_000_000;
 /// Images travel as real image blocks, like screenshots do. Above this the file
@@ -960,6 +968,17 @@ pub(crate) async fn latency_probe() {
     }
 }
 
+/// The sampling knobs every request carries. Three bodies are built here — the turn, the
+/// forced final answer and the latency probe — and a turn must not sample differently
+/// depending on which one asked for it.
+fn tune(body: &mut Value, provider: &Provider, thinking: bool) {
+    body["max_tokens"] = json!(if thinking { MAX_TOKENS_THINKING } else { MAX_TOKENS });
+    if !thinking {
+        body["temperature"] = json!(TEMPERATURE);
+    }
+    providers::apply_reasoning(body, provider, thinking);
+}
+
 /// One chat turn. With web or terminal access on this is a small agent loop:
 /// the model asks, the app performs the lookup, the result returns as a message.
 pub async fn send(
@@ -1035,15 +1054,14 @@ pub async fn send(
         let thinking = options.thinking;
         let mut body = json!({
             "model": model,
-            "max_tokens": MAX_TOKENS,
             "stream": false,
             "messages": messages.clone(),
         });
-        // Sent explicitly rather than left to the server default: DeepSeek's flash model
-        // thinks by default and Gemini falls back to its own level, both of which are the
-        // wrong default for a two-second glance from the notch. Each provider has its own
-        // field for this — see `providers::apply_reasoning`.
-        providers::apply_reasoning(&mut body, provider, thinking);
+        // max_tokens, temperature and the reasoning field all come from `tune`: sent
+        // explicitly rather than left to the server default, because DeepSeek's flash model
+        // thinks by default and Gemini falls back to its own level, both wrong for a
+        // two-second glance from the notch.
+        tune(&mut body, provider, thinking);
         // With the tools gone, say so in words as well: a model that keeps
         // reaching for them otherwise spends the round writing a call it cannot
         // make instead of the answer that is wanted.
@@ -1069,9 +1087,11 @@ pub async fn send(
             }
         }
 
+        let temp = if thinking { "off".to_string() } else { TEMPERATURE.to_string() };
         crate::log::line(format!(
-            "chat  send provider={} model={model} thinking={thinking} tools={with_tools} round={round} msgs={} body={}B",
+            "chat  send provider={} model={model} thinking={thinking} temp={temp} max={} tools={with_tools} round={round} msgs={} body={}B",
             provider.id,
+            body["max_tokens"].as_u64().unwrap_or(0),
             messages.len(),
             body.to_string().len()
         ));
@@ -1210,11 +1230,10 @@ async fn answer_now(key: &str, options: Options<'_>, messages: &[Value]) -> Opti
     let provider = providers::get(options.llm);
     let mut body = json!({
         "model": options.model,
-        "max_tokens": MAX_TOKENS,
         "stream": false,
         "messages": asked,
     });
-    providers::apply_reasoning(&mut body, provider, options.thinking);
+    tune(&mut body, provider, options.thinking);
     crate::log::line("chat  final answer attempt, no tools".to_string());
     let response = call_with_retry(key, &body, provider).await.ok()?;
     let content = response
@@ -1616,6 +1635,29 @@ fn file_context(name: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_samples_for_focus_and_a_thinking_turn_keeps_its_budget() {
+        let mut plain = json!({});
+        tune(&mut plain, &providers::DEEPSEEK, false);
+        assert_eq!(plain["temperature"], json!(TEMPERATURE));
+        assert_eq!(plain["max_tokens"], json!(MAX_TOKENS));
+        assert_eq!(plain["thinking"]["type"], json!("disabled"));
+
+        // DeepSeek ignores temperature in thinking mode, and a cap of 8K would spend the
+        // answer's room on the reasoning that produced it.
+        let mut thinking = json!({});
+        tune(&mut thinking, &providers::DEEPSEEK, true);
+        assert!(thinking.get("temperature").is_none());
+        assert_eq!(thinking["max_tokens"], json!(MAX_TOKENS_THINKING));
+        assert_eq!(thinking["thinking"]["type"], json!("enabled"));
+
+        // Gemini takes the same knobs and still answers at its cheapest level.
+        let mut gemini = json!({});
+        tune(&mut gemini, &providers::GEMINI, false);
+        assert_eq!(gemini["temperature"], json!(TEMPERATURE));
+        assert_eq!(gemini["reasoning_effort"], json!("minimal"));
+    }
 
     #[test]
     fn a_model_that_just_refused_is_skipped_on_the_next_call() {
