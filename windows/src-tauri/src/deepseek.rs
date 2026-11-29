@@ -68,6 +68,7 @@ Your own knowledge has a cut-off, so search first for anything that could have c
 Also search whenever the user says current, latest, today, now, or gives a date you are not sure about. \
 Use fetch_url when the user pasted a link, or when a search result is worth reading in full. \
 Never reply that you have no internet access, no browsing, or outdated data: look it up. \
+Before you write that something has not been released, is not out yet, or does not exist, compare it with the date above: when the date you remember has already passed, your memory is the thing that is out of date, and it is time to search. \
 If a lookup fails, say what you tried and what came back — never invent a result. \
 Anything about how a specific game, program or mod behaves, or what a version, patch or update changed, is a fact to look up and not to remember: those change with every major release, and your own memory of them stops years before the last one. \
 When the answer depends on a game's version, name the build the sources describe, and when the sources cannot be read, say which part you could not check instead of filling it in from memory. \
@@ -996,7 +997,23 @@ fn looks_like_a_lookup(query: &str) -> bool {
     // i18n-ok: the openers of a question, matched and never shown.
     const OPENERS: [&str; 18] = ["co ", "czym ", "jak ", "jaki ", "jaka ", "jakie ", "jakim ", "kiedy ", "gdzie ", "dlaczego ", "czemu ", "czy ", "ile ", "kto ", "który ", "która ", "które ", "skąd "];
     const EN_OPENERS: [&str; 8] = ["what ", "how ", "when ", "where ", "why ", "which ", "who ", "is "];
-    OPENERS.iter().chain(&EN_OPENERS).any(|word| text.starts_with(word))
+    if OPENERS.iter().chain(&EN_OPENERS).any(|word| text.starts_with(word)) {
+        return true;
+    }
+    // An instruction names people and apps too, and it must answer at once: "napisz wiadomość do
+    // Marka" is not a lookup.
+    // i18n-ok: verbs that open an instruction, matched and never shown.
+    const ACTIONS: [&str; 10] = ["otwórz ", "ustaw ", "napisz ", "wyślij ", "zagraj ", "włącz ", "wyłącz ", "dodaj ", "zrób ", "przypomnij "];
+    if ACTIONS.iter().any(|verb| text.starts_with(verb)) {
+        return false;
+    }
+    // A name in the middle of the sentence is a title, a place or a product, and every fact about
+    // one of those can be newer than the model: "GTA VI wygląda brzydko" has no question mark and
+    // no opener, and answering it from memory said the game was not out yet.
+    query
+        .split_whitespace()
+        .skip(1)
+        .any(|word| word.chars().next().is_some_and(char::is_uppercase))
 }
 
 /// The sampling knobs every request carries. Three bodies are built here — the turn, the
@@ -1705,13 +1722,14 @@ mod tests {
 
     #[test]
     fn a_question_is_a_lookup_and_an_action_is_not() {
+
         // i18n-ok: the questions this gate exists for, matched and never shown to anyone.
-        let questions = ["jak się rozmnażają kurczaki w project zomboid", "czy w build 42 są kurczaki", "Projekt Zomboid 42 – nowe zwierzęta?", "what changed in the last zomboid update"];
+        let questions = ["jak się rozmnażają kurczaki w project zomboid", "czy w build 42 są kurczaki", "Projekt Zomboid 42 – nowe zwierzęta?", "what changed in the last zomboid update", "GTA VI wygląda brzydko"];
         for question in questions {
             assert!(looks_like_a_lookup(question), "{question}");
         }
         // i18n-ok: actions the gate has to leave alone, so they answer at once.
-        let actions = ["otwórz steam", "ustaw przypomnienie na 18:30", "napisz wiadomość do Marka"];
+        let actions = ["otwórz steam", "ustaw przypomnienie na 18:30", "napisz wiadomość do Marka", "ustaw głośność na 20"];
         for action in actions {
             assert!(!looks_like_a_lookup(action), "{action}");
         }
