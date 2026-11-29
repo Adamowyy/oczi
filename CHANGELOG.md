@@ -4,7 +4,7 @@ All notable changes to **Oczi** are recorded here.
 
 ## 0.5.22 — 2026-11-29
 
-**Wyszukiwanie jest podstawą odpowiedzi: wyniki niosą treść strony, źródła są oceniane tak samo w każdym trybie, a gdy nic nie da się sprawdzić, odpowiedź mówi to wprost i podaje, co zmienić. Zastępuje wydania 0.5.22–0.5.26.**
+**Wyszukiwanie jest podstawą odpowiedzi: wyniki niosą treść strony, źródła są oceniane tak samo w każdym trybie, a gdy nic nie da się sprawdzić, odpowiedź mówi to wprost i podaje, co zmienić.**
 
 - Wynik wyszukiwania zawiera teraz treść strony, nie sam nagłówek, więc odpowiedź stoi na tym, co źródło naprawdę mówi. Stronę pobiera dostawca wyników, więc blokada 403 po stronie serwisu nie przeszkadza.
 - Wyniki bez związku z pytaniem są odrzucane, strony z gotowymi odpowiedziami odsiewane, a źródła oficjalne i społecznościowe idą pierwsze — w każdym trybie: Tavily, Brave i darmowych silnikach.
