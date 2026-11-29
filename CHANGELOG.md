@@ -4,43 +4,16 @@ All notable changes to **Oczi** are recorded here.
 
 ## 0.5.26 — 2026-11-29
 
-**Zdanie z tytułem w środku jest sprawdzane w sieci, nawet bez znaku zapytania; polecenie akcji nadal odpowiada od razu.**
+**Wyszukiwanie jest podstawą odpowiedzi: wyniki niosą treść strony, źródła są oceniane tak samo w każdym trybie, a gdy nic nie da się sprawdzić, odpowiedź mówi to wprost i podaje, co zmienić. Zastępuje wydania 0.5.22–0.5.25.**
 
-- „GTA VI wygląda brzydko" jest teraz pytaniem do sprawdzenia, a nie do odpowiedzi z pamięci — wcześniej wychodziło z tego „gra jeszcze nie wyszła", choć wyszła 19 listopada.
-- Model ma wprost porównać datę z pierwszej linii promptu z tym, co pamięta, zanim napisze, że czegoś nie ma albo jeszcze nie wyszło.
-- Polecenia typu „napisz wiadomość do Marka" nie uruchamiają wyszukiwania, bo nazwa w środku zdania nie czyni z nich pytania.
-
-## 0.5.25 — 2026-11-29
-
-**Ten sam odsiew źródeł w każdym trybie wyszukiwania, a przy samych nagłówkach model musi przeczytać stronę.**
-
-- Filtr farm odpowiedzi i pierwszeństwo wiki działają też na Brave i na darmowych silnikach, nie tylko na Tavily.
-- Gdy wyniki to same nagłówki (DuckDuckGo, Bing, Brave), model dostaje polecenie, by przed odpowiedzią przeczytał co najmniej jedną stronę i przyznał się do tego, czego nie przeczytał.
-
-## 0.5.24 — 2026-11-29
-
-**Wynik wyszukiwania niesie teraz treść strony, nie sam nagłówek — a strony, które zmyślają, są odsiewane.**
-
-- Tavily proszony jest o pełny tekst wyników w Markdownie, więc model czyta, co wiki naprawdę mówi, zamiast zgadywać z dwuliniowego opisu. Omija to też blokadę 403: stronę pobiera Tavily.
-- Farmy odpowiedzi (Facebook, portale z podsumowaniami wideo) wypadają z wyników, a wiki graczy i blog twórców idą na początek.
-- Prompt rozdziela grę od modów: mod dodający łuki jest dowodem, że łuków brakuje, a nie że są.
-
-## 0.5.23 — 2026-11-29
-
-**Klucz do Brave albo Tavily znów da się zapisać — wcześniej zapis po cichu nic nie robił, a kropka przy polu zostawała żółta.**
-
-- Pole klucza przyjmuje teraz wartość i pokazuje zieloną kropkę; po ponownym otwarciu Ustawień w polu jest „zapisany".
-- Gdy zapis się nie uda, pod polem pojawia się powód, zamiast samej żółtej kropki.
-- Test pilnuje, żeby każdy backend wyszukiwania oferowany w Ustawieniach miał swoje miejsce w magazynie kluczy.
-
-## 0.5.22 — 2026-11-29
-
-**Gdy nic nie da się sprawdzić w sieci, odpowiedź mówi to wprost i podaje, co zmienić, zamiast zmyślać szczegóły z pamięci modelu.**
-
-- Wyniki, które nie dotyczą pytania, są odrzucane. Bing podaje klientowi, którego nie zna, stronę o czymś zupełnie innym, a to trafiało do modelu jako „źródła".
-- Strona, która raz odmówiła (403), jest omijana przez pół godziny, więc tura nie traci rund na to samo wiki.
-- Pod odpowiedzią pojawia się zdanie, że wyszukiwarki nie odpowiadają i że naprawia się to w Ustawieniach: wybór Brave albo Tavily i klucz do niego.
-- Odmowa strony i błąd wyszukiwania są w logu, zamiast docierać do użytkownika jako zagadka.
+- Wynik wyszukiwania zawiera teraz treść strony, nie sam nagłówek, więc odpowiedź stoi na tym, co źródło naprawdę mówi. Stronę pobiera dostawca wyników, więc blokada 403 po stronie serwisu nie przeszkadza.
+- Wyniki bez związku z pytaniem są odrzucane, strony z gotowymi odpowiedziami odsiewane, a źródła oficjalne i społecznościowe idą pierwsze — w każdym trybie: Tavily, Brave i darmowych silnikach.
+- Gdy wyniki to same nagłówki, model ma przed odpowiedzią przeczytać stronę i przyznać się do tego, czego nie przeczytał.
+- Strona, która raz odmówiła (403), jest omijana przez pół godziny, żeby tura nie traciła rund na to samo.
+- Gdy żadne źródło nie odpowiedziało, pod odpowiedzią pojawia się zdanie, że wyszukiwarki nie odpowiadają, i wskazówka: Brave albo Tavily w Ustawieniach plus klucz.
+- Zdanie z nazwą własną jest sprawdzane w sieci nawet bez znaku zapytania, a polecenia akcji odpowiadają od razu. Model porównuje datę z promptu z tym, co pamięta, zanim napisze, że czegoś jeszcze nie ma.
+- Klucz do Brave albo Tavily znów da się zapisać; nieudany zapis pokazuje powód, zamiast zostawiać żółtą kropkę.
+- Odmowy stron i błędy wyszukiwania trafiają do logu.
 
 ## 0.5.21 — 2026-11-28
 
