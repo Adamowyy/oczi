@@ -205,6 +205,12 @@ pub fn format_hits(hits: &[Hit]) -> String {
     // `String::truncate` panics off a char boundary, and these snippets are
     // frequently Polish.
     truncate_chars(&mut out, 6_000);
+    // A backend that only returns headlines (DuckDuckGo, Bing, Brave) leaves the model guessing
+    // from titles, which is how a forum question becomes an answer. Say that the pages are unread.
+    let body_chars: usize = hits.iter().map(|hit| hit.snippet.chars().count()).sum();
+    if !hits.is_empty() && body_chars / hits.len() < 300 {
+        out.push_str("These are headlines only. Read at least one page with fetch_url before you answer, and say what you could not read.\n");
+    }
     out
 }
 
@@ -431,6 +437,7 @@ async fn search_page(client: &reqwest::Client, url: &str, query: &str) -> Result
 /// recognise with a page of unrelated results (a question about a game comes back as Microsoft
 /// Project), and handing that to the model is worse than telling it nothing was found.
 fn settled(hits: Vec<Hit>, html: &str, query: &str) -> Attempt {
+    let hits = tidy(hits);
     let words: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| word.chars().count() >= 4)
@@ -516,11 +523,10 @@ async fn brave(client: &reqwest::Client, key: &str, query: &str) -> Result<Vec<H
                             .unwrap_or_default(),
                     })
                 })
-                .take(SEARCH_RESULTS)
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    Ok(hits)
+    Ok(tidy(hits).into_iter().take(SEARCH_RESULTS).collect())
 }
 
 async fn tavily(client: &reqwest::Client, key: &str, query: &str) -> Result<Vec<Hit>, String> {
@@ -1096,6 +1102,21 @@ mod tests {
     /// The page DuckDuckGo serves once it has had enough: no results, and the
     /// word that says so. This is the case that has to cool the engine down — an
     /// empty page without it is a query that simply found nothing.
+    /// DuckDuckGo, Bing and Brave return descriptions, so the model has to be told the pages were
+    /// not read; Tavily returns the body and needs no nudge.
+    #[test]
+    fn headlines_alone_ask_for_a_page_read() {
+        let hit = |snippet: &str| Hit {
+            title: "Project Zomboid B42".to_string(),
+            url: "https://pzwiki.net/wiki/Build_42".to_string(),
+            snippet: snippet.to_string(),
+        };
+        assert!(format_hits(&[hit("short line")]).contains("headlines only"));
+        let body = "x".repeat(900);
+        assert!(!format_hits(&[hit(&body)]).contains("headlines only"));
+        assert!(!format_hits(&[]).contains("headlines only"));
+    }
+
     /// A Facebook answer farm said outright that vanilla B42 has craftable bows; the wiki and the
     /// developer's blog say it does not. Order and filtering decide which one the model reads.
     #[test]

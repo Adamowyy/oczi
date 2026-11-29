@@ -2,6 +2,13 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.25 — 2026-11-29
+
+**Ten sam odsiew źródeł w każdym trybie wyszukiwania, a przy samych nagłówkach model musi przeczytać stronę.**
+
+- Filtr farm odpowiedzi i pierwszeństwo wiki działają też na Brave i na darmowych silnikach, nie tylko na Tavily.
+- Gdy wyniki to same nagłówki (DuckDuckGo, Bing, Brave), model dostaje polecenie, by przed odpowiedzią przeczytał co najmniej jedną stronę i przyznał się do tego, czego nie przeczytał.
+
 ## 0.5.24 — 2026-11-29
 
 **Wynik wyszukiwania niesie teraz treść strony, nie sam nagłówek — a strony, które zmyślają, są odsiewane.**
