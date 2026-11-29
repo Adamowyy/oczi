@@ -18,6 +18,29 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// Results handed to the model per search. Enough to cross-check, few enough
 /// that the tool result stays a paragraph rather than a page.
 const SEARCH_RESULTS: usize = 6;
+/// How much of a result's page body travels with it. Enough for a wiki table or a paragraph
+/// that settles the question, short enough that six results still fit one request.
+const PAGE_IN_SNIPPET: usize = 1200;
+/// Hosts that answer a question about a game by inventing the answer. They rank high for exactly
+/// the queries where being wrong is expensive, and one of them states outright that vanilla B42
+/// has craftable bows — which the game does not.
+const JUNK_HOSTS: [&str; 6] = [
+    "facebook.com",
+    "vortexgaming.io",
+    "quora.com",
+    "answers.com",
+    "pinterest.",
+    "linkedin.com",
+];
+/// The player wiki and the developer's own blog. When they are in the results they lead, because
+/// everything else is a summary of them with mistakes added.
+const CANON_HOSTS: [&str; 2] = ["pzwiki.net", "projectzomboid.com"];
+
+fn tidy(mut hits: Vec<Hit>) -> Vec<Hit> {
+    hits.retain(|hit| !JUNK_HOSTS.iter().any(|junk| hit.url.contains(junk)));
+    hits.sort_by_key(|hit| !CANON_HOSTS.iter().any(|canon| hit.url.contains(canon)));
+    hits
+}
 /// A page is read into at most this much text; the model does not need the
 /// footer, and the body has to stay small enough to send back.
 const PAGE_CHARS: usize = 12_000;
@@ -506,7 +529,8 @@ async fn tavily(client: &reqwest::Client, key: &str, query: &str) -> Result<Vec<
         .json(&serde_json::json!({
             "api_key": key,
             "query": query,
-            "search_depth": "basic",
+            "search_depth": "advanced",
+            "include_raw_content": "markdown",
             "max_results": SEARCH_RESULTS,
         }))
         .send()
@@ -527,23 +551,31 @@ async fn tavily(client: &reqwest::Client, key: &str, query: &str) -> Result<Vec<
             items
                 .iter()
                 .filter_map(|item| {
+                    let lead = item.get("content").and_then(Value::as_str).unwrap_or("");
+                    let page = item.get("raw_content").and_then(Value::as_str).unwrap_or("");
+                    // A snippet is two lines of marketing, often a question rather than an
+                    // answer ("are there bows in B42?"). The page body is what says whether
+                    // there are any, and Tavily fetches it from its own side, so the wiki that
+                    // refuses this client still gets read.
+                    let snippet = if page.is_empty() {
+                        lead.chars().take(400).collect()
+                    } else {
+                        format!(
+                            "{}\n\n{}",
+                            lead.chars().take(300).collect::<String>(),
+                            page.chars().take(PAGE_IN_SNIPPET).collect::<String>()
+                        )
+                    };
                     Some(Hit {
                         title: item.get("title")?.as_str()?.to_string(),
                         url: item.get("url")?.as_str()?.to_string(),
-                        snippet: item
-                            .get("content")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .chars()
-                            .take(400)
-                            .collect(),
+                        snippet,
                     })
                 })
-                .take(SEARCH_RESULTS)
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    Ok(hits)
+    Ok(tidy(hits).into_iter().take(SEARCH_RESULTS).collect())
 }
 
 fn api_error(body: &Value) -> String {
@@ -1064,6 +1096,24 @@ mod tests {
     /// The page DuckDuckGo serves once it has had enough: no results, and the
     /// word that says so. This is the case that has to cool the engine down — an
     /// empty page without it is a query that simply found nothing.
+    /// A Facebook answer farm said outright that vanilla B42 has craftable bows; the wiki and the
+    /// developer's blog say it does not. Order and filtering decide which one the model reads.
+    #[test]
+    fn the_wiki_leads_and_the_answer_farm_is_dropped() {
+        let hit = |url: &str| Hit {
+            title: url.to_string(),
+            url: url.to_string(),
+            snippet: String::new(),
+        };
+        let tidied = tidy(vec![
+            hit("https://www.facebook.com/fb-answers/project-zomboid-bow"),
+            hit("https://www.reddit.com/r/projectzomboid/comments/x"),
+            hit("https://pzwiki.net/wiki/Build_42.20.0"),
+        ]);
+        assert_eq!(tidied.len(), 2);
+        assert!(tidied[0].url.contains("pzwiki.net"));
+    }
+
     /// The store refuses any key it was not told about, and the row only turned yellow, so a
     /// backend offered in the settings window could not hold a key at all.
     #[test]

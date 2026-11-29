@@ -2,6 +2,14 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.24 — 2026-11-29
+
+**Wynik wyszukiwania niesie teraz treść strony, nie sam nagłówek — a strony, które zmyślają, są odsiewane.**
+
+- Tavily proszony jest o pełny tekst wyników w Markdownie, więc model czyta, co wiki naprawdę mówi, zamiast zgadywać z dwuliniowego opisu. Omija to też blokadę 403: stronę pobiera Tavily.
+- Farmy odpowiedzi (Facebook, portale z podsumowaniami wideo) wypadają z wyników, a wiki graczy i blog twórców idą na początek.
+- Prompt rozdziela grę od modów: mod dodający łuki jest dowodem, że łuków brakuje, a nie że są.
+
 ## 0.5.23 — 2026-11-29
 
 **Klucz do Brave albo Tavily znów da się zapisać — wcześniej zapis po cichu nic nie robił, a kropka przy polu zostawała żółta.**
