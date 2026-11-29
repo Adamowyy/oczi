@@ -4,7 +4,7 @@
 //
 
 
-import { readFileSync, mkdirSync, copyFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, mkdirSync, copyFileSync, readdirSync, statSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,7 +37,19 @@ const rolling = join(outDir, "Oczi-Windows-setup.exe");
 copyFileSync(built, versioned);
 copyFileSync(built, rolling);
 
+// Every build used to leave its installer behind, so the folder filled up and the one worth
+// running stopped being obvious. Only the current version and the rolling copy stay.
+let cleared = 0;
+for (const file of readdirSync(outDir)) {
+  if (!/^Oczi-Windows.*-setup\.exe$/.test(file)) continue;
+  const full = join(outDir, file);
+  if (full === versioned || full === rolling) continue;
+  rmSync(full);
+  cleared += 1;
+}
+
 const mb = (statSync(versioned).size / 1024 / 1024).toFixed(2);
 console.log(`\n  Installer ready — ${mb} MB\n`);
 console.log(`  ${versioned}`);
-console.log(`  ${rolling}\n`);
+console.log(`  ${rolling}`);
+if (cleared > 0) console.log(`  cleared ${cleared} older installer(s)\n`);
