@@ -2423,7 +2423,7 @@ dependencies = [
 
 [[package]]
 name = "oczi"
-version = "0.5.26"
+version = "0.5.22"
 dependencies = [
  "keyring",
  "png 0.17.16",
