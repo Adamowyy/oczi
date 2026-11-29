@@ -2,6 +2,14 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.26 — 2026-11-29
+
+**Zdanie z tytułem w środku jest sprawdzane w sieci, nawet bez znaku zapytania; polecenie akcji nadal odpowiada od razu.**
+
+- „GTA VI wygląda brzydko" jest teraz pytaniem do sprawdzenia, a nie do odpowiedzi z pamięci — wcześniej wychodziło z tego „gra jeszcze nie wyszła", choć wyszła 19 listopada.
+- Model ma wprost porównać datę z pierwszej linii promptu z tym, co pamięta, zanim napisze, że czegoś nie ma albo jeszcze nie wyszło.
+- Polecenia typu „napisz wiadomość do Marka" nie uruchamiają wyszukiwania, bo nazwa w środku zdania nie czyni z nich pytania.
+
 ## 0.5.25 — 2026-11-29
 
 **Ten sam odsiew źródeł w każdym trybie wyszukiwania, a przy samych nagłówkach model musi przeczytać stronę.**
