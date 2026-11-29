@@ -2,6 +2,14 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.23 — 2026-11-29
+
+**Klucz do Brave albo Tavily znów da się zapisać — wcześniej zapis po cichu nic nie robił, a kropka przy polu zostawała żółta.**
+
+- Pole klucza przyjmuje teraz wartość i pokazuje zieloną kropkę; po ponownym otwarciu Ustawień w polu jest „zapisany".
+- Gdy zapis się nie uda, pod polem pojawia się powód, zamiast samej żółtej kropki.
+- Test pilnuje, żeby każdy backend wyszukiwania oferowany w Ustawieniach miał swoje miejsce w magazynie kluczy.
+
 ## 0.5.22 — 2026-11-29
 
 **Gdy nic nie da się sprawdzić w sieci, odpowiedź mówi to wprost i podaje, co zmienić, zamiast zmyślać szczegóły z pamięci modelu.**

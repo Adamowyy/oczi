@@ -23,6 +23,10 @@ pub const KNOWN_KEYS: &[&str] = &[
     "ggdeals-api-key",
     "ggdeals-region",
     "calcom-api-key",
+    // The two keyed search backends. Missing here, a saved key was refused and the row just
+    // stayed yellow with nothing said.
+    "brave-api-key",
+    "tavily-api-key",
 ];
 
 fn entry(key: &str) -> Option<Entry> {

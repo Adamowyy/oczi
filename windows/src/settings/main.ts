@@ -201,6 +201,7 @@ function secretRow(field: SecretField, present: Record<string, boolean>): HTMLEl
   }
   const saveBtn = h("button", { text: t("set.save") });
   const dotEl = statusDot(stored);
+  const note = h("span", { class: "hint" });
   saveBtn.addEventListener("click", async () => {
     const value = input.value.trim();
     try {
@@ -211,13 +212,15 @@ function secretRow(field: SecretField, present: Record<string, boolean>): HTMLEl
         input.placeholder = value ? t("set.stored") : field.placeholder;
       }
       dotEl.style.background = value ? "#22c55e" : "#f4505e";
-    } catch {
+      note.textContent = "";
+    } catch (err) {
       dotEl.style.background = "#f5a524";
+      note.textContent = String(err);
     }
   });
   return h("div", { class: "row" },
     h("label", { style: "min-width:104px", text: t(field.labelKey) }),
-    input, saveBtn, dotEl,
+    input, saveBtn, dotEl, note,
   );
 }
 

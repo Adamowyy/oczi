@@ -1064,6 +1064,20 @@ mod tests {
     /// The page DuckDuckGo serves once it has had enough: no results, and the
     /// word that says so. This is the case that has to cool the engine down — an
     /// empty page without it is a query that simply found nothing.
+    /// The store refuses any key it was not told about, and the row only turned yellow, so a
+    /// backend offered in the settings window could not hold a key at all.
+    #[test]
+    fn every_backend_that_needs_a_key_can_store_one() {
+        for provider in PROVIDERS {
+            if let Some(key) = provider_key(provider) {
+                assert!(
+                    crate::secrets::KNOWN_KEYS.contains(&key),
+                    "{provider} needs {key}, which the store refuses"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_host_that_refused_is_left_alone() {
         assert!(!host_refused("pzwiki.test"));
