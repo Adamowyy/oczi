@@ -1007,13 +1007,31 @@ fn looks_like_a_lookup(query: &str) -> bool {
     if ACTIONS.iter().any(|verb| text.starts_with(verb)) {
         return false;
     }
-    // A name in the middle of the sentence is a title, a place or a product, and every fact about
-    // one of those can be newer than the model: "GTA VI wygląda brzydko" has no question mark and
-    // no opener, and answering it from memory said the game was not out yet.
-    query
-        .split_whitespace()
-        .skip(1)
-        .any(|word| word.chars().next().is_some_and(char::is_uppercase))
+    mentions_a_title(query)
+}
+
+/// A title, a product or an acronym, as opposed to any word that happens to start with a capital.
+/// Counting every capitalised word made most sentences a lookup, so the net was searched before
+/// almost every answer; what stays is the shape a name actually has in a sentence: a shouty token
+/// (GTA, PZ, CPU), a token with a number in it (Windows 11, 0.5.22), or two capitalised words in
+/// a row (Project Zomboid, Grand Theft Auto).
+fn mentions_a_title(query: &str) -> bool {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let shouty_or_numbered = words.iter().skip(1).any(|word| {
+        let core = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let upper = core.chars().filter(|c| c.is_uppercase()).count();
+        (core.chars().count() >= 2 && upper >= 2) || core.chars().any(|c| c.is_ascii_digit())
+    });
+    if shouty_or_numbered {
+        return true;
+    }
+    words
+        .windows(2)
+        .any(|pair| starts_upper(pair[0]) && starts_upper(pair[1]))
+}
+
+fn starts_upper(word: &str) -> bool {
+    word.chars().next().is_some_and(char::is_uppercase)
 }
 
 /// The sampling knobs every request carries. Three bodies are built here — the turn, the
@@ -1735,6 +1753,14 @@ mod tests {
         }
         assert!(!looks_like_a_lookup("zagraj lofi"));
         assert!(!looks_like_a_lookup("  "));
+        // i18n-ok: sentences the gate must leave alone, so a plain remark answers at once.
+        for remark in ["dziękuję bardzo za pomoc", "dobra, to teraz o czym innym", "spóźnię się dzisiaj trochę"] {
+            assert!(!looks_like_a_lookup(remark), "{remark}");
+        }
+        // i18n-ok: names that keep it a lookup, matched and never shown.
+        for name in ["GTA VI wygląda brzydko", "Project Zomboid wygląda brzydko", "Windows 11 mi się tnie"] {
+            assert!(looks_like_a_lookup(name), "{name}");
+        }
     }
 
     #[test]
