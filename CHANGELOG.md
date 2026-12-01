@@ -2,6 +2,13 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.23 — 2026-12-01
+
+**Zwykłe zdania znów odpowiadają bez wyszukiwania — do sieci idą tylko pytania i zdania z nazwą.**
+
+- Wyszukiwanie przed odpowiedzią rusza, gdy w zdaniu jest znak zapytania, słowo pytające, wzmianka o wersji albo nazwa w formie, w jakiej naprawdę występuje: skrót (GTA, PZ), człon z liczbą (Windows 11) albo dwa wyrazy z wielkiej litery (Project Zomboid).
+- „Dzięki, to wszystko na dziś" i „dobra, a co dalej z tym" nie ruszają sieci, więc odpowiadają od razu zamiast czekać na wyniki.
+
 ## 0.5.22 — 2026-11-29
 
 **Wyszukiwanie jest podstawą odpowiedzi: wyniki niosą treść strony, źródła są oceniane tak samo w każdym trybie, a gdy nic nie da się sprawdzić, odpowiedź mówi to wprost i podaje, co zmienić.**
