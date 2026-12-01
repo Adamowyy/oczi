@@ -1,5 +1,4 @@
-// The upload canvas. While the sequence engine is active it draws the whole island
-// body; the island hides its own character for the duration, since this canvas draws one.
+// upload canvas, it draws the whole island body while the sequence runs
 
 import { State } from "../core/state";
 import { OCZI } from "../bot/skin";
@@ -14,14 +13,14 @@ const FONT = 'system-ui, "Segoe UI Variable Text", "Segoe UI", sans-serif';
 const css = (c: readonly [number, number, number], a = 1) =>
   `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
 
-/** Mirrors the reference `rr()`: a rounded rect, radius clamped to the box. */
+/** `rr()`: a rounded rect with the radius clamped to the box */
 function rr(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   const rad = Math.max(0, Math.min(r, w / 2, h / 2));
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, rad);
 }
 
-/** The skin's outline, morphed towards its box form. */
+/** The skin's outline, morphed towards its box form */
 function bodyPath(ctx: CanvasRenderingContext2D, m: number, R: number): { rx: number; ry: number } {
   const mc = Math.max(0, Math.min(m, 1));
   const [ex, ey] = OCZI.extents(mc);
@@ -49,20 +48,19 @@ function text(
   ctx.font = font;
   ctx.fillStyle = color;
   ctx.textAlign = align;
-  // SwiftUI's .leading / .center / .trailing anchors are vertically centred.
+  // the SwiftUI anchors are vertically centred
   ctx.textBaseline = "middle";
   ctx.fillText(s, x, y);
 }
 
 export interface UploadCanvasActions {
-  /** Primary button, hand the file to the chat. */
+  /** Primary button, hand the file to the chat */
   ask(): void;
-  /** Secondary button. */
   cancel(): void;
 }
 
 export class UploadCanvas {
-  /** Wrapper holding the canvas and the two invisible choose buttons. */
+  /** Wrapper for the canvas and the two invisible choose buttons */
   readonly el: HTMLElement;
 
   private canvas: HTMLCanvasElement;
@@ -95,7 +93,7 @@ export class UploadCanvas {
     this.ctx = this.canvas.getContext("2d");
   }
 
-  /** `wallTime` in seconds drives the marching dashes, like the macOS timeline. */
+  /** `wallTime` in seconds drives the marching dashes */
   draw(f: UploadFrame, wallTime: number) {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (this.sizedFor !== dpr) {
@@ -112,25 +110,22 @@ export class UploadCanvas {
 
     this.drawScene(ctx, f, wallTime);
 
-    // The buttons only exist once the choose card has faded in.
+    // the buttons exist once the choose card has faded in
     this.overlay.style.display = f.chooseAlpha > 0.5 ? "block" : "none";
   }
 
-  // ── Scene ─────────────────────────────────────────────────────────────────
 
   private drawScene(ctx: CanvasRenderingContext2D, f: UploadFrame, wallTime: number) {
-    // Island background.
     ctx.fillStyle = "#000000";
     ctx.fillRect(0, 0, USC.W, USC.ISL_H);
 
-    // Card.
     ctx.save();
     rr(ctx, USC.CARD_X, USC.CARD_Y, USC.CARD_W, USC.CARD_H, USC.CARD_R);
     ctx.clip();
     ctx.fillStyle = "#0D0E10";
     ctx.fillRect(USC.CARD_X, USC.CARD_Y, USC.CARD_W, USC.CARD_H);
 
-    // Green glow, fanning up from the bottom edge of the card.
+    // green glow fanning up from the card's bottom edge
     if (f.greenWash > 0) {
       const gx = USC.CARD_X + USC.CARD_W / 2;
       const gy = USC.CARD_Y + USC.CARD_H;
@@ -143,7 +138,7 @@ export class UploadCanvas {
     }
     ctx.restore();
 
-    // Dashed border, marching left to right at ~20 pt/s.
+    // dashed border, marching at about 20 pt/s
     if (f.zoneAlpha > 0) {
       ctx.save();
       ctx.globalAlpha = f.zoneAlpha;
@@ -164,7 +159,6 @@ export class UploadCanvas {
     if (f.fileVisible) this.drawFile(ctx, f);
   }
 
-  // ── Drop zone text and chips ──────────────────────────────────────────────
 
   private drawDropText(ctx: CanvasRenderingContext2D, f: UploadFrame) {
     ctx.save();
@@ -173,7 +167,7 @@ export class UploadCanvas {
 
     let cx = USC.TEXT_X;
     for (const chip of ["PDF", "Images", "Code", "Docs"]) {
-      // The macOS port measures chips the same rough way, so the row lines up.
+      // chips are measured roughly like the macOS port, so the row lines up
       const w = chip.length * 6.5 + 16;
       ctx.fillStyle = "rgba(255,255,255,0.07)";
       rr(ctx, cx, USC.TEXT_Y + 9, w, 18, 9);
@@ -184,7 +178,6 @@ export class UploadCanvas {
     ctx.restore();
   }
 
-  // ── Progress bar ──────────────────────────────────────────────────────────
 
   private drawProgressBar(ctx: CanvasRenderingContext2D, f: UploadFrame) {
     ctx.save();
@@ -220,14 +213,12 @@ export class UploadCanvas {
       text(ctx, `${Math.round(f.progress * 100)} %`, x1, by - 30, `500 12.5px ${FONT}`, "#A9ADB5", "right");
     }
 
-    // Track.
     if (barLen > 0) {
       ctx.fillStyle = "rgba(255,255,255,0.08)";
       rr(ctx, x0, by - 3, barLen, 6, 3);
       ctx.fill();
     }
 
-    // Fill.
     const fx = lerp(x0, x1, f.progress);
     if (fx > x0 + 1) {
       const flashGreen = `rgb(${Math.round(lerp(52, 110, f.flash))},${Math.round(
@@ -241,7 +232,7 @@ export class UploadCanvas {
       ctx.fill();
     }
 
-    // Glow trail, its length driven by how fast the bar is moving.
+    // glow trail, its length driven by how fast the bar moves
     if (f.progress > 0.01 && f.progress < 1) {
       const v =
         (progressAt(f.t + 0.01, USC.T_PROG_START, f.progEnd) -
@@ -260,7 +251,6 @@ export class UploadCanvas {
     ctx.restore();
   }
 
-  // ── Choose card ───────────────────────────────────────────────────────────
 
   private drawChoose(ctx: CanvasRenderingContext2D, f: UploadFrame) {
     ctx.save();
@@ -283,7 +273,6 @@ export class UploadCanvas {
     ctx.restore();
   }
 
-  // ── The character ─────────────────────────────────────────────────────────
 
   private drawBot(ctx: CanvasRenderingContext2D, f: UploadFrame) {
     const R = f.d / 2 / 1.04;
@@ -296,14 +285,12 @@ export class UploadCanvas {
 
     const { rx, ry } = bodyPath(ctx, f.morph, R);
 
-    // Body.
     const bg = ctx.createLinearGradient(rx * 0.7, -ry * 0.9, -rx * 0.8, ry * 0.9);
     bg.addColorStop(0, css(OCZI.top));
     bg.addColorStop(1, css(OCZI.bottom));
     ctx.fillStyle = bg;
     ctx.fill();
 
-    // Edge shadow.
     const sg = ctx.createRadialGradient(0, 0, R * 0.2, 0, 0, R * 1.3);
     sg.addColorStop(0, "rgba(0,0,0,0)");
     sg.addColorStop(0.62, "rgba(0,0,0,0)");
@@ -311,12 +298,11 @@ export class UploadCanvas {
     ctx.fillStyle = sg;
     ctx.fill();
 
-    // The body path is reused as a clip for everything drawn inside it.
+    // the body path is reused as a clip for everything drawn inside it
     ctx.save();
     bodyPath(ctx, f.morph, R);
     ctx.clip();
 
-    // Top rim, once Oczi is box-shaped enough to have one.
     if (mc > 0.3) {
       const a = Math.max(0, Math.min(1, (mc - 0.3) / 0.7));
       ctx.beginPath();
@@ -328,7 +314,6 @@ export class UploadCanvas {
       ctx.stroke();
     }
 
-    // Mouth hole.
     const mh = f.mouth * R * mc;
     if (mh > 0.3) {
       const mw = 2 * rx - 0.24 * R;
@@ -352,7 +337,6 @@ export class UploadCanvas {
       }
     }
 
-    // Eyes, sized and spaced by the skin.
     const ew = R * OCZI.eyes.w;
     const eh = R * (OCZI.eyes.h + 0.16 * mc);
     const ey = R * (-OCZI.eyes.pitch + 0.28 * mc);
@@ -366,11 +350,10 @@ export class UploadCanvas {
       ctx.restore();
     }
 
-    ctx.restore(); // body clip
-    ctx.restore(); // transform
+    ctx.restore();
+    ctx.restore();
   }
 
-  // ── The file, and the suction ─────────────────────────────────────────────
 
   private drawFile(ctx: CanvasRenderingContext2D, f: UploadFrame) {
     const cx = f.cursorX;
@@ -420,7 +403,7 @@ export class UploadCanvas {
     }
     ctx.restore();
 
-    // Green crumbs pulled in with the file.
+    // green crumbs pulled in with the file
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + 0.6;
       const k = Math.max(0, Math.min(1, (f.suck - i * 0.08) / 0.7));
@@ -441,8 +424,6 @@ export class UploadCanvas {
   }
 }
 
-// ── Eye shapes ──────────────────────────────────────────────────────────────
-
 
 function drawEye(ctx: CanvasRenderingContext2D, shape: UploadEyeShape, w: number, h: number) {
   switch (shape) {
@@ -453,7 +434,7 @@ function drawEye(ctx: CanvasRenderingContext2D, shape: UploadEyeShape, w: number
       break;
 
     case "cup": {
-      // Flat top, semicircular bottom.
+      // flat top, semicircular bottom
       const hh = h * 0.55;
       ctx.beginPath();
       ctx.moveTo(-w / 2, -hh / 2);
@@ -477,10 +458,8 @@ function drawEye(ctx: CanvasRenderingContext2D, shape: UploadEyeShape, w: number
   }
 }
 
-// ── Document icon ───────────────────────────────────────────────────────────
 
-/** Generic sheet with a folded corner. Windows has no NSWorkspace-equivalent
- *  reachable from the webview, so this is the shape in every case. */
+/** A generic sheet with a folded corner, the webview has no NSWorkspace */
 function drawDoc(ctx: CanvasRenderingContext2D, cx: number, cy: number, wsc: number, hsc: number) {
   const w = 34 * wsc;
   const h = 42 * hsc;

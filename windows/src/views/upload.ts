@@ -1,12 +1,11 @@
-// Drop zone, upload progress and the choose card — ports from IslandViewContent.swift.
-// Email-send is out of Windows v1, so `choose` offers only "ask a question about it".
+// drop zone, progress and choose card, email-send is out of v1
 
 import { h, clear } from "./dom";
 import { State } from "../core/state";
 import { t } from "../core/i18n";
 import type { ViewActions, ViewHost } from "./views";
 
-/** Dashed rounded rect drawn as SVG so the dashes can march like on macOS. */
+/** Dashed rect as SVG so the dashes can march */
 function dashedFrame(): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const el = document.createElementNS(ns, "svg");

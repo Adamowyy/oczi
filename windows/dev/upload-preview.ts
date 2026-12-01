@@ -1,5 +1,4 @@
-// Dev harness: plays the whole drop sequence in a plain browser so the
-// choreography can be watched without an OLE drag. Not part of the app bundle.
+// dev harness, plays the drop sequence in a plain browser, not in the bundle
 
 import { UploadCanvas } from "../src/upload/canvas";
 import { UploadSeq } from "../src/upload/sequence";
@@ -19,7 +18,6 @@ canvas.el.style.position = "absolute";
 canvas.el.style.left = "0";
 stage.append(canvas.el);
 
-// The cursor walks in from the right, settles over the box, then drops.
 const CYCLE = 12;
 let start = performance.now();
 let dropped = false;

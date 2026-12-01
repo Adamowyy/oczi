@@ -2,19 +2,13 @@
 
 All notable changes to **Oczi** are recorded here.
 
-## 0.5.24 — 2026-12-01
-
-**Pytania o własny komputer zostają na komputerze.**
-
-- Pytanie o śmieci, dysk, procesy, pamięć czy temperaturę idzie do narzędzi lokalnych, a nie do wyszukiwarki — sieć nie wie, co jest na tym dysku, a tura traciła rundę na wynikach bez związku.
-- Wyszukiwanie dalej rusza przy wersjach i nazwach, czyli tam, gdzie pamięć modelu bywa nieaktualna.
-
 ## 0.5.23 — 2026-12-01
 
 **Zwykłe zdania znów odpowiadają bez wyszukiwania — do sieci idą tylko pytania i zdania z nazwą.**
 
 - Wyszukiwanie przed odpowiedzią rusza, gdy w zdaniu jest znak zapytania, słowo pytające, wzmianka o wersji albo nazwa w formie, w jakiej naprawdę występuje: skrót (GTA, PZ), człon z liczbą (Windows 11) albo dwa wyrazy z wielkiej litery (Project Zomboid).
 - „Dzięki, to wszystko na dziś" i „dobra, a co dalej z tym" nie ruszają sieci, więc odpowiadają od razu zamiast czekać na wyniki.
+- Pytania o własny komputer (śmieci, dysk, procesy, pamięć, temperatura) idą do narzędzi lokalnych, a nie do wyszukiwarki, która tego nie widzi.
 
 ## 0.5.22 — 2026-11-29
 

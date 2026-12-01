@@ -1,5 +1,4 @@
-// Small append-only log at %LOCALAPPDATA%\Oczi\oczi.log, the Windows
-// equivalent of nbLog() in HookServer.swift. Nothing leaves the machine.
+// append-only log at %LOCALAPPDATA%\Oczi\oczi.log, nothing leaves the machine
 
 use std::io::Write;
 
@@ -18,14 +17,12 @@ pub fn line(message: impl AsRef<str>) {
         return;
     }
     let path = dir.join("oczi.log");
-    // Keep it from growing forever: start fresh past ~1 MB.
     if std::fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false) {
         let _ = std::fs::remove_file(&path);
     }
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(file, "{stamp} {}", message.as_ref());
-        // Flushed now rather than left to the drop: a panic aborts the process, and
-        // the line just written is the one that explains why it did.
+        // flush now: a panic would lose the line that explains it
         let _ = file.flush();
     }
 }

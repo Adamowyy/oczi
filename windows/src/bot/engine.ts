@@ -1,5 +1,4 @@
-// The character: tweens, gaze, blink, breathing, particles. The look comes from
-// a Skin (skin.ts); the motion below is the same for all of them.
+// the character: tweens, gaze, blink, breathing, particles, the look comes from a Skin
 
 import { Ease, clamp, lerp, type EaseFn } from "../core/anim";
 import { Sound } from "../core/sound";
@@ -8,7 +7,6 @@ import { OCZI, type RGB, type Skin } from "./skin";
 
 export type { RGB };
 
-// ── Types ─────────────────────────────────────────────────────────────────────
 
 export type EyeShape =
   | "pill" | "wide" | "dot" | "line" | "flat" | "happy" | "closed"
@@ -56,7 +54,7 @@ interface Particle {
   age: number; life: number; rot: number; size: number;
 }
 
-// State tints. Base colours come from the skin.
+// state tints, base colours come from the skin
 
 const C = {
   idle: [0.902, 0.914, 0.933] as RGB,
@@ -91,7 +89,7 @@ export const BOT_STATES: Record<BotStateName, BotStateCfg> = {
   dizzy: { ...base, color: C.dizzy, tint: 0.7, eye: "spiral", badge: null },
 };
 
-/** State → sound, as in BotStateCfg.sound. */
+/** State to sound, as in BotStateCfg.sound */
 export const STATE_SOUND: Partial<Record<BotStateName, string>> = {
   working: "work", thinking: "think", searching: "search", approval: "approval",
   question: "question", error: "error", finished: "finish", ratelimit: "rate",
@@ -103,7 +101,6 @@ const EMOTE_EYE: Record<BotEmoteName, EyeShape> = {
   yawn: "tired", happy: "happy", annoyed: "line",
 };
 
-// ── Small helpers ─────────────────────────────────────────────────────────────
 
 const now = () => performance.now() / 1000;
 
@@ -151,26 +148,24 @@ function starPath(x: CanvasRenderingContext2D, ro: number, ri: number) {
 
 const FONT = `system-ui, "Segoe UI Variable Text", "Segoe UI", sans-serif`;
 
-// ── Engine ────────────────────────────────────────────────────────────────────
 
 export class BotEngine {
   isMini = false;
   readonly skin: Skin;
-  /** Solid body colour for mini bots / integration pills (null = the skin gradient). */
+  /** Solid body colour for mini bots, null means the skin gradient */
   bodyColor: RGB | null = null;
 
-  // Animated state (BotEngine `s`)
+  // animated state
   yaw = 0; pitch = 0; roll = 0; tilt = 0; open = 1;
   sx = 1; sy = 1; oy = 0; ox = 0;
   tint = 0; morph = 0; hands = 0; blush = 0; es = 1; badgeS = 0;
 
-  // Targets
   tgYaw = 0; tgPitch = 0; tgTilt = 0; tgSy = 1; tgSx = 1; tgEs = 1;
 
-  /** Extra canvas height above the body so hearts can fly out without clipping. */
+  /** Extra canvas height above the body so hearts fly out unclipped */
   particleOverhang = 0;
 
-  // Mouth spring (fraction of R)
+  // mouth spring, fraction of R
   slotH = 0; slotHTarget = 0; slotHVel = 0; isChewing = false;
 
   col: RGB = C.idle;
@@ -207,14 +202,13 @@ export class BotEngine {
   private miniLookTarget = { x: 0, y: 0 };
   private miniLookNextTime = 0;
 
-  /** Fired when three slaps land inside 1.7 s (→ dizzy + confused view). */
+  /** Fired when three slaps land inside 1.7 s */
   onDizzy: (() => void) | null = null;
 
   constructor(skin: Skin = OCZI) {
     this.skin = skin;
   }
 
-  // ── Public API ──────────────────────────────────────────────────────────────
 
   setState(next: BotStateName, force = false) {
     if (this.state === next && !force) return;
@@ -277,7 +271,7 @@ export class BotEngine {
     this.anim("sx", [[1.16, 70, Ease.out], [0.95, 130, Ease.out], [1, 170, Ease.inOut]]);
   }
 
-  /** Mailbox swallow, opens the slot, chews, then closes. */
+  /** Mailbox swallow: open the slot, chew, close */
   gulp() {
     this.slotHTarget = 0.42;
     setTimeout(() => {
@@ -313,7 +307,7 @@ export class BotEngine {
     this.anim("roll", [[Math.PI * 2 * turns, durationMs, Ease.inOut]], () => { this.roll = 0; });
   }
 
-  /** Peek wave, what the greeting plays. Timings from BotEngine.greet(). */
+  /** Peek wave, what the greeting plays */
   greet() {
     const t = now();
     const tok = ++this.greetToken;
@@ -447,7 +441,7 @@ export class BotEngine {
     this.morph = 0;
   }
 
-  /** True while anything is still moving, lets the island stop its RAF loop. */
+  /** True while anything is still moving, lets the island stop its RAF loop */
   get busy(): boolean {
     return (
       this.tweens.size > 0 ||
@@ -467,7 +461,6 @@ export class BotEngine {
     );
   }
 
-  // ── Tweens ──────────────────────────────────────────────────────────────────
 
   anim(prop: PropKey, keys: TweenKey[], onComplete?: () => void) {
     this.tweens.set(prop, {
@@ -476,10 +469,9 @@ export class BotEngine {
     this.locks.add(prop);
   }
 
-  // ── Update ──────────────────────────────────────────────────────────────────
 
   update(dt: number) {
-    // The smoothers below are `1 - pow(k, dt)`, a lerp amount that has to stay in [0, 1].
+    // the smoothers are `1 - pow(k, dt)`, a lerp amount that stays in [0, 1]
     dt = Number.isFinite(dt) ? clamp(dt, 0, 0.1) : 0;
     const n = now();
     const nowMs = performance.now();
@@ -515,7 +507,7 @@ export class BotEngine {
     if (this.state === "sleeping") { ty = 0; tp = -0.14; }
     if (this.state === "dizzy") { ty = Math.sin(t * 9) * 0.25; }
 
-    // Mini bots never follow the mouse, they wander.
+    // mini bots wander instead of following the mouse
     if (this.isMini && !this.cfg.look && !this.cfg.scans && this.state !== "sleeping" && this.state !== "dizzy") {
       if (n > this.miniLookNextTime) {
         this.miniLookTarget = {
@@ -587,7 +579,7 @@ export class BotEngine {
     for (const p of this.particles) p.age += dt;
     this.particles = this.particles.filter((p) => p.age < p.life);
 
-    // Mouth slot spring, ω₀ = 2π/0.25, ζ = 0.6
+    // mouth slot spring, ω₀ = 2π/0.25, ζ = 0.6
     const omega = (2 * Math.PI) / 0.25;
     const zeta = 0.6;
     const acc = omega * omega * (this.slotHTarget - this.slotH) - 2 * zeta * omega * this.slotHVel;
@@ -631,10 +623,8 @@ export class BotEngine {
     }
   }
 
-  // ── Draw ────────────────────────────────────────────────────────────────────
 
-  /** Draws the whole character into a `W`×`H` CSS-pixel canvas; the caller has
-   *  already applied the DPR transform. */
+  /** Draws into a `W`×`H` CSS-pixel canvas, the caller applied the DPR transform */
   draw(x: CanvasRenderingContext2D, W: number, H: number) {
     const R = W * 0.3;
     const [exr, eyr] = this.skin.extents(this.morph);
@@ -696,7 +686,7 @@ export class BotEngine {
 
   private drawBody(x: CanvasRenderingContext2D, body: Path2D, R: number, rx: number, ry: number) {
     if (this.bodyColor) {
-      // Mini bots: flat solid fill, no gradient, no reflection, no highlight
+      // mini bots get a flat fill, no gradient or highlight
       x.fillStyle = rgba(this.bodyColor, 1);
       x.fill(body);
       return;
@@ -858,7 +848,7 @@ export class BotEngine {
         }
         break;
       case "cup": {
-        // Flat top, rounded bottom corners (U shape), used while the box is open
+        // flat top with rounded bottom corners, used while the box is open
         const hh = Math.max(h * this.open, w * 0.3);
         const cr = Math.min(w / 2, hh / 2);
         x.beginPath();
@@ -875,7 +865,7 @@ export class BotEngine {
     }
   }
 
-  /** Mailbox slot: dark pill cut into the box face, with rim and lip highlights. */
+  /** Mailbox slot cut into the box face, with rim and lip highlights */
   private drawMouth(x: CanvasRenderingContext2D, body: Path2D, R: number) {
     const m = this.morph;
     const hW = R * 1.8 * m;
@@ -915,13 +905,13 @@ export class BotEngine {
     x.restore();
   }
 
-  /** Hands sit behind the body, drawn before it, in world coordinates. */
+  /** Hands sit behind the body, drawn before it */
   private drawHandsBehind(
     x: CanvasRenderingContext2D,
     R: number, rx: number, ry: number, cx: number, cy: number,
   ) {
     if (!this.skin.waves || this.hands <= 0.01 || this.isMini) return;
-    if (R <= 14) return; // meaningless at compact/peek sizes
+    if (R <= 14) return; // meaningless at compact sizes
 
     const n = now();
     const bodyH = 2 * ry;
@@ -985,7 +975,7 @@ export class BotEngine {
     }
   }
 
-  /** Oczi's shards, orbiting the body. */
+  /** Oczi's shards orbiting the body */
   private drawShards(x: CanvasRenderingContext2D, R: number, cx: number, cy: number) {
     if (!this.skin.shards || this.isMini || R <= 14) return;
     const t = now();
@@ -1004,7 +994,7 @@ export class BotEngine {
 
   private drawBadge(x: CanvasRenderingContext2D, badge: Badge, R: number, cx: number, cy: number) {
     const bs = this.badgeS * (this.isMini ? 1.25 : 1);
-    // The anchor rides the tilt, or the badge drifts off a leaning body.
+    // the anchor rides the tilt, or the badge drifts off a leaning body
     const ax = -R * 0.72 * this.sx;
     const ay = -R * 0.72 * this.sy;
     const cos = Math.cos(this.tilt);

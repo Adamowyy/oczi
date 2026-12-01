@@ -1,17 +1,8 @@
-// One way to run something as an administrator.
-//
-// Two things in this app need the machine hive: the Game DVR policy and a couple of Windows
-// settings that only live under `HKLM`. Neither is worth its own copy of the quoting, so the
-// argument marshalling lives here: PowerShell takes an `-EncodedCommand`, which is the script as
-// UTF-16LE base64 and therefore immune to three levels of quoting over registry paths.
-//
-// A refused UAC prompt is an error, not a silent success — `Start-Process -Verb RunAs` fails and
-// nothing runs, which is exactly what the caller has to report.
+// runs a script as administrator through one UAC prompt, PowerShell -EncodedCommand
 
 use crate::debloat::powershell;
 
-/// Base64, for the `-EncodedCommand` above. Half a page of encoding beats a dependency for the one
-/// place this app needs it.
+/// Base64, the one place this app needs it
 pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -33,15 +24,12 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// Runs `script` through one UAC prompt and waits for it to finish, for a caller that has to measure
-/// the result afterwards. A refused prompt is reported the same way as above.
+/// Runs `script` with one UAC prompt and waits, for a caller that measures the result
 pub(crate) fn run_elevated_wait(script: &str) -> Result<(), String> {
     launch(script, true)
 }
 
-/// Runs `script` through one UAC prompt. Returns as soon as PowerShell has started, because the
-/// prompt itself is the part that can be refused — what the script then does is the caller's to
-/// read back from the machine.
+/// Runs `script` with one UAC prompt, returns once PowerShell has started
 pub(crate) fn run_elevated(script: &str) -> Result<(), String> {
     launch(script, false)
 }
@@ -58,12 +46,12 @@ fn launch(script: &str, wait: bool) -> Result<(), String> {
         base64(&utf16)
     );
     powershell(&command).map(|_| ()).map_err(|e| {
-        // i18n-ok: shown as it is; a refused UAC prompt lands here.
+        // i18n-ok: shown as it is, a refused UAC prompt lands here
         format!("Administrator nie wyraził zgody — nic nie zmieniono ({e}).")
     })
 }
 
-/// The `-EncodedCommand` an elevated PowerShell actually receives, for a test that can read it.
+/// The `-EncodedCommand` an elevated PowerShell receives, for the test
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,7 +66,7 @@ mod tests {
         assert_eq!(base64(b"foob"), "Zm9vYg==");
         assert_eq!(base64(b"fooba"), "Zm9vYmE=");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-        // The listener PowerShell decodes is UTF-16LE, so the length is even by construction.
+        // the listener decodes UTF-16LE, so the length is even
         let utf16: Vec<u8> = "abc"
             .encode_utf16()
             .flat_map(|unit| unit.to_le_bytes())
@@ -86,9 +74,7 @@ mod tests {
         assert_eq!(base64(&utf16), "YQBiAGMA");
     }
 
-    /// The registry paths these scripts carry are long and full of backslashes; a script that
-    /// loses one of them writes a value Windows never reads. Round-tripping through the same
-    /// encoding PowerShell uses is the only cheap proof that nothing is mangled.
+    /// Round-trips through PowerShell's own encoding, proves nothing is mangled
     #[test]
     fn a_script_round_trips_through_the_encoded_command() {
         let script = "New-Item -Path 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\X' -Force";
@@ -98,7 +84,7 @@ mod tests {
                 .flat_map(|unit| unit.to_le_bytes())
                 .collect::<Vec<u8>>(),
         );
-        // Decode the way PowerShell does: base64 → UTF-16LE → string.
+        // decode the way PowerShell does: base64, UTF-16LE, string
         let bytes = decode(&encoded);
         let text = String::from_utf16(
             &bytes
@@ -110,7 +96,7 @@ mod tests {
         assert_eq!(text, script);
     }
 
-    /// A decoder for the test only — the app never decodes, PowerShell does.
+    /// Decoder for the test only, the app never decodes
     fn decode(text: &str) -> Vec<u8> {
         const ALPHABET: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -134,7 +120,7 @@ mod tests {
         out
     }
 
-    // The imports are here only so the test module compiles the same crate paths the app uses.
+    // imports here only so the test compiles the same crate paths
     #[allow(dead_code)]
     fn _compile_check() {
         let _ = PCWSTR::null();

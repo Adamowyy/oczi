@@ -1,5 +1,4 @@
 // The island: DOM shell, sizing animation, Oczi placement, mouse handling.
-// Mirrors IslandRootView.swift + IslandWindowController.swift.
 
 import { Tracked, Spring, clamp } from "../core/anim";
 import { Bridge, IS_TAURI, onDragDrop } from "../core/bridge";
@@ -19,45 +18,37 @@ import { USC, UploadSeq } from "../upload/sequence";
 import { buildHeader, buildViews, REMINDER_FULLSCREEN_HOLD_MS, type ViewActions, type ViewHost } from "../views/views";
 import { musicPlaying } from "../views/music";
 
-/** What the selection overlay reports back. Zeros mean the user cancelled. */
+/** What the selection overlay reports; zeros mean the user cancelled */
 type SnipBounds = { width: number; height: number; bytes: number };
 import { h } from "../views/dom";
 import { IslandStateMachine } from "./fsm";
 
 const BOT_OVERHANG = 40;
-/** Same margin as the Rust hit test (src-tauri/src/island.rs). */
+/** Same margin as the Rust hit test in island.rs */
 const HIT_MARGIN = 14;
 
-/** The floor a corner drag may leave: below this an expanded card has nothing to draw on. Rust
- *  clamps the same pair in `island::set_panel`. */
+/** Floor a corner drag may leave; Rust clamps the same pair in island::set_panel */
 const RESIZE_MIN_W = 320;
 const RESIZE_MIN_H = 96;
 
-/** How long a reminder card ignores a click that hides the island. Long enough for
- *  a click already on its way when the card appeared, short enough to not feel
- *  stuck. */
+/** A click this soon after the card appears is one already on its way */
 const REMINDER_GRACE_MS = 3000;
-/** Frames a second on an untouched island; the engine is clock-driven, so the
- * same character at any rate. Anything the user touches runs full speed. */
+/** Idle rate; the engine is clock-driven, so it looks the same at any rate */
 const RESTING_FPS = 15;
-/** Frames a second for an open card nobody is touching; 15 was visibly jerky there. */
+/** 15 fps was visibly jerky for an open card */
 const OPEN_FPS = 30;
-/** A minute of the same still picture and the frame loop parks itself. A folded island
- *  nobody is touching has nothing to draw, and a canvas that keeps redrawing at 15 fps
- *  holds the graphics card out of its idle state for as long as Oczi runs. Every wake path
- *  (a state change, the cursor arriving, a chord, a card) calls `ensureRunning`. */
+/** A minute of the same picture parks the loop, or the GPU never idles */
 const PARK_AFTER_MS = 60_000;
 
-/** The three views the drop sequence owns; leaving them stops the engine. */
+/** The three views the drop sequence owns */
 const UPLOAD_VIEWS: ReadonlySet<IslandViewName> = new Set(["upload", "uploading", "choose"]);
 
-/** Seconds between the drop and the moment the progress bar starts filling. */
+/** Seconds between the drop and the progress bar filling */
 const PRE_PROGRESS = USC.T_PROG_START - USC.T_DROP;
 
 const modeOrder = (m: IslandMode) => (m === "hidden" ? 0 : m === "compact" ? 1 : 2);
 
-/** Whether a value is somewhere the character can be. Anything else is a NaN or a size
- *  that came out of a bad frame, and there is nothing to animate from. */
+/** False for a NaN or a size out of a bad frame, there is nothing to animate from */
 const placed = (v: number, max: number) => Number.isFinite(v) && v >= 0 && v <= max;
 
 export class Island {
@@ -70,29 +61,26 @@ export class Island {
   private viewsEl!: HTMLElement;
   private botCanvas!: HTMLCanvasElement;
   private botGlow!: HTMLElement;
-  /** Last glow values written; see updateBotTargets. The glow is blurred, so a
-   *  write that changes nothing is not free. */
-  /** False while the island is not drawn (see syncAsleep). */
+/** Last glow values written; the glow is blurred, so a no-change write is not free */
+/** False while the island is not drawn */
   private awake = true;
-  /** True while the card is growing or shrinking (see `#island.settling`). */
+/** True while the card is growing or shrinking */
   private settling = false;
-  /** The greeting is worth exactly one run per waking: the settle it waits for can
-   *  happen twice, and the second call used to start it all over again. */
+/** One run per waking: the settle it waits for can happen twice */
   private greetingStarted = false;
   private glowColor = "";
   private glowSize = -1;
   private glowPos = { x: -1, y: -1 };
   private glowOpacity = "";
-  /** Rounded geometry last written; see applyGeometry. */
+/** Rounded geometry last written */
   private geometryKey = "";
-  /** Last canvas position written; see drawBot. */
+/** Last canvas position written */
   private botPos = { x: -1, y: -1 };
   private greetingCanvas!: HTMLCanvasElement;
   private miniGrid!: HTMLElement;
   private countdown!: HTMLElement;
   private wakeStrip!: HTMLElement;
-  /** The corner grip: a drag here stretches the island. The size it leaves is temporary — a fold
-   *  clears it — so it is a field and not a setting. */
+/** Corner grip: a drag stretches the island, and a fold clears the size */
   private gripEl!: HTMLElement;
   private resize: { w: number; h: number } | null = null;
   private gripShown = false;
@@ -115,39 +103,36 @@ export class Island {
   private lastFrame = 0;
   private dirty = true;
   private canvasPx = 0;
-  /** Smallest dt of this waking: negative proof is what the log is for. */
+  /** Smallest dt of this waking, a negative one is what the log is for */
   private worstDt = Number.POSITIVE_INFINITY;
   private staleFrameLogged = false;
 
-  // Rust starts the window at full size so the launch greeting has room.
+  // Rust starts the window at full size so the launch greeting has room
   private collapsed = false;
   private collapseTimer: number | null = null;
   private wasInIsland = false;
-  /** Last shape handed to Rust for the click-through test. */
+  /** Last shape handed to Rust for the click-through test */
   private pushedRect = { x: -1, y: -1, w: -1, h: -1 };
   private homeCollapseAt: number | null = null;
   private windowSize = "";
 
-  // Bot hover → love (IslandWindowController.botHoverIn)
+  // Bot hover to love
   private botHovering = false;
-  /** True once the character has been drawn this frame; see the frame loop. */
+  /** True once the character was drawn this frame */
   private botShown = false;
-  /** Cursor is on the island. Worth full frame rate: it is about to be used. */
+  /** Cursor is on the island, so full frame rate */
   private hovered = false;
-  /** The timer that holds a resting island at RESTING_FPS. */
+  /** Timer that holds a resting island at RESTING_FPS */
   private restTimer: number | null = null;
-  /** When the island last had something to draw. A minute of nothing parks the loop. */
+  /** When the island last had something to draw */
   private stillSince: number | null = null;
-  /** The loop stopped itself after a minute of stillness. A parked island draws nothing
-   *  until something it shows actually changes — see the state subscription. */
+  /** The loop parked itself; a wake comes only when what it shows changes */
   private parked = false;
-  /** What the last painted frame was showing, so a state change can tell whether it is
-   *  worth waking a parked island for. */
+  /** What the last painted frame showed, so a state change can tell a wake is worth it */
   private paintKey = "";
-  /** The last `asleep` value Rust was told about, so it is one call per change and not one
-   *  per frame. Rust uses it to slow the pollers that only feed a card on screen. */
+  /** Last asleep value sent to Rust, so it is one call per change and not per frame */
   private asleepReported: boolean | null = null;
-  /** How many frames have thrown, and when the last one was written to the log. */
+  /** Frames that threw, and when the last one was logged */
   private frameErrors = 0;
   private lastFrameError = 0;
   private botHoverTimer: number | null = null;
@@ -158,7 +143,7 @@ export class Island {
   private prevViewBeforeConfused: IslandViewName = "overview";
   private lastSyncedView: IslandViewName | null = null;
 
-  /** Drop sequence bookkeeping: last tick played, and whether the ✓ has fired. */
+  /** Drop sequence: last tick played, and whether the tick mark has fired */
   private uploadTens = 0;
   private uploadDone = false;
 
@@ -175,11 +160,7 @@ export class Island {
     };
     State.subscribe(() => {
       this.dirty = true;
-      // A running loop paints this on its next frame, and a parked one must not be woken by
-      // every integration sample — machine numbers arrive every five seconds, and a wake per
-      // sample means the loop never rests. A parked island wakes only when something it shows
-      // actually changed; anything structural (a mode change, a card, a chord) calls
-      // `ensureRunning` itself and never waits for this.
+      // A park must not be woken by every integration sample, only by a real change
       if (this.running) return;
       if (this.parked && this.paintSignature() === this.paintKey) return;
       this.ensureRunning();
@@ -192,26 +173,23 @@ export class Island {
     const actions: ViewActions = {
       setView: (v) => this.setView(v),
       snip: () => void this.snipRegion(),
-      // Asked for by the chat: hold the island open while a question is in flight and
-      // while the answer is being read, even with the mouse nowhere near it.
+      // Asked for by the chat: hold open while a question is in flight
       holdOpen: (seconds) => this.holdOpen(seconds),
       collapse: () => this.collapse(),
       setFocus: (id) => {
         State.setFocus(id);
         Sound.play("blip");
-        // The Games pill leads to its own card: a price needs a title typed in, and a pill that
-        // only lit up would be a dead end.
+        // The Games pill leads to its own card, a pill that only lights up is a dead end
         if (id === "integration_prices") {
           this.holdOpen(0);
           this.setView("prices");
         }
-        // The PC pill is a page of its own: health, debloat and the machine's numbers, instead of
-        // the list of the other pills and the chat field.
+        // The PC pill is a page of its own, not a card in the list
         if (id === "integration_pc") {
           this.setView("pc");
         }
       },
-      // The ↗ button — same targets as openAgentTarget() on macOS.
+      // The open button, same targets as openAgentTarget on macOS
       openTarget: () => {
         const task = State.focusTask;
         if (!task) return;
@@ -243,12 +221,10 @@ export class Island {
       },
       openSettingsWindow: () => void Bridge.openSettingsWindow(),
       healthScan: (deep) => void this.runHealth(deep),
-      // A finished watch is a report to read, not a card that folds away: it stays until "Jasne".
+      // A finished watch is a report to read, not a card that folds away
       watchFinished: () => {
         State.isPinned = true;
-        // The same road the chord takes: a watch ends minutes after it was started, so the island is
-        // wherever it folded to by then — `alert` opened the report into a compact bar and the FSM's
-        // own countdown closed it again a moment later, which read as "the watch does nothing".
+        // Same road as the chord: by the time a watch ends the island has folded somewhere
         this.revealOrOpen("watch");
         this.holdOpen(0);
       },
@@ -268,8 +244,7 @@ export class Island {
     for (const v of this.views.values()) this.viewsEl.append(v.el);
     this.contentEl = h("div", { id: "content" }, this.header.el, this.viewsEl);
 
-    // The drop sequence draws the card, the bar and its own Oczi. It sits under
-    // the header, which stays visible on top of it exactly as on macOS.
+    // The sequence draws card, bar and its own Oczi under the header
     this.uploadCanvas = new UploadCanvas({
       ask: () => {
         State.promptContext = State.droppedFile
@@ -288,7 +263,7 @@ export class Island {
       this.contentEl,
     );
     this.gripEl = h("div", { id: "resize-grip" });
-    // The grip belongs to an open card: nothing on the bar or while retracted.
+    // The grip belongs to an open card
     this.gripEl.style.display = "none";
     this.islandEl = h(
       "div",
@@ -321,8 +296,7 @@ export class Island {
     this.fsm.onTransition = (from, to) => {
       switch (to) {
         case "hidden":
-          // A view going off screen is a bug, not a state change: the countdown that did it
-          // is a leftover. Logged so a report of it comes with evidence.
+          // A view going off screen is a bug, logged so a report comes with evidence
           if (State.mode === "expanded") {
             void Bridge.log(`ui  hidden while ${State.view} was open (fsm from ${from})`);
           }
@@ -336,24 +310,17 @@ export class Island {
             void Bridge.log("ui  greeting folded");
             State.view = State.defaultView();
           }
-          // The greeting has had its turn. A reminder comes first, and it has to be
-          // re-asserted here rather than only at the moment it arrived: Rust drops
-          // it from the list as it fires it, so a card the greeting painted over is
-          // a card nobody will ever see again. Then the card about this version.
+          // Rust drops a fired reminder from its list, so a card painted over is gone
           if (from === "greeting" && State.reminder) this.alert("reminder");
           else if (from === "greeting" && State.newsMessage) {
-            // The card about this version has a button on it, so it is waiting to be read, not a
-            // passing notice: pinned for the same reason a reminder is.
+            // The version card has a button, so it waits rather than counting down
             State.isPinned = true;
             this.alert("whatsnew");
           }
           if (!this.wasInIsland) this.fsm.mouseLeft();
           break;
         case "home": {
-          // A reminder that is waiting takes the stage at every opening until it is answered;
-          // then a news card; then a downloaded update, which is the one notice that must not be
-          // missed; then whatever the opening asked for. A routine's report does not: it is a
-          // passing notice and goes by itself.
+          // A waiting reminder takes the stage first, then news, then an update
           const view: IslandViewName = State.reminder
             ? "reminder"
             : State.newsMessage
@@ -362,14 +329,12 @@ export class Island {
                 ? "update"
                 : State.defaultView();
           this.expand(view);
-          // The splash has handed over: the main screen is up, so nothing may think a greeting
-          // is still running (a skipped animation used to leave that flag up for the session).
+          // The splash handed over, so nothing may think a greeting is still running
           if (from === "greeting") {
             this.greetingStarted = false;
             void Bridge.log(`ui  greeting handed over to ${view}`);
           }
-          // Coming back to a card that was put away: it is still waiting for an
-          // answer, so the countdown must not fold it away while it is read.
+          // A card coming back is still waiting for an answer, so no countdown
           if (view === "reminder") {
             State.isPinned = true;
             this.fsm.pinned = true;
@@ -390,18 +355,14 @@ export class Island {
   launch() {
     this.fsm.launch();
     this.watchGreeting();
-    // Rust sizes the window as PANEL_W × screen scale. If the page and the window
-    // ever disagree, the right-hand column is clipped at the window edge — and the
-    // mismatch is invisible in a screenshot, so every change is written down.
+    // Rust sizes the window as PANEL_W times scale; a mismatch clips the right column
     const note = () => {
       const size = `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}`;
       if (size === this.windowSize) return;
       this.windowSize = size;
       void Bridge.log(`island window ${size}`);
     };
-    // Rust gives the window its real size after the page has already booted, so a layout measured at
-    // the config width stays narrow: the island would sit in a strip of its own making until
-    // something asked for the geometry again. Every resize asks.
+    // Rust sets the real size after boot, so every resize re-measures
     window.addEventListener("resize", () => {
       note();
       this.animateGeometry(false);
@@ -409,10 +370,7 @@ export class Island {
     note();
   }
 
-  /** A splash is a promise that the app is about to be usable. If neither the animation nor
-   *  its own deadline ended the greeting — a skipped start, a frame loop that never drew, a
-   *  clock that was cancelled — this hands over anyway. A welcome screen that outlives its
-   *  clock and waits for a click is the app being stuck. */
+  /** Hands over even if the splash never ended, a welcome screen stuck is the app stuck */
   private watchGreeting() {
     window.setTimeout(() => {
       if (this.fsm.state !== "greeting") return;
@@ -431,9 +389,7 @@ export class Island {
     if (mode === "expanded") Sound.play("open");
     if (prev === "expanded") {
       Sound.play("close");
-      // Nothing is expanded any more, so nothing needs holding open either: a pin
-      // left behind here would refuse to arm the fold-away countdown the next time
-      // the island opens on any view at all.
+      // A pin left behind here would refuse to arm the fold-away countdown
       State.isPinned = false;
       this.fsm.pinned = false;
       this.sticky = false;
@@ -441,19 +397,14 @@ export class Island {
     }
     if (mode !== "expanded") {
       this.engine.resetMorph();
-      // The greeting canvas is gone with the expanded island: nothing may keep believing it
-      // is still playing, or the next launch skips it.
+      // Nothing may believe the greeting is still playing, or the next launch skips it
       this.greetingStarted = false;
-      // Nothing can be seen of the sequence once the island is shut, and leaving
-      // it running would keep the frame loop awake — the island must cost
-      // nothing while hidden.
+      // Left running it keeps the frame loop awake, and a hidden island must cost nothing
       UploadSeq.deactivate();
-      // A fold takes the island out of the upload flow no matter what view it
-      // was on, so Rust must stop offering the copy cursor.
+      // A fold leaves the upload flow, so Rust must stop offering the copy cursor
       this.uploadPin = false;
       void Bridge.setAcceptDrops(false);
-      // A stretched island is temporary by design: the fold hands the panel back, so the next
-      // opening is the size every view was drawn for.
+      // A stretched island is temporary, the fold hands the panel back
       if (this.resize) {
         this.resize = null;
         void Bridge.resizeIsland(0, 0);
@@ -475,22 +426,16 @@ export class Island {
   }
 
   expand(view: IslandViewName) {
-    // A reminder that is waiting keeps the stage. Opening the island lands here with
-    // whatever view asked for it, and a card put away a moment ago would otherwise be
-    // replaced by that view — which is how a reminder the user never saw disappeared
-    // for good. Only the two views that mean "just open the island" are overruled;
-    // the greeting, settings, a note or an error are deliberate and pass through.
+    // A waiting reminder keeps the stage unless the view asked for on purpose
     if (State.reminder && (view === "home" || view === "prompt")) {
       void Bridge.log(`expand ${view} -> reminder #${State.reminder.id}`);
       view = "reminder";
-      // The card is back, so it is waiting to be read rather than counted down.
+      // The card is back, so it is waiting to be read rather than counted down
       State.isPinned = true;
       this.fsm.pinned = true;
     }
     this.stopSequenceIfLeaving(view);
-    // Open, so the state machine has to be told before the view is drawn: left in `petit` it
-    // keeps the bar's hide countdown, which fires into `hidden` with the view on screen. The
-    // greeting has the same hole one step earlier.
+    // Tell the FSM first, left in petit it keeps the countdown and folds the open view
     if (this.fsm.state === "greeting") this.greeting.interrupt();
     if (this.fsm.settleOpen()) {
       void Bridge.log(`ui  open ${view} — bar hide countdown cancelled`);
@@ -522,9 +467,7 @@ export class Island {
     State.notify();
   }
 
-  /** Folds a transient card away by itself: a routine's report is news about work already
-   *  done, and news that waits to be clicked is a chore — it shows, it ticks, it goes. Four
-   *  seconds is long enough to see the tick and read the label. */
+  /** Folds a transient card away by itself; four seconds is enough to see the tick */
   autoFoldIn(view: IslandViewName, seconds = 4) {
     window.setTimeout(() => {
       if (State.view !== view || State.mode !== "expanded") return;
@@ -533,9 +476,7 @@ export class Island {
     }, seconds * 1000);
   }
 
-  /** A second report that landed while the first was on the card takes it now, the same way a
-   *  queued reminder does — Rust has already taken it out of its own list, so this queue is
-   *  the only place it exists. Called after whatever was on screen is gone. */
+  /** A queued report takes the card now; Rust has already removed it from its list */
   private showQueuedRoutine() {
     if (State.routineReport || State.reminder) return;
     const next = State.queuedRoutines.shift();
@@ -548,8 +489,7 @@ export class Island {
     this.autoFoldIn(view);
   }
 
-  /** One health scan, on demand. Never on a timer and never in the background: the promise is a
-   *  snapshot, so it is taken while the user watches and nothing survives it. */
+  /** One health scan on demand, never on a timer, nothing survives it */
   private async runHealth(deep: boolean) {
     if (State.healthBusy) return;
     State.healthBusy = true;
@@ -563,15 +503,13 @@ export class Island {
       void Bridge.log(
         `health scan${deep ? " deep" : ""}: ${report.score}% ${report.findings.length} findings`,
       );
-      // Started from the report, the scan ends in the report: switching to the card mid-way would
-      // take the list away from under the person who asked for it.
+      // Started from the report, the scan ends in the report
       if (State.view === "report") {
         State.isPinned = true;
         this.holdOpen(0);
         return;
       }
-      // The card is read, and its buttons are what close it: it waits for him rather than folding
-      // away on a countdown he never got to act on.
+      // Its own buttons close it, so it waits instead of folding away
       State.isPinned = true;
       this.alert("health");
       this.holdOpen(0);
@@ -584,45 +522,30 @@ export class Island {
   }
 
   collapse() {
-    // The update card is not put away by clicking elsewhere or by Esc: it is the only place a
-    // new version is announced, and its own two buttons are the only ways out. A card that a
-    // stray click can swallow is the card the user never read.
+    // The update card is not dismissed by a click or Esc, its two buttons are the way out
     if (State.view === "update" && State.update) return;
     if (State.view === "whatsnew" && State.isPinned) return;
-    // A note is a message, not a destination: once the island folds away it has
-    // been read, and Esc has to be able to make it go away. Leaving the view set
-    // meant the text came straight back the next time the island was opened.
+    // A note is a message, once folded it is read, and Esc has to be able to drop it
     if (State.view === "note") {
       State.noteMessage = null;
       State.view = State.defaultView();
     }
-    // The card about this version is the same kind of thing: it has been read
-    // once the island folds, and it must not come back on the next open.
+    // The version card has been read once the island folds, it must not come back
     if (State.view === "whatsnew") {
       State.newsMessage = null;
       State.view = State.defaultView();
     }
-    // A reminder is not answered by hiding the island. Clicking somewhere else, Esc or a
-    // countdown never takes it off the screen: only its own buttons end it. The one exception
-    // is a fullscreen app, where a click in the game is the only thing the user can reach —
-    // and only once the countdown on the card has run out, so a click already on its way (or
-    // one that came while the card was still unread) cannot swallow it. That way out closes
-    // the reminder exactly like "Jasne", so a card the user put away himself is never handed
-    // back as missed.
+    // Only its buttons end a reminder; a fullscreen game may swipe it after the countdown
     if (State.view === "reminder") {
       if (State.reminder) {
         if (!this.reminderMayGo()) return;
         this.answerReminder("put away with a click in a fullscreen app");
-        // A second reminder that waited takes the card now: the island stays open on it.
+        // A second reminder that waited takes the card now
         if (State.reminder) return;
       }
       State.view = State.defaultView();
     }
-    // A routine's report is *read* by folding away: it is a notice about something already
-    // done, so hiding the island is acknowledgement rather than dismissal — and the record is
-    // closed on the Rust side right there, which is what keeps an old report out of the list
-    // the model reads. The first moment is still ignored, so a click already on its way when
-    // the card appeared cannot swallow it unread.
+    // Folding is how a routine report is read, and Rust closes the record right there
     if (ROUTINE_VIEWS.has(State.view)) {
       if (State.routineReport && performance.now() - State.routineShownAt < REMINDER_GRACE_MS) return;
       if (State.routineReport) void Bridge.routineDone(State.routineReport.id);
@@ -634,41 +557,30 @@ export class Island {
     }
     State.isPinned = false;
     this.fsm.pinned = false;
-    // Drive the state machine rather than the mode: setting the mode behind its
-    // back left it thinking the island was still open, and a click on the compact
-    // island then did nothing — the island could never be reopened.
+    // Drive the FSM, or it keeps believing the island is open and clicks do nothing
     this.fsm.forcePetit();
-    // …and then trust the mode, not the state machine. A transition to the state it is
-    // already in is deliberately a no-op, and opening a view moves the mode without moving
-    // the machine — so with the two out of step, `forcePetit()` folded nothing and every
-    // click outside called `collapse()` and changed exactly nothing, which is how the island
-    // was left expanded and unclosable.
+    // Then trust the mode: a transition to the state it is already in is a no-op
     if (State.mode !== "compact") this.setMode("compact");
-    // The window itself has to be taken back to the bar: the geometry animation only starts
-    // when someone asks for it.
+    // The window is taken back by hand, the geometry animation only starts on request
     this.animateGeometry(true);
-    // Whatever report waited behind the card that just went takes it now.
+    // Whatever report waited behind the card that just went takes it now
     this.showQueuedRoutine();
   }
 
-  /** True once a reminder card in front of a fullscreen app has been readable long enough for
-   *  a click in that app to count as having seen it. Outside a fullscreen app it is never
-   *  true: there only the card's own buttons end it. */
+  /** A click in the game counts only once the card has been readable for a moment */
   private reminderMayGo(): boolean {
     if (!State.fullscreen || !State.reminder) return false;
     return performance.now() - State.reminderShownAt >= REMINDER_FULLSCREEN_HOLD_MS;
   }
 
-  /** Closes the reminder on the card the way "Jasne" does: Rust ends it (or moves a repeating
-   *  one to its next turn), and the next queued reminder takes the stage. */
+  /** Ends the reminder the way Jasne does, then the next queued one takes the stage */
   private answerReminder(reason: string) {
     const done = State.reminder;
     if (done) void Bridge.reminderDone(done.id);
     const next = State.queuedReminders.shift() ?? null;
     State.reminder = next;
     State.reminderShownAt = performance.now();
-    // Logged because the card is the only thing that can lose a reminder the file still
-    // holds: whether the state survived this is what a report turns on.
+    // Logged: this card is the only thing that can lose a reminder the file still holds
     void Bridge.log(
       `reminder ${done ? `#${done.id}` : "card"} ${reason}${next ? ` — #${next.id} next` : ""}`,
     );
@@ -677,8 +589,7 @@ export class Island {
     State.notify();
   }
 
-  /** Holds the island open for `seconds`, or indefinitely when 0. Sending a question
-   *  means the mouse is away, so the usual countdown would fold it away mid-answer. */
+  /** Holds the island open, 0 means indefinitely, so a question is not folded away */
   holdOpen(seconds: number) {
     State.isPinned = true;
     this.fsm.pinned = true;
@@ -691,10 +602,7 @@ export class Island {
       this.holdTimer = null;
       State.isPinned = false;
       this.fsm.pinned = false;
-      // The island stays put for the full interval from now, not from whenever the
-      // mouse last happened to leave — and only if the mouse has actually left:
-      // a cursor parked inside means the user is still reading, so nothing is armed
-      // and the FSM is not told the mouse went away.
+      // Armed only if the cursor really left, one parked inside means still reading
       const away = !this.hovered;
       this.homeCollapseAt = away
         ? performance.now() + State.settings.autoCloseInterval * 1000
@@ -703,7 +611,7 @@ export class Island {
     }, seconds * 1000);
   }
 
-  /** Alert from the hook server: open on this view. Pinned alerts never auto-close. */
+  /** Alert from the hook server; pinned alerts never auto-close */
   alert(view: IslandViewName) {
     this.fsm.pinned = State.isPinned;
     this.fsm.forceHome();
@@ -714,19 +622,14 @@ export class Island {
     this.fsm.reveal();
   }
 
-  /** Summon from anywhere — the summon hotkey, or a click on the compact island.
-   *  Opening on `view`: the hotkey asks for the chat, with the caret in the field,
-   *  because the next thing is typing; a click with the mouse asks to look, and
-   *  lands on the home screen instead. */
+  /** Summon from anywhere; the hotkey asks for the chat, a click lands on home */
   revealOrOpen(view: IslandViewName = "prompt") {
     if (State.mode === "expanded") {
-      // Already open: settle the FSM out of "greeting", whose timer would fold the
-      // island mid-question, then show the view.
+      // Settle the FSM out of greeting, whose timer would fold the island mid-question
       this.fsm.forceHome();
       this.expand(view);
     } else {
-      // A transition into the state the machine already believes it is in is ignored,
-      // so take the long way round; updateWindowCollapsed clears the hidden step.
+      // A transition into the state it already believes is ignored, so take the long way
       this.fsm.forceHidden();
       this.fsm.forceHome();
       this.expand(view);
@@ -734,14 +637,13 @@ export class Island {
     if (view === "prompt") this.focusChat();
   }
 
-  /** Hands the keyboard to the chat field. Reopening on the same view is not a view
-   *  *change*, so clearing `lastSyncedView` makes the sync path take focus again. */
+  /** Clearing lastSyncedView makes the sync path take focus again */
   private focusChat() {
     this.lastSyncedView = null;
     this.takeKeyboardFocus();
   }
 
-  /** Activates the window (WS_EX_NOACTIVATE is off in the chat) and focuses the input. */
+  /** Activates the window (WS_EX_NOACTIVATE is off in the chat) and focuses the input */
   private takeKeyboardFocus() {
     void Bridge.focusWindow(true);
     window.setTimeout(() => this.views.get("prompt")?.focus?.(), 120);
@@ -751,18 +653,14 @@ export class Island {
   private snipWaiter: ((info: SnipBounds) => void) | null = null;
   private holdTimer: number | null = null;
   private uploadPin = false;
-  /** True while the view on screen is one the user works in rather than looks at. */
+  /** True while the view on screen is one the user works in rather than looks at */
   private sticky = false;
 
-  /** The eye. Freezes the screen and attaches the dragged region to the chat, waiting
-   *  for the user's own question. Rust hides the island so it cannot shoot itself. */
+  /** Freezes the screen and attaches the region to the chat; Rust hides the island */
   private async snipRegion() {
     if (this.snipping) return;
     this.snipping = true;
-    // A capture that never answers must not take the chord with it. The overlay answers with an
-    // event rather than with the command's result, and one path used to end without it: the flag
-    // then stayed up for the rest of the session and every press of the screenshot chord was
-    // silently ignored. The wait below is longer than any selection a person makes.
+    // A capture that never answers must not take the chord with it
     const guard = window.setTimeout(() => {
       if (!this.snipping) return;
       void Bridge.log("snip  no answer from the overlay — releasing the chord after 120 s");
@@ -770,16 +668,14 @@ export class Island {
       this.snipWaiter = null;
     }, 120_000);
     try {
-      // The overlay answers with an event rather than with the command's result: the
-      // user takes as long as they take to drag the box.
+      // The overlay answers with an event, the user drags as long as they take
       const answered = new Promise<SnipBounds>((resolve) => {
         this.snipWaiter = resolve;
       });
       await Bridge.beginSnip();
       const info = await answered;
       if (info.width === 0) return; // they backed out — nothing to say
-      // Pinned, not sent: the input takes the caret and the picture waits there until
-      // the user asks something about it.
+      // Pinned, not sent: the input takes the caret and the picture waits there
       State.snip = { width: info.width, height: info.height };
       this.setView("prompt");
       window.setTimeout(() => this.views.get("prompt")?.focus?.(), 140);
@@ -795,39 +691,34 @@ export class Island {
     }
   }
 
-  /** The overlay finished — with a region, or with nothing at all (Esc). */
+  /** The overlay finished, with a region or with nothing at all */
   snipDone(info: SnipBounds) {
     const waiter = this.snipWaiter;
     this.snipWaiter = null;
     waiter?.(info);
   }
 
-  /** A pin the user asked about: the picture waits in the chat exactly as the eye's snip does,
-   *  and the pin itself stays on screen — asking about a reference is not losing it. */
+  /** A pin asked about: the picture waits in the chat, the pin stays on screen */
   attachPin(info: { width: number; height: number }) {
     State.snip = { width: info.width, height: info.height };
     this.setView("prompt");
     window.setTimeout(() => this.views.get("prompt")?.focus?.(), 140);
   }
 
-  /** The screenshot chord, and the eye in the chat bar. */
+  /** The screenshot chord, and the eye in the chat bar */
   snipStart() {
     void this.snipRegion();
   }
 
-  /** The greeting opens with a big shape that rushes into Oczi. Starting it the
-   *  moment the state changes painted those first frames while the bar was still
-   *  sliding out, so the shape filled the silhouette as a flat panel of colour for
-   *  a few frames — the bar has to arrive first, exactly like the character does.
-   *  A timer, not the frame loop, so it also works before the first frame lands. */
+  /** Waits for the bar to arrive, or the shape fills it as a flat panel of colour */
   private startGreetingWhenSettled() {
     const started = performance.now();
     const tick = window.setInterval(() => {
-      // Not just "the shape stopped moving": the greeting view has to be up as well.
+      // Not just settled: the greeting view has to be up as well
       const ready = this.greetingViewUp() && this.height.value > NOTCH_H * 1.25;
       if (!ready && performance.now() - started < 1500) return;
       window.clearInterval(tick);
-      // Someone answered already: the greeting is not worth interrupting them for.
+      // Someone answered already, the greeting is not worth interrupting them for
       if (this.greetingViewUp() && !this.greetingStarted) {
         this.greetingStarted = true;
         this.greeting.start();
@@ -838,35 +729,26 @@ export class Island {
     }, 30);
   }
 
-  /** True while the greeting has the island: its canvas is only drawn then. */
+  /** True while the greeting has the island, its canvas is only drawn then */
   private greetingViewUp(): boolean {
     return State.mode === "expanded" && State.view === "greeting";
   }
 
-  /** A click elsewhere in Windows. The island takes the hint. */
+  /** A click elsewhere in Windows, the island takes the hint */
   clickOutside() {
-    // Not while the island is asking for a file: picking the file up begins with a
-    // click outside the island, and folding the drop prompt away at that moment is
-    // exactly what killed the drag before it could reach us.
+    // Not while asking for a file, picking it starts with a click outside
     if (UPLOAD_VIEWS.has(State.view)) return;
-    // Not during the splash either: it is not a card waiting to be dismissed, it is the app
-    // starting. A stray click a second after launch used to cut the greeting off mid-wave —
-    // and the greeting is the one screen that has to play to the end to make sense.
+    // Not during the splash, it is the app starting and not a card to dismiss
     if (this.fsm.state === "greeting") return;
-    // An answer being written is not a reason to stay open. This used to return early while
-    // the island was "thinking", so a request that stalled — or one whose answer simply took
-    // its time — left a window that could not be dismissed by clicking away at all. The
-    // answer lands in the conversation whether or not the card is still on screen.
+    // An answer being written is no reason to stay open, it lands in the conversation
     if (State.mode === "expanded") {
       this.collapse();
-      // Said after the fact, because the update card refuses to fold: the log has to match what
-      // the island actually did, or a report of a card "stuck" open points at the wrong place.
+      // Said after the fact, the update card refuses to fold and the log has to match
       void Bridge.log(`ui  click outside — ${State.mode === "expanded" ? "held" : "folding"}`);
     }
   }
 
-  /** The drop prompt holds the island open, and is the one place it becomes a drop
-   *  target. The countdown is armed and dropped here: only a view change moves it. */
+  /** The drop prompt holds the island open and makes it a drop target */
   private syncDropPin(view: IslandViewName) {
     const wanted = UPLOAD_VIEWS.has(view);
     void Bridge.setAcceptDrops(wanted);
@@ -875,18 +757,14 @@ export class Island {
       this.holdOpen(wanted ? 0 : State.settings.autoCloseInterval);
     }
 
-    // The chat is typed in: it is something the user is *doing*, not a card to read, so it
-    // stays until dismissed by click-outside or Esc. Every other view keeps the popover's
-    // own countdown.
+    // The chat is typed in, so it stays until clicked away; other views keep the countdown
     const sticky = view === "prompt";
     if (sticky === this.sticky) return;
     this.sticky = sticky;
     if (sticky) {
       this.holdOpen(0);
     } else {
-      // Only if the cursor really is away. Clicking a pill leaves the pointer on
-      // the island, and telling the FSM it left there is what used to fold the card
-      // away under the cursor — the countdown waits for the mouse to leave instead.
+      // Only if the cursor really left, a click leaves the pointer on the island
       State.isPinned = false;
       this.fsm.pinned = false;
       if (this.hovered) {
@@ -898,7 +776,7 @@ export class Island {
     }
   }
 
-  /** An alert stopped waiting for an answer: let the island auto-close again. */
+  /** Let the island auto-close again */
   dropPin() {
     this.fsm.pinned = false;
   }
@@ -908,8 +786,7 @@ export class Island {
   private onDragDrop(e: { type: string; paths?: string[] }) {
     if (e.type !== "over") void Bridge.log(`drag ${e.type} ${e.paths?.length ?? 0} file(s)`);
     if (State.paused) return;
-    // Files are only taken in the explicit upload flow (the plus tab). A stray drag
-    // elsewhere must never flip views out from under the user.
+    // Files are only taken in the plus tab flow, a stray drag must not flip views
     const inFlow = State.mode === "expanded" && UPLOAD_VIEWS.has(State.view);
     switch (e.type) {
       case "enter":
@@ -924,7 +801,7 @@ export class Island {
         if (!State.fileDragOver) return;
         State.fileDragOver = false;
         this.engine.animateMorph(0);
-        // The island deliberately stays open: the drag session is still alive.
+        // The island stays open, the drag session is still alive
         UploadSeq.exitZone();
         State.notify();
         break;
@@ -944,8 +821,7 @@ export class Island {
     }
   }
 
-  /** Oczi eats the file. The inbox copy runs in the background, so a slow disk
-   *  cannot stall the animation — same as FileDropHandler on macOS. */
+  /** Oczi eats the file; the inbox copy runs in the background so nothing stalls */
   private swallow(path: string) {
     const name = path.split(/[\\/]/).pop() || "file";
     State.droppedFile = { name, path };
@@ -953,9 +829,7 @@ export class Island {
     State.chatHistory = [];
     void Bridge.chatReset();
 
-    // The drop must always have a sequence to play: OLE can deliver a drop that
-    // was never preceded by an enter on our target, and a view showing 0 % for
-    // ever is worse than a slightly late start.
+    // OLE can deliver a drop with no enter first, 0 % for ever is worse than a late start
     if (!UploadSeq.isActive) {
       UploadSeq.enterZone(State.mouseInIsland.x, State.mouseInIsland.y);
     }
@@ -988,8 +862,7 @@ export class Island {
       });
   }
 
-  /** Sounds and view changes off the canvas timeline: a `tick` every 10 %, then
-   *  `choose` once Oczi has grown back. */
+  /** A tick every 10 %, then the choose card once Oczi has grown back */
   private stepSequence() {
     const since = UploadSeq.sinceDrop();
     if (since == null) return;
@@ -1002,7 +875,7 @@ export class Island {
       Sound.play("tick");
     }
 
-    // The DOM uploading view reads this; the canvas draws its own copy.
+    // The DOM uploading view reads this, the canvas draws its own copy
     State.uploadProgress = Math.max(0, Math.min(1, p));
 
     if (!this.uploadDone && since >= PRE_PROGRESS + dur) {
@@ -1010,7 +883,7 @@ export class Island {
       Sound.play("approve");
       this.engine.triggerEmote("happy");
     }
-    // The extra second is the grow-back, after which the choose card is up.
+    // The extra second is the grow-back, after which the choose card is up
     if (since >= PRE_PROGRESS + dur + 1 && State.view === "uploading") {
       this.setView("choose");
     }
@@ -1019,8 +892,7 @@ export class Island {
   // ── Geometry ────────────────────────────────────────────────────────────────
 
   private targetSize(): { w: number; h: number; r: number } {
-    // A dragged size wins over the view's own, and it is not clamped by the window's current
-    // size: the window is being resized towards the same number, one call behind.
+    // A dragged size wins, and is not clamped by the window that follows a call behind
     if (State.mode === "expanded" && this.resize) {
       const maxW = Math.max(EXPANDED_W, window.screen.availWidth - 24);
       const maxH = Math.max(RESIZE_MIN_H + 40, window.screen.availHeight - 80);
@@ -1051,8 +923,7 @@ export class Island {
     const w = this.width.value;
     const hh = this.height.value;
     const r = this.radius.value;
-    // Written only when the rounded values move: the island is settled for most
-    // of its life, and a style write is never quite free.
+    // Written only when the rounded values move, a style write is never free
     const key = `${Math.round(w * 2)}|${Math.round(hh * 2)}|${Math.round(r * 2)}`;
     if (key !== this.geometryKey) {
       this.geometryKey = key;
@@ -1060,29 +931,23 @@ export class Island {
       this.islandEl.style.height = `${hh}px`;
       this.islandEl.style.borderRadius = `0 0 ${r}px ${r}px`;
       this.islandEl.style.transform = `translateX(-50%)`;
-      // These follow the island as it resizes, so they belong here rather than
-      // in the state-driven DOM sync.
+      // These follow the resize, so they belong here and not in the state sync
       this.miniGrid.style.right = "14px";
       this.miniGrid.style.top = `${hh / 2}px`;
       this.greetingCanvas.style.left = `${(w - EXPANDED_W) / 2}px`;
       this.uploadCanvas.el.style.left = `${(w - EXPANDED_W) / 2}px`;
     }
 
-    // The region Rust accepts the mouse in is the settled shape, not the animated
-    // one: while a card grows, a click on a button already drawn would otherwise
-    // count as a click outside it — and a click outside folds the island away.
+    // Rust accepts the mouse in the settled shape, or a click on a button reads as outside
     const settled = this.targetSize();
-    // Nothing escapes while the card is changing shape. She is drawn outside the clip
-    // on purpose (she overhangs the bar), so during a grow or a shrink she has to be
-    // held inside the current silhouette or she hangs off the corner of it.
+    // She overhangs the bar, so during a grow she is held inside the silhouette
     const settling = this.width.animating || this.height.animating;
     if (settling !== this.settling) {
       this.settling = settling;
       this.islandEl.classList.toggle("settling", settling);
     }
 
-    // The window is the panel, so the page is as wide as it is: after a corner drag that is no
-    // longer PANEL_W, and centring by the old constant would push the island off to one side.
+    // The window is the panel, so centring by PANEL_W breaks after a corner drag
     const panelW = window.innerWidth || PANEL_W;
     const rect = { x: (panelW - settled.w) / 2, y: 0, w: settled.w, h: settled.h };
     const p = this.pushedRect;
@@ -1091,7 +956,7 @@ export class Island {
       void Bridge.setIslandRect(rect.x, rect.y, rect.w, rect.h);
     }
 
-    // The grip belongs to an open card only: on the bar it would sit on the island's own corner.
+    // The grip belongs to an open card only
     const gripping = State.mode === "expanded";
     if (gripping !== this.gripShown) {
       this.gripShown = gripping;
@@ -1114,8 +979,7 @@ export class Island {
       this.collapseTimer = null;
     }
     if (State.mode === "hidden") {
-      // Let the island finish retracting, then drop the window to the wake strip:
-      // from there the OS delivers no cursor events, so nothing polls at all.
+      // Drop the window to the wake strip once retracted: no cursor events, nothing polls
       this.collapseTimer = window.setTimeout(() => {
         this.collapseTimer = null;
         if (State.mode !== "hidden") return;
@@ -1123,7 +987,7 @@ export class Island {
         void Bridge.setCollapsed(true);
       }, 420);
     } else if (this.collapsed) {
-      // Grow the window back before the island animates open.
+      // Grow the window back before the island animates open
       this.collapsed = false;
       void Bridge.setCollapsed(false);
     }
@@ -1132,14 +996,12 @@ export class Island {
   // ── Input ───────────────────────────────────────────────────────────────────
 
   private wireInput() {
-    // The wake strip is the only thing the OS can hit while the island is hidden.
+    // The wake strip is the only thing the OS can hit while the island is hidden
     this.wakeStrip.addEventListener("mouseenter", () => {
       Sound.resume();
-      // The top edge is a way in only while the switch says so — with it off, the band over a
-      // hidden island must not wake her.
+      // The top edge is a way in only while the switch says so
       if (!State.settings.wakeBand) return;
-      // A fullscreen app owns the top edge of the display it is on, so the band is not a
-      // way in while it runs — the chord is.
+      // A fullscreen app owns the top edge, so the band is no way in; the chord is
       if (State.fullscreen) return;
       if (State.mode === "hidden") this.fsm.mouseEntered();
     });
@@ -1148,10 +1010,7 @@ export class Island {
       Sound.resume();
       State.lastActivity = performance.now();
       if (State.mode !== "expanded") {
-        // A click on the compact island opens what is worth looking at: while
-        // music is playing that is the now-playing card — the pink pill is the
-        // active one — and the home screen otherwise. Either way the tabs are one
-        // click away, so a click never traps anyone in a screen.
+        // A click on the compact island opens what is worth looking at
         if (musicPlaying()) State.setFocus("integration_music");
         this.revealOrOpen(musicPlaying() ? "overview" : State.defaultView());
         return;
@@ -1163,16 +1022,14 @@ export class Island {
     });
 
     window.addEventListener("keydown", (e) => {
-      // Escape always closes, even while a question is in flight: it is an explicit
-      // instruction, and collapse() unpins on the way out.
+      // Escape always closes, even mid-question, and collapse() unpins on the way out
       if (e.key === "Escape" && State.mode === "expanded") this.collapse();
       State.lastActivity = performance.now();
     });
 
     void onDragDrop((e) => this.onDragDrop(e));
 
-    // Outside Tauri (plain browser) drive the cursor from DOM events so the
-    // island can be inspected with `npm run dev`.
+    // Outside Tauri drive the cursor from DOM events, so npm run dev can inspect it
     if (!IS_TAURI) {
       window.addEventListener("mousemove", (e) => this.onCursor(e.clientX, e.clientY));
     }
@@ -1184,18 +1041,14 @@ export class Island {
     const rect = this.islandRect();
     State.mouseInIsland = { x: x - rect.x, y: y - rect.y };
 
-    // Windows sends no cursor position with an OLE drag, so the drop sequence is
-    // fed from the Win32 cursor poll instead — it runs throughout the drag.
+    // OLE drags carry no cursor position, so the sequence is fed from the Win32 poll
     if (UploadSeq.isActive && !UploadSeq.dropped) {
       UploadSeq.updateCursor(State.mouseInIsland.x, State.mouseInIsland.y);
     }
 
-    // A fullscreen app owns the top edge of this display: nothing of the band may wake
-    // the island while it runs, and a hidden island is only reachable by chord. Once it
-    // is up (summoned, or opened over the game) it behaves as usual.
+    // A fullscreen app owns the top edge, so nothing of the band may wake the island
     const margin = State.fullscreen ? 0 : HIT_MARGIN;
-    // The `Top edge` switch: off means a hidden island is not under the cursor at all, so
-    // brushing the top of the screen cannot bring her up.
+    // Top edge off: a hidden island is not under the cursor at all
     const bandOff = !State.settings.wakeBand && State.mode === "hidden";
     const inIsland =
       !bandOff &&
@@ -1219,7 +1072,7 @@ export class Island {
     }
     this.wasInIsland = inIsland;
 
-    // Bot hover → love
+    // Bot hover to love
     const overBot = State.mode === "expanded" && State.stateOverride == null && this.isBotHit(x, y);
     if (overBot && !this.botHovering) this.botHoverIn(x, y);
     if (!overBot && this.botHovering) this.cancelBotHover();
@@ -1232,10 +1085,7 @@ export class Island {
       }
     }
 
-    // A cursor out in the desktop changes nothing inside this window, and waking the loop
-    // for it would undo the parking above eight times a second: only arriving at the
-    // island, leaving it, or a cursor something on screen follows is a frame's worth of
-    // news. Everything else about it is `State.mouse`, which costs no frame.
+    // Only arriving, leaving or a followed cursor is news, not a cursor out on the desktop
     if (this.hovered || wasHovered || this.botHovering || UploadSeq.isActive) {
       this.ensureRunning();
     }
@@ -1276,7 +1126,7 @@ export class Island {
     this.engine.tgEs = 1;
   }
 
-  /** Three slaps → dizzy + confused view for 3.3 s, then back. */
+  /** Three slaps, dizzy and confused for 3.3 s, then back */
   private handleDizzy() {
     this.prevViewBeforeConfused = State.view;
     State.stateOverride = "dizzy";
@@ -1298,9 +1148,7 @@ export class Island {
 
   // ── Frame loop ──────────────────────────────────────────────────────────────
 
-  /** What the island is showing, as a string that only changes when a frame would look
-   *  different. Integration samples are deliberately absent: their numbers live inside the
-   *  cards, and a folded island shows none of them. */
+  /** What is on screen, changing only when a frame would look different */
   private paintSignature(): string {
     const tasks = State.tasks
       .map((t) => `${t.state}:${t.pillBadge ?? ""}:${t.steps.length}`)
@@ -1318,7 +1166,7 @@ export class Island {
 
   ensureRunning() {
     if (this.running) return;
-    // A real wake: the minute of stillness starts over, and the next frame is worth drawing.
+    // A real wake: the minute of stillness starts over
     this.parked = false;
     this.stillSince = null;
     this.running = true;
@@ -1327,10 +1175,7 @@ export class Island {
   }
 
   private drawFrame(): number {
-    // One clock for the app. A frame's own timestamp can be stale right after the island
-    // sleeps, and a dt measured against it comes out negative: that steps the springs
-    // below backwards, so she woke up a few million pixels wide and then 1 px. The
-    // engine's tweens and blinks already run on performance.now(), so this does too.
+    // One clock: a frame stamp can be stale after sleep, and a negative dt runs springs back
     const nowMs = performance.now();
     const raw = (nowMs - this.lastFrame) / 1000;
     if (raw < this.worstDt) this.worstDt = raw;
@@ -1363,8 +1208,7 @@ export class Island {
         this.greeting.draw(gctx);
       }
     } else {
-      // Kept running even while the drop canvas is up, so the island's own Oczi
-      // is already in the right place the moment the canvas fades out.
+      // Kept running under the drop canvas, so her place is right when it fades out
       this.drawBot(dt);
     }
 
@@ -1378,12 +1222,10 @@ export class Island {
     if (UploadSeq.isActive) this.stepSequence();
     this.updateCountdown(nowMs);
 
-    // Nothing is drawn while hidden, so nothing may keep the loop alive either —
-    // engine.busy is permanently true for any looping animation. Geometry still retracts.
+    // Nothing is drawn while hidden, and engine.busy is always true for a looping animation
     const settling =
       this.width.animating || this.height.animating || this.radius.animating;
-    // Everything on screen that moves keeps the loop alive: the character (shards,
-    // blinks, eye drift) and the mini characters, which run engines of their own.
+    // The character and the mini characters keep the loop alive
     const alive =
       this.botShown ||
       miniBotCount() > 0 ||
@@ -1399,17 +1241,11 @@ export class Island {
     if (!busy) {
       this.running = false;
       Sound.idle();
-      // Nothing left alive to draw: the loop stops on purpose, and `ensureRunning` starts it
-      // again the next time something wakes the island.
+      // The loop stops on purpose, ensureRunning starts it again on the next wake
       return -1;
     }
 
-    // Nothing on screen but a living character: everything else drops to RESTING_FPS.
-    // The wait is scheduled, not frames skipped, so the browser can actually sleep.
-    //
-    // The chat is the one card where the extra frames are felt — reading, scrolling and
-    // the caret — and only while it is actually open: the folded island *is* the prompt
-    // view, so testing the view alone ran the loop flat out on a bar nobody was looking at.
+    // Everything else drops to RESTING_FPS, and the wait is scheduled so the browser sleeps
     const still =
       !settling &&
       !this.hovered &&
@@ -1418,9 +1254,7 @@ export class Island {
       !UploadSeq.isActive &&
       !(State.mode === "expanded" && State.view === "prompt");
 
-    // A minute of the same still picture: the loop parks and the character becomes a
-    // painting. Nothing is lost but frames nobody saw — every wake path starts the loop
-    // again — and the graphics card is finally allowed to idle.
+    // A minute of the same picture: the loop parks and the card is finally allowed to idle
     if (still && State.mode !== "expanded") {
       if (this.stillSince == null) this.stillSince = nowMs;
       if (nowMs - this.stillSince >= PARK_AFTER_MS) {
@@ -1437,27 +1271,18 @@ export class Island {
     }
 
 
-    // 0 means full speed. An open card gets its own rate rather than the bar's:
-    // the bar is a 184 px drawing nobody is looking at, a card is the thing on
-    // screen.
+    // 0 is full speed; an open card gets its own rate, the bar is a 184 px drawing
     return !still ? 0 : State.mode === "expanded" ? OPEN_FPS : RESTING_FPS;
   };
 
-  /** One frame, and the next one scheduled whatever happened inside it.
-   *
-   *  The body used to schedule its own successor, so a throw anywhere in it — drawing a view
-   *  that was halfway through a change, say — left the island on screen with the loop dead
-   *  behind it: frozen, unclickable, and only a restart of the app could clear it. The loop
-   *  is the one thing that has to keep running. */
+  /** One frame, and the next one scheduled whatever happened inside it */
   private frame = () => {
     let fps = 0;
     try {
       fps = this.drawFrame();
     } catch (err) {
       this.reportFrameError(err);
-      // Whether or not the failure repeats, the island keeps breathing — at the resting rate
-      // rather than flat out, because a view that throws on every frame would otherwise spin
-      // the processor with no visible result.
+      // At the resting rate, a view that throws every frame must not spin the processor
       fps = RESTING_FPS;
     }
     if (fps < 0) return;
@@ -1476,8 +1301,7 @@ export class Island {
     }
   };
 
-  /** Once loud, then at most every five seconds: a view that throws on every frame would
-   *  otherwise fill the log with the same line sixty times a second. */
+  /** Once loud, then at most every five seconds */
   private reportFrameError(err: unknown) {
     this.frameErrors += 1;
     const now = performance.now();
@@ -1487,14 +1311,10 @@ export class Island {
     }
   }
 
-  /** Decorative card animations keep compositing at zero opacity, so they run only
-   *  while the card is up or the cursor is on the island — see the `.asleep` rule. */
+  /** Decorative animations only run while the card is up or the cursor is here */
   private syncAsleep() {
     const awake = State.mode === "expanded" || this.hovered;
-    // Coming back after a while, the caches below still hold the sizes and places
-    // from the last time the island was out, so the first frame showed the glow as a
-    // big stretched square for a moment. Dropping them re-asserts everything on that
-    // frame instead: a handful of style writes once per wake.
+    // After a sleep the caches hold old sizes, so the glow showed as a stretched square
     if (!awake) this.awake = false;
     else if (!this.awake) {
       this.awake = true;
@@ -1504,17 +1324,14 @@ export class Island {
       this.reportWake();
     }
     document.documentElement.classList.toggle("asleep", !awake);
-    // Rust asks the same question for a different reason: a poller that only feeds a card
-    // on screen may go quiet while the island is folded away. One call per change.
+    // Rust slows the pollers that only feed a card on screen; one call per change
     if (this.asleepReported !== !awake) {
       this.asleepReported = !awake;
       void Bridge.setAsleep(!awake);
     }
   }
 
-  /** One line per wake, twice, so a flash that only shows up on somebody else's
-   *  machine can be read back from the log instead of guessed at. Cheap on purpose:
-   *  sizes and visibility, no pixels. */
+  /** One line per wake, sizes and visibility only, so a flash can be read back */
   private reportWake() {
     const shot = (tag: string) => {
       const canvas = (id: string) => {
@@ -1533,18 +1350,14 @@ export class Island {
     }
   }
 
-  /** A frame whose clock is older than the previous one, which is what the first frame
-   *  after a sleep looks like. Clamped before it reaches anything, and written down once
-   *  per waking so the log can prove it if it happens again. */
+  /** A frame older than the previous one, which is the first frame after a sleep */
   private reportStaleFrame(raw: number) {
     if (this.staleFrameLogged) return;
     this.staleFrameLogged = true;
     void Bridge.log(`ui  frame dt ${(raw * 1000).toFixed(1)}ms (stale frame clock) clamped to 0`);
   }
 
-  /** The hot path writes a style only when its cached value moved. That cache has to
-   *  go when the island has been asleep: the DOM still carries the last frame's
-   *  sizes, and nothing compares against those. */
+  /** The style cache must go after a sleep, the DOM still holds the last frame's sizes */
   private forgetLaidOutSizes() {
     this.glowSize = -1;
     this.glowPos = { x: -1, y: -1 };
@@ -1555,9 +1368,7 @@ export class Island {
     this.geometryKey = "";
   }
 
-  /** Press and hold the island itself — not one of its controls — and it slides along
-   *  the top of the screen. Where it is left goes into the settings, so it comes back
-   *  there. The window is what moves, so the wake band follows it for free. */
+  /** Press the island itself and it slides; where it is left goes into the settings */
   private bindDrag() {
     let dragging = false;
     let moved = false;
@@ -1568,10 +1379,7 @@ export class Island {
       target instanceof Element &&
       !!target.closest("button, input, select, textarea, a, .mini, .pill, .upload-hit");
 
-    /** Text the user is meant to be able to select. A press there belongs to the browser's
-     *  selection, never to the window drag: moving the island mid-drag is what made copying an
-     *  answer impossible. `.bubble`, `.reply` and the rest opt in through `user-select: text`,
-     *  so the computed style is what decides rather than a list of class names to keep in step. */
+    /** A press on selectable text belongs to the browser, not to the window drag */
     const isSelectableText = (target: EventTarget | null) => {
       if (!(target instanceof Element)) return false;
       if (target.closest("pre, code, textarea, [contenteditable='true']")) return true;
@@ -1581,19 +1389,17 @@ export class Island {
 
     const down = (e: PointerEvent) => {
       if (e.button !== 0 || isControl(e.target)) return;
-      // The drop card is a place where a press means something else.
+      // The drop card is a place where a press means something else
       if (UPLOAD_VIEWS.has(State.view)) return;
       if (isSelectableText(e.target)) {
-        // Selecting is only half of it: Ctrl+C reaches the island only when it holds the
-        // keyboard, and every view but the chat leaves it in the background.
+        // Ctrl+C only reaches the island when it holds the keyboard
         void Bridge.focusWindow(true);
         return;
       }
       dragging = true;
       grabX = e.screenX;
       startAnchor = State.settings.islandAnchor;
-      // Capture keeps the moves coming once the cursor is past the window edge, which
-      // a fast drag does. Not worth failing the drag over.
+      // Capture keeps the moves coming past the window edge, not worth failing the drag
       try {
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       } catch {
@@ -1603,11 +1409,9 @@ export class Island {
 
     const move = (e: PointerEvent) => {
       if (!dragging) return;
-      // A click with a wobble is still a click: the island moves only once the pointer has
-      // actually gone somewhere.
+      // A click with a wobble is still a click
       if (!moved && Math.abs(e.screenX - grabX) < 4) return;
-      // A fraction of the room the island has to slide in, so the same number means
-      // the same place on another screen or at another resolution.
+      // A fraction of the room to slide, so the same number is the same place
       const span = Math.max(1, window.screen.availWidth - this.panelSize.w);
       const anchor = clamp(startAnchor + (e.screenX - grabX) / span, 0, 1);
       State.settings.islandAnchor = anchor;
@@ -1618,7 +1422,7 @@ export class Island {
     const up = () => {
       if (!dragging) return;
       dragging = false;
-      // A plain click on her is not a drag: no reason to write the settings for it.
+      // A plain click is not a drag, no reason to write the settings
       if (moved) void Bridge.setIslandAnchor(State.settings.islandAnchor, true);
       moved = false;
     };
@@ -1631,8 +1435,7 @@ export class Island {
     }
   }
 
-  /** The bottom-right corner: hold it and the island takes the size the pointer asks for, width and
-   *  height at once. Nothing is written down — `setMode` hands the panel back when the island folds. */
+  /** Bottom-right corner: hold it and the island takes the size the pointer asks for */
   private bindResize() {
     let dragging = false;
     let startW = 0;
@@ -1642,7 +1445,7 @@ export class Island {
 
     const down = (e: PointerEvent) => {
       if (e.button !== 0 || State.mode !== "expanded") return;
-      // The island's own move-drag listens on the same element: a press on the grip is a resize.
+      // The move-drag listens on the same element, a press on the grip is a resize
       e.preventDefault();
       e.stopPropagation();
       dragging = true;
@@ -1659,8 +1462,7 @@ export class Island {
 
     const move = (e: PointerEvent) => {
       if (!dragging) return;
-      // The island is centred in its window, so growing the width moves its right edge half as far
-      // as the width itself — twice the pointer's travel keeps the corner under the cursor.
+      // The island is centred, so twice the pointer's travel keeps the corner under it
       const wantedW = startW + (e.screenX - fromX) * 2;
       const wantedH = startH + (e.screenY - fromY);
       const maxW = Math.max(EXPANDED_W, window.screen.availWidth - 24);
@@ -1670,7 +1472,7 @@ export class Island {
       if (this.resize && this.resize.w === w && this.resize.h === h) return;
       this.resize = { w, h };
       this.animateGeometry(false);
-      // The window *is* the panel: without resizing it too, everything past 720×320 is clipped.
+      // The window is the panel, without resizing it too everything past it is clipped
       void Bridge.resizeIsland(w, h);
     };
 
@@ -1690,8 +1492,7 @@ export class Island {
 
   private updateBotTargets() {
     const p = botPosition(State.mode, State.view, this.height.value, State.uploadProgress);
-    // A value that is not a size cannot be eased back into one: put her in her place on
-    // this frame instead of flying her in from outside the island.
+    // A value that is not a size cannot be eased into one, so she is placed this frame
     if (
       !placed(this.botCx.value, PANEL_W) ||
       !placed(this.botCy.value, PANEL_H) ||
@@ -1706,22 +1507,17 @@ export class Island {
     this.botSize.target = p.diameter / 0.6;
 
     const greetingActive = State.mode === "expanded" && State.view === "greeting";
-    // She overhangs the bar by design, so she may not be on screen before it is:
-    // coming back from the wake strip the height climbs from 0 to NOTCH_H, and
-    // Oczi used to be there while the bar was still a sliver.
+    // She may not be on screen before the bar, coming back from the wake strip
     const grown = clamp(this.height.value / NOTCH_H, 0, 1);
-    // She waits until the bar is a third of the way out, so the order on screen
-    // is always the bar first, then her fading in.
+    // She waits until the bar is a third out, so the order is bar then her
     const shown = clamp((grown - 0.35) / 0.65, 0, 1);
-    // The drop canvas draws its own Oczi; two of them would overlap.
+    // The drop canvas draws its own Oczi, two of them would overlap
     const visible = p.opacity > 0 && shown > 0.01 && !greetingActive && !this.uploadActive;
     this.botShown = visible;
     this.botCanvas.style.opacity = visible ? String(shown) : "0";
 
     if (State.mode === "expanded" && State.view !== "uploading" && !greetingActive && !this.uploadActive) {
-      // Only once the card has arrived. The glow is 2.2× the character and is drawn
-      // outside the card's clip on purpose, so showing it while the island is still a
-      // 32 px bar spilled ~100 px of light blue onto the desktop around it.
+      // Only once the card arrived, the glow is 2.2x her and drawn outside the clip
       if (this.width.animating || this.height.animating) {
         this.botGlow.style.display = "none";
         return;
@@ -1729,8 +1525,7 @@ export class Island {
       const d = p.diameter;
       const color = botGlowColor(State.effectiveState);
       if (this.botGlow.style.display !== "block") this.botGlow.style.display = "block";
-      // Only what changed is written: re-writing the same gradient every frame makes
-      // the browser re-rasterise the whole blurred square, the costliest card op.
+      // Re-writing the same gradient re-rasterises the blurred square, the costliest op
       if (this.glowColor !== color) {
         this.glowColor = color;
         this.botGlow.style.background = `radial-gradient(circle, ${color} 0%, transparent 62%)`;
@@ -1759,9 +1554,7 @@ export class Island {
   }
 
   private drawBot(dt: number) {
-    // Nothing reaches the DOM that it cannot use: 0 is an invisible Oczi, "NaNpx" is a
-    // dropped declaration that leaves the last width behind, and a huge one is a flat
-    // slab of her own colour. Third of three guards: the frame clock, the springs, this.
+    // 0 is invisible, NaNpx is a dropped declaration, huge is a flat slab of colour
     const size = this.botSize.value;
     const w = clamp(Number.isFinite(size) ? Math.round(size) : 1, 1, PANEL_W);
     const hCss = w + BOT_OVERHANG;
@@ -1773,8 +1566,7 @@ export class Island {
       this.botCanvas.style.width = `${w}px`;
       this.botCanvas.style.height = `${hCss}px`;
     }
-    // transform, not left/top: the canvas follows the character every frame, and
-    // a layout move invalidates the card around it.
+    // transform, not left/top: a layout move would invalidate the card every frame
     const bcx = this.botCx.value - w / 2;
     const bcy = this.botCy.value - BOT_OVERHANG / 2 - hCss / 2;
     if (Math.abs(this.botPos.x - bcx) > 0.5 || Math.abs(this.botPos.y - bcy) > 0.5) {
@@ -1786,8 +1578,7 @@ export class Island {
     if (!ctx) return;
 
     const focus = State.focusTask;
-    // A tint means "this colour belongs to the service you are looking at", so it
-    // only applies on the Services view; elsewhere Oczi stays neutral.
+    // A tint says this colour belongs to the service in front, so only on Services
     const tinted = State.view === "overview" && focus?.isIntegration === true;
     this.engine.bodyColor = tinted && focus ? hexToRGB(focus.color) : null;
     this.engine.particleOverhang = BOT_OVERHANG;
@@ -1808,7 +1599,7 @@ export class Island {
     this.engine.draw(ctx, w, hCss);
   }
 
-  /** BotCanvasView.lookX / lookY — tanh of the distance to the bot. */
+  /** tanh of the distance to the bot */
   private lookX(): number {
     const rect = this.islandRect();
     const botScreenX = rect.x + this.botCx.value;
@@ -1839,9 +1630,7 @@ export class Island {
     const greetingActive = expanded && State.view === "greeting";
 
     this.contentEl.style.opacity = expanded && !greetingActive ? "1" : "0";
-    // While the drop sequence owns the body its own layer sits underneath, so the
-    // content must stop taking pointer events or it eats every click meant for the
-    // buttons the sequence paints. The header keeps them: see style.css.
+    // The sequence's layer sits underneath, so the content must not eat its clicks
     this.contentEl.style.pointerEvents =
       expanded && !greetingActive && !this.uploadActive ? "auto" : "none";
     this.greetingCanvas.style.display = greetingActive ? "block" : "none";
@@ -1853,8 +1642,7 @@ export class Island {
       if (on) view.sync();
     }
 
-    // The chat is the only view with a text field, so it is the only time the
-    // island is allowed to take keyboard focus.
+    // The chat is the only view with a text field, so the only one that takes focus
     if (this.lastSyncedView !== State.view) {
       const wasChat = this.lastSyncedView === "prompt";
       this.lastSyncedView = State.view;
@@ -1865,10 +1653,7 @@ export class Island {
       }
     }
 
-    // Compact: the summon chord, dimmed, with the mini characters of every service
-    // the user switched on beside it. Not `otherTasks`: the focused pill is often
-    // the one you want to see there — the player, while music is playing — and a
-    // row that drops whichever service happens to be active reads as a missing pill.
+    // Compact: the summon chord with a mini character per service the user switched on
     const showGrid = State.mode === "compact";
     this.miniGrid.style.opacity = showGrid ? "1" : "0";
     if (showGrid) {
@@ -1890,7 +1675,7 @@ export class Island {
     this.engine.setState(State.effectiveState);
   }
 
-  /** Applies settings coming from Rust at boot. */
+  /** Settings coming from Rust at boot */
   applySettings() {
     Sound.setEnabled(State.settings.soundEnabled);
     Sound.setVolume(State.settings.soundVolume);
@@ -1899,10 +1684,7 @@ export class Island {
     State.notify();
   }
 
-  /** Somebody started (or closed) a fullscreen app on the island's own display. Rust has
-   *  already made the window click-through across the whole top edge; this side keeps the
-   *  island itself away and stops the hover path from waking it. The chords are untouched,
-   *  so `Alt+R` still opens it mid-game and it is usable as ever once it is up. */
+  /** Rust already made the top edge click-through, this keeps the island away */
   setFullscreen(on: boolean) {
     if (State.fullscreen === on) return;
     State.fullscreen = on;
@@ -1911,22 +1693,16 @@ export class Island {
       State.notify();
       return;
     }
-    // A reminder on the card is the one thing a game may not take away: the card is the only
-    // moment the user is told, and one folded under the game is a card nobody ever saw. It
-    // stays up with its countdown, and a click in the game puts it away once that has run out
-    // (see `collapse`).
+    // A reminder is the one thing a game may not take away, it keeps its countdown
     if (State.reminder && State.view === "reminder" && State.mode === "expanded") {
       void Bridge.log("ui  fullscreen on — the reminder card stays up");
       State.notify();
       return;
     }
-    // Down and away: a game took the screen, so Oczi goes with it. A chord brings it
-    // back the same way it would from any other hidden state.
+    // Down and away: a game took the screen, a chord brings her back
     this.hovered = false;
     this.wasInIsland = false;
-    // The machine's fold moves the state, not the window (see `collapse`): take the mode
-    // too, or the window is left at a card's size with the bar's content in it. `setMode`
-    // does nothing when it is already hidden, so this is safe on both paths.
+    // The fold moves the state and not the window, so take the mode too
     this.fsm.forceHidden();
     this.setMode("hidden");
     State.notify();

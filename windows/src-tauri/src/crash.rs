@@ -1,84 +1,47 @@
-// Crash: what Windows wrote down about the last time the machine went down on its own — and what
-// that adds up to.
-//
-// A freeze leaves no bugcheck, no dump and no error dialog, so "it hung" is all the log seems to
-// say. It says more than that if a few things are read together, which is what this module does in
-// one pass, on demand:
-//
-// * Kernel-Power 41's own parameters. `BugcheckCode` non-zero means the machine went down through a
-//   bugcheck and a dump exists somewhere; zero means the kernel never got that far, so it was a
-//   hang or a power loss. `PowerButtonTimestamp` / `LongPowerButtonPressDetected` separate "someone
-//   held the button" from "nobody touched it".
-// * The dump files themselves. Windows writes them *after* a bugcheck writes its last words, so an
-//   empty `Minidump` folder next to a 41 is the proof that no bugcheck ever happened.
-// * WHEA-Logger. A machine-check the hardware reported is the one crash cause that leaves a trace
-//   without any software cooperation.
-// * The last thing Windows logged before it stopped, timed against the boot that followed. The gap
-//   is how long the machine was gone, and the events in the minutes before it are the candidates
-//   for a trigger — a power-mode switch by a helper program (the platform's own known weak spot
-//   here), a sleep transition, a driver installed an hour earlier.
-// * The history. One hang is an accident; the same verdict three times is a pattern, and a pattern
-//   is the answer to "why does this keep happening".
-//
-// Nothing here runs on a timer: it is one pass at startup and one per health scan, and it changes
-// nothing on the machine.
+// Reads what Windows logged around the last shutdown and names the likely cause
 
 use serde::{Deserialize, Serialize};
 
 use crate::health::{boot_local, query_events};
 use crate::log;
 
-/// How far back the forensic queries look. The event that marks a crash is written at the boot
-/// after it, so the window has to reach past the last restart, not just to now.
+/// The crash marker is written at the next boot, so the window must reach past it
 const WINDOW_HOURS: i64 = 48;
-/// A power-mode switch, a sleep transition or a firmware throttle is a *trigger* only when it lands
-/// this close to the moment the machine stopped. Fifteen minutes is generous enough for a hang that
-/// takes a while to bite and tight enough that yesterday's settings change is not blamed.
+/// 15 min is generous for a slow hang and tight enough to ignore yesterday
 const TRIGGER_MINUTES: i64 = 15;
-/// A driver installed this long before the hang is still a suspect: an unsigned or broken .sys
-/// usually takes a day or two to show, but the first blue screen often comes within the hour.
+/// A driver installed within 6 h is still a suspect; breakage can take that long to show
 const DRIVER_MINUTES: i64 = 360;
-/// A hardware error this close to the hang is worth naming as the cause.
+/// A hardware error this close to the stop is worth naming as the cause
 const HARDWARE_MINUTES: i64 = 30;
 
-/// One crash, as it is stored and as the model reads it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Crash {
-    /// When the machine stopped, in local wall-clock seconds: the last thing Windows logged before
-    /// it went quiet, or the boot when even that is missing.
+    /// Last thing Windows logged before it went quiet, or the boot when that is missing
     pub at: i64,
     pub at_text: String,
-    /// When the session that follows it started.
     pub boot_at: i64,
     pub boot_text: String,
-    /// `hang` (no bugcheck, nobody pressed anything), `bugcheck`, `forced` (the button), `sleep`.
+    /// hang, bugcheck, forced (the button) or sleep
     pub kind: String,
-    /// What the pass concluded, as a token the language tables carry: `powerMode`, `sleep`,
-    /// `driver`, `throttle`, `hardware`, `bugcheck`, `forced`, `noEvidence`.
+    /// Verdict token, looked up in the language tables
     pub verdict: String,
-    /// How long before the stop the trigger landed. Zero when there is no trigger.
     pub minutes: i64,
-    /// The program, driver or power source that landed there.
     pub trigger: String,
-    /// The bugcheck code, when there was one.
     pub bugcheck: String,
-    /// Which dump file is on disk, if any — or that there is none, which is itself the answer.
+    /// Dump on disk, or that there is none, which is itself the answer
     pub dump: String,
-    /// Hardware errors (WHEA) around the stop.
     pub whea: u32,
-    /// Seconds between the last log entry and the boot. The machine was gone for at least this long.
+    /// Seconds between the last log entry and the boot; at least this long offline
     pub silence: i64,
-    /// The pass's own findings, one short line each: what it read, and what it ruled out.
     pub evidence: Vec<String>,
-    /// The Windows power mode right now — the setting this platform is known to hang on.
+    /// Power mode now; the setting this platform is known to hang on
     pub power_mode: String,
-    /// How many of the stored crashes share this verdict, and how many are stored at all.
+    /// How many stored crashes share this verdict, out of however many are stored
     pub repeats: u32,
     pub total: u32,
 }
 
-/// The one-line-per-crash form kept in `crashes.json`: enough to recognise a pattern, small enough
-/// that a year of them costs nothing.
+/// One line per crash in crashes.json: enough for a pattern, cheap for a year
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Brief {
     pub boot_at: i64,
@@ -94,9 +57,7 @@ fn window_ms(hours: i64) -> i64 {
     hours * 3_600 * 1_000
 }
 
-/// The interesting slice of the System log, newest first. The XPath filters inside Windows, so a
-/// busy log is not read event by event — and the ids are the ones a machine's death and the minutes
-/// before it are made of.
+/// System events around a crash; XPath filters inside Windows, so no event-by-event read
 fn markers(hours: i64) -> Vec<crate::health::Event> {
     let xpath = format!(
         "*[System[TimeCreated[timediff(@SystemTime) <= {}] and (EventID=41 or EventID=42 or \
@@ -108,9 +69,7 @@ fn markers(hours: i64) -> Vec<crate::health::Event> {
     query_events("System", &xpath, 400, true)
 }
 
-/// The last thing anything logged before this session's boot. Walking newest-first and stopping at
-/// the first event older than the boot is the only way to place the moment the machine stopped: the
-/// log has no "the machine died here" entry, it simply has nothing after it.
+/// Newest-first until the pre-boot event: the log has no entry for the death itself
 fn last_before_boot(boot: i64) -> Option<crate::health::Event> {
     let xpath = format!(
         "*[System[TimeCreated[timediff(@SystemTime) <= {}]]]",
@@ -121,7 +80,6 @@ fn last_before_boot(boot: i64) -> Option<crate::health::Event> {
         .find(|e| e.at > 0 && e.at < boot - 3)
 }
 
-/// A numeric parameter of an event, as the event itself labels it.
 fn named_num(e: &crate::health::Event, name: &str) -> u64 {
     e.named
         .get(name)
@@ -145,7 +103,7 @@ fn named_bool(e: &crate::health::Event, name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// A path as a program name: the last segment, which is what a person recognises in a card.
+/// Last path segment, which is what a person recognises in a card
 fn short(raw: &str) -> String {
     raw.rsplit(['\\', '/'])
         .next()
@@ -156,8 +114,7 @@ fn short(raw: &str) -> String {
         .collect()
 }
 
-/// The newest dump on disk, with the moment it was written and its size. `max_age_days` is what
-/// keeps a month-old file from answering a question about last night.
+/// Newest dump with its time and size; max_age_days keeps old files from answering
 fn newest_dump(now: i64, max_age_days: i64) -> Option<(std::path::PathBuf, i64, u64)> {
     let at_of = |meta: &std::fs::Metadata| {
         meta.modified()
@@ -198,8 +155,7 @@ fn newest_dump(now: i64, max_age_days: i64) -> Option<(std::path::PathBuf, i64, 
     Some((memory, at_of(&meta), meta.len()))
 }
 
-/// Which dump file Windows left behind, in one line. `none` is the load-bearing answer: a bugcheck
-/// always writes one before it goes down, so no file means no bugcheck.
+/// Which dump file exists. none is the answer: a bugcheck always writes one
 fn dump_files(now: i64) -> String {
     let Some((path, at, size)) = newest_dump(now, 7) else {
         // i18n-ok: model/log-facing text, translated where a card shows it.
@@ -226,12 +182,11 @@ fn dump_files(now: i64) -> String {
 
 // ── The dump itself ─────────────────────────────────────────────────────────
 
-/// A first symbol download is the slow part of a first run; the analysis itself is seconds.
+/// First symbol download dominates a first run; the analysis itself is seconds
 const DEBUGGER_TIMEOUT_SECS: u64 = 180;
-/// A winget install gets its own budget: it downloads and deploys, where the debugger only reads.
+/// Winget downloads and deploys, so it needs more time than the debugger
 const INSTALL_TIMEOUT_SECS: u64 = 420;
 
-/// The debugger to run: the Store package's aliases first, then a Windows SDK install.
 fn debugger() -> Option<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -253,7 +208,7 @@ fn debugger() -> Option<std::path::PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// The dump this process can open: the file itself, or a copy taken under one UAC prompt.
+/// The dump as this process can read it: the file, or a copy made under one UAC prompt
 fn readable_copy(src: &std::path::Path) -> Result<std::path::PathBuf, String> {
     if std::fs::File::open(src).is_ok() {
         return Ok(src.to_path_buf());
@@ -276,7 +231,7 @@ fn readable_copy(src: &std::path::Path) -> Result<std::path::PathBuf, String> {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "dump.dmp".to_string());
     let dest = dir.join(name);
-    // The one prompt this needs: Windows keeps %WINDIR%\Minidump to administrators.
+    // Minidump lives under %WINDIR% and needs administrator rights
     let script = format!(
         "Copy-Item -LiteralPath '{}' -Destination '{}' -Force",
         src.display(),
@@ -290,7 +245,7 @@ fn readable_copy(src: &std::path::Path) -> Result<std::path::PathBuf, String> {
     }
 }
 
-/// Runs one program to completion with a deadline and returns both streams and the timeout flag.
+/// Runs one program to completion with a deadline; returns output and the timeout flag
 fn capture(
     program: &std::path::Path,
     args: &[&str],
@@ -305,7 +260,7 @@ fn capture(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("Nie mogę uruchomić {}: {e}", program.display()))?;
-    // Both pipes on their own thread: a full stderr pipe stops the child just as dead as stdout.
+    // Both pipes drained on threads: a full pipe blocks the child like stdout would
     let drain = |mut stream: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut buf = String::new();
@@ -339,13 +294,13 @@ fn capture(
     Ok((text, timed_out))
 }
 
-/// `!analyze -v` in one pass, with the symbol store the debugger downloads into on first use.
+/// One !analyze -v pass with the symbol store the debugger downloads into
 fn run_debugger(
     exe: &std::path::Path,
     dump: &std::path::Path,
     symbols: &std::path::Path,
 ) -> Result<String, String> {
-    // Native backslashes: DbgHelp rejects the store outright when the path arrives as C:/..., and the
+    // DbgHelp rejects forward slashes in the symbol store path
     let store = symbols.display().to_string().replace('/', "\\");
     let sympath = format!("srv*{store}*https://msdl.microsoft.com/download/symbols");
     let (text, timed_out) = capture(
@@ -369,7 +324,6 @@ fn run_debugger(
     Ok(text)
 }
 
-/// The debugger, installed with one winget run when the machine has none.
 fn ensure_debugger() -> Result<std::path::PathBuf, String> {
     if let Some(exe) = debugger() {
         return Ok(exe);
@@ -409,7 +363,7 @@ fn ensure_debugger() -> Result<std::path::PathBuf, String> {
     }
 }
 
-/// The firmware and the newest drivers, so the answer can name what is worth updating.
+/// BIOS and newest drivers, so the answer can name what is worth updating
 fn firmware_and_drivers() -> String {
     let script = "Get-CimInstance Win32_BIOS | ForEach-Object { 'BIOS ' + $_.SMBIOSBIOSVersion + ' (' + $_.ReleaseDate.ToString('yyyy-MM-dd') + ')' }; Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceName -and $_.DriverDate } | Sort-Object DriverDate -Descending | Select-Object -First 6 | ForEach-Object { $_.DriverDate.ToString('yyyy-MM-dd') + ' | ' + $_.DriverProviderName + ' | ' + $_.DeviceName + ' | ' + $_.DriverVersion }";
     match capture(
@@ -427,7 +381,7 @@ fn firmware_and_drivers() -> String {
     }
 }
 
-/// What `!analyze -v` answered, in the fields a person asks about.
+/// Fields of one !analyze -v answer that a person asks about
 struct Analysis {
     bugcheck_name: String,
     bugcheck_code: String,
@@ -442,7 +396,7 @@ struct Analysis {
     stack_command: String,
 }
 
-/// One `KEY: value` line of the debugger's own output.
+/// Value after KEY: in the debugger output
 fn field(text: &str, key: &str) -> String {
     text.lines()
         .find_map(|line| {
@@ -453,7 +407,7 @@ fn field(text: &str, key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The name the debugger puts in front of the code: `SYSTEM_THREAD_EXCEPTION_NOT_HANDLED (7e)`.
+/// Debugger name for the code, shown before it in parentheses
 fn bugcheck_name(text: &str, code: &str) -> String {
     if code.is_empty() {
         return String::new();
@@ -466,7 +420,7 @@ fn bugcheck_name(text: &str, code: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The `AV.Type` key, which says whether the bad access was a read, a write or an execute.
+/// AV.Type: whether the bad access was a read, a write or an execute
 fn access_kind(text: &str) -> String {
     let mut wanted = false;
     for line in text.lines() {
@@ -485,7 +439,7 @@ fn access_kind(text: &str) -> String {
     String::new()
 }
 
-/// The frames under `STACK_TEXT:`, symbol side only, since the hex is already in the log.
+/// Frames under STACK_TEXT, symbol side only; the hex is already in the log
 fn stack_frames(text: &str) -> Vec<String> {
     let mut frames = Vec::new();
     let mut inside = false;
@@ -534,7 +488,7 @@ impl Analysis {
             },
             bucket: field(text, "FAILURE_BUCKET_ID"),
             process: field(text, "PROCESS_NAME"),
-            // Not a `KEY: value` line: the debugger prints it as prose.
+            // Prose, not a KEY: value line
             session: text
                 .lines()
                 .find_map(|line| line.trim().strip_prefix("Debug session time:"))
@@ -550,7 +504,7 @@ impl Analysis {
         u32::from_str_radix(self.bugcheck_code.trim(), 16).unwrap_or(0) != 0
     }
 
-    /// The report the model answers from: what went down, what took it down, and the stack that says
+    /// Report the model answers from: what went down, what took it down, and the stack
     fn describe(&self, name: &str, size: u64, at: i64) -> String {
         let mut out = String::new();
         // i18n-ok: model/log-facing text.
@@ -612,7 +566,7 @@ impl Analysis {
     }
 }
 
-/// The newest dump read by Microsoft's debugger, through everything Windows puts in front of it.
+/// Newest dump read by the Microsoft debugger, through install, UAC and symbols
 pub fn analyze_dump() -> Result<String, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -670,13 +624,13 @@ pub fn analyze_dump() -> Result<String, String> {
     Ok(report)
 }
 
-/// The analysis text for a debugger log the caller already has, so a test needs no dump or UAC prompt.
+/// Parses a debugger log the caller already has, so tests need no dump or UAC prompt
 #[cfg(test)]
 fn describe_text(text: &str) -> String {
     Analysis::parse(text).describe("sample.dmp", 3022908, 0)
 }
 
-/// The Windows power mode, by the GUIDs its own overlay settings hold. This is the setting a
+/// Windows power mode by the overlay GUIDs; the setting that hangs on this platform
 pub fn power_mode() -> String {
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
     const PATH: &str = "SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes";
@@ -701,7 +655,7 @@ pub fn power_mode() -> String {
     }
 }
 
-/// What a crash's own trigger events say, in the order they matter: a hardware error outranks a
+/// Trigger candidate, ranked: a hardware error outranks a power-mode switch
 struct Trigger {
     verdict: &'static str,
     subject: String,
@@ -712,7 +666,7 @@ struct Trigger {
 fn trigger(events: &[crate::health::Event], death: i64) -> Option<Trigger> {
     let mut best: Option<(u8, Trigger)> = None;
     let mut consider = |rank: u8, verdict: &'static str, subject: String, at: i64| {
-        // Rounded up: "0 min before" reads as "at the same moment", which nothing in a log is.
+        // Round up: 0 min before would read as the same moment, which a log never is
         let minutes = (death - at + 59) / 60;
         if minutes < 0 || minutes > DRIVER_MINUTES {
             return;
@@ -742,7 +696,7 @@ fn trigger(events: &[crate::health::Event], death: i64) -> Option<Trigger> {
     for e in events {
         let provider = e.provider.trim_start_matches("Microsoft-Windows-");
         match (provider, e.id) {
-            // A program resetting the power scheme — the switch this platform hangs on.
+            // A program resetting the power scheme, the switch this platform hangs on
             ("UserModePowerService", 12) | ("UserModePowerService", 51) => {
                 let who = e
                     .data
@@ -753,7 +707,7 @@ fn trigger(events: &[crate::health::Event], death: i64) -> Option<Trigger> {
                     .unwrap_or_else(|| "program".to_string());
                 consider(2, "powerMode", who, e.at);
             }
-            // AC ↔ battery. A different transition, the same family of failure.
+            // AC to battery, a different transition with the same failure family
             ("Kernel-Power", 105) => {
                 let what = match e.data.first().map(|s| s.trim()) {
                     Some("1") => "zasilacz",
@@ -762,11 +716,10 @@ fn trigger(events: &[crate::health::Event], death: i64) -> Option<Trigger> {
                 };
                 consider(3, "powerSource", what.to_string(), e.at);
             }
-            // A sleep transition, or the wake that follows it.
             ("Kernel-Power", 42) | ("Kernel-Power", 107) => {
                 consider(4, "sleep", String::new(), e.at);
             }
-            // A driver or service installed: the usual suspect for a hang nobody can explain.
+            // A driver or service installed, the usual suspect for an unexplained hang
             ("Service Control Manager", 7045) => {
                 let name = e
                     .named
@@ -776,7 +729,7 @@ fn trigger(events: &[crate::health::Event], death: i64) -> Option<Trigger> {
                     .unwrap_or_default();
                 consider(5, "driver", name, e.at);
             }
-            // The firmware holding the processor back hard enough to look like a freeze.
+            // Firmware throttling the processor hard enough to look like a freeze
             ("Kernel-Processor-Power", 37) => {
                 consider(6, "throttle", String::new(), e.at);
             }
@@ -789,13 +742,13 @@ fn trigger(events: &[crate::health::Event], death: i64) -> Option<Trigger> {
     best.map(|(_, trigger)| trigger)
 }
 
-/// One forensic pass over the boot this session followed. `None` when the previous shutdown was a
+/// One pass over the shutdown before this boot; None when it was a clean one
 pub fn inspect() -> Option<Crash> {
     let boot = boot_local();
     let now = crate::reminders::now_local();
     let events = markers(WINDOW_HOURS);
 
-    // The markers are written *at* the boot they describe, so the one that matters is the newest
+    // Markers are written at the boot they describe, so only a fresh one counts
     let dead_marker = events
         .iter()
         .find(|e| e.provider.ends_with("Kernel-Power") && e.id == 41 && (e.at - boot).abs() <= 900);
@@ -806,11 +759,11 @@ pub fn inspect() -> Option<Crash> {
         return None;
     }
 
-    // When it stopped: the last thing logged before the machine went quiet. Falling back to the
+    // Stop time is the last log entry before the silence; fall back to the boot
     let last = last_before_boot(boot);
     let death = last.as_ref().map(|e| e.at).unwrap_or(boot);
 
-    // Only what was written *before* the machine stopped. The boot that follows writes its own
+    // Ignore anything logged after the stop; this boot writes markers of its own
     let cutoff = if last.is_some() { death } else { boot - 3 };
     let pre_boot: Vec<crate::health::Event> = events
         .iter()
@@ -876,7 +829,7 @@ pub fn inspect() -> Option<Crash> {
 
     let dump = dump_files(now);
 
-    // What the 41 itself says. These four parameters are the difference between "it hung" and "it
+    // The four 41 parameters separate a hang from a power loss and a held button
     if let Some(marker) = dead_marker {
         evidence.push(format!(
             "41: BugcheckCode={} PowerButtonTimestamp={} LongPress={} SleepInProgress={}",
@@ -905,7 +858,7 @@ pub fn inspect() -> Option<Crash> {
         _ => ("noEvidence".to_string(), 0, String::new()),
     };
 
-    // Every candidate goes into the evidence, not just the winner: on a machine that hangs for a
+    // Every candidate goes into evidence, not just the winner: a pattern is the answer
     let mut seen: Vec<String> = Vec::new();
     for e in &pre_boot {
         let provider = e.provider.trim_start_matches("Microsoft-Windows-");
@@ -938,7 +891,7 @@ pub fn inspect() -> Option<Crash> {
             _ => None,
         };
         if let Some(what) = what {
-            // Same window as the verdict: an event from before the last boot is not what made the
+            // Same window as the verdict; anything older is not what made the machine stop
             let minutes = (death - e.at + 59) / 60;
             if minutes < 0 || minutes > DRIVER_MINUTES {
                 continue;
@@ -1007,7 +960,7 @@ fn save_history(history: &[Brief]) {
     }
 }
 
-/// The full report of the newest crash, for the model's tool and the log.
+/// Full report of the newest crash, for the model tool and the log
 fn save_last(crash: &Crash) {
     let dir = crate::settings::config_dir();
     if std::fs::create_dir_all(&dir).is_err() {
@@ -1018,13 +971,13 @@ fn save_last(crash: &Crash) {
     }
 }
 
-/// The last crash as it was read, from disk. `None` before the first pass of this install.
+/// Last crash read from disk; None before this install has seen one
 pub fn last() -> Option<Crash> {
     let bytes = std::fs::read(last_path()).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// The pass plus the bookkeeping: store the crash once per boot, count how often the same verdict
+/// One pass plus bookkeeping: store once per boot, count repeated verdicts
 pub fn record() -> Option<Crash> {
     let mut crash = inspect()?;
     let mut history = load_history();
@@ -1041,7 +994,7 @@ pub fn record() -> Option<Crash> {
             trigger: crash.trigger.clone(),
             minutes: crash.minutes,
         });
-        // A year of weekly crashes is still a handful of lines; anything past this is a machine
+        // Keep 20; a year of weekly crashes is still a handful of lines
         while history.len() > 20 {
             history.remove(0);
         }
@@ -1074,7 +1027,7 @@ pub fn record() -> Option<Crash> {
     Some(crash)
 }
 
-/// The crash as the text the model reads: the verdict first, then what it was read from, then the
+/// Crash as the text the model reads: verdict, then the evidence behind it
 pub fn describe() -> String {
     let Some(crash) = record().or_else(last) else {
         // i18n-ok: model-facing text.
@@ -1149,7 +1102,7 @@ pub fn describe() -> String {
 mod dump_tests {
     use super::*;
 
-    /// The lines `!analyze -v` actually printed for a 0x7e, cut down to the ones the parse reads.
+    /// A real 0x7e log, cut down to the lines the parse reads
     const SAMPLE: &str = "\
 Bugcheck Analysis
 SYSTEM_THREAD_EXCEPTION_NOT_HANDLED (7e)
@@ -1185,7 +1138,7 @@ STACK_COMMAND:  .cxr 0xffffb90118476bf0 ; kb
         assert!(text.contains("2. nt!HalpIommuLeaveDmaDomain+0x69"));
         assert!(text.contains("3. nt!HalpIommuBlockDevice+0xd4"));
         assert!(text.contains("STACK_COMMAND: .cxr 0xffffb90118476bf0 ; kb"));
-        // The frames stop at the blank line instead of swallowing the keys that follow it.
+        // Frames stop at the blank line instead of swallowing the keys below
         assert!(!text.contains("IMAGE_NAME"));
     }
 
@@ -1197,7 +1150,7 @@ STACK_COMMAND:  .cxr 0xffffb90118476bf0 ; kb
 
     #[test]
     fn the_debugger_aliases_are_looked_for_where_the_store_puts_them() {
-        // The name is what a Store install exposes; `cdb.exe` exists only in an SDK install.
+        // A Store install exposes this alias; cdb.exe exists only in an SDK build
         let found = debugger();
         if let Some(path) = found {
             let name = path

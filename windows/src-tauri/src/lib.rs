@@ -54,11 +54,10 @@ pub struct Shared {
     pub gate: Arc<PollGate>,
 }
 
-/// The window handle, for the modules that reach the island from a place that has none — a tool
-/// call runs with nothing but its arguments, and the price card is sent from exactly there.
+/// The window handle for modules that have none, a tool call runs on its arguments only
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 
-/// The app handle, once `setup` has run. Before that there is no island to send anything to.
+/// The app handle once setup has run, before that there is no island to send to
 pub fn app() -> Option<AppHandle> {
     APP.get().cloned()
 }
@@ -82,27 +81,25 @@ fn boot(app: AppHandle, shared: State<Shared>) -> BootInfo {
     }
 }
 
-/// The displays the settings window offers to pin the island to. Read live, so a
-/// display plugged in after launch shows up the next time settings is opened.
+/// Displays the settings window offers, read live so a new one shows next open
 #[tauri::command]
 fn list_monitors(app: AppHandle) -> Vec<island::MonitorInfo> {
     island::list_monitors(&app)
 }
 
-/// The price pill's own lookup: Steam finds the game, gg.deals prices it, the card is the answer.
+/// Price lookup: Steam finds the game, gg.deals prices it, the card is the answer
 #[tauri::command]
 async fn prices_lookup(title: String) -> Result<prices::Offer, String> {
     prices::lookup(&title).await
 }
 
-/// Is there a newer release than the one running? Called once per launch, see
-/// the module comment for why nothing else ever touches the network.
+/// Is there a newer release than the one running? Called once per launch
 #[tauri::command]
 async fn check_update() -> Option<update::Release> {
     update::latest(env!("CARGO_PKG_VERSION")).await
 }
 
-// Remembers that this version's card has been shown, so it appears once.
+// Remembers that this version's card has been shown, so it appears once
 #[tauri::command]
 fn mark_version_seen(shared: State<Shared>, version: String) {
     let snapshot = {
@@ -120,8 +117,7 @@ fn mark_version_seen(shared: State<Shared>, version: String) {
 
 #[tauri::command]
 fn save_settings(app: AppHandle, shared: State<Shared>, mut settings: Settings) {
-    // The provider and the model have to agree, and the island reads them straight out of
-    // this struct: a mismatched pair saved once would 400 on every chat until the next load.
+    // Provider and model must agree, the island reads both straight out of this struct
     settings::sanitise(&mut settings);
     let (
         screen_changed,
@@ -132,8 +128,7 @@ fn save_settings(app: AppHandle, shared: State<Shared>, mut settings: Settings) 
         language_changed,
     ) = {
         let mut current = shared.settings.lock().unwrap();
-        // The island owns this one: the settings window's copy is as old as the
-        // window is, and writing it back would re-show the card on the next launch.
+        // Owned by the island; writing the window's stale copy would re-show the card
         settings.last_seen_version = current.last_seen_version.clone();
         let screen_changed = current.screen != settings.screen;
         let autostart_changed = current.autostart != settings.autostart;
@@ -177,20 +172,18 @@ fn save_settings(app: AppHandle, shared: State<Shared>, mut settings: Settings) 
     if pin_hotkey_changed {
         island::update_hotkey(island::HotkeySlot::Pin, &settings.pin_hotkey);
     }
-    // The tray and the window frame are drawn by the system, so they take their
-    // language from here rather than from the front end.
+    // Tray and window frame are drawn by the system, so they take the language here
     if language_changed {
         tray::set_language(&app, &settings.language);
         if let Some(win) = app.get_webview_window("settings") {
             let _ = win.set_title(settings_title(&settings.language));
         }
     }
-    // Keep the other window in step (island ⇄ settings window).
+    // Keep the other window in step
     let _ = app.emit("settings-changed", settings);
 }
 
-/// True while the island is retracted into the top edge: tells the cursor poll to
-/// idle and starts answering drags and hovers on the wake band.
+/// True while the island is retracted, so the cursor poll idles
 #[tauri::command]
 fn set_collapsed(app: AppHandle, shared: State<Shared>, collapsed: bool) {
     shared.gate.collapsed.store(collapsed, Ordering::Relaxed);
@@ -198,22 +191,19 @@ fn set_collapsed(app: AppHandle, shared: State<Shared>, collapsed: bool) {
     let _ = app;
 }
 
-/// Whether a fullscreen app owns the island's display right now. The cursor poll pushes
-/// a change as an event; this answers for a page that has just booted and missed it.
+/// Whether a fullscreen app owns the display, for a page that booted and missed the event
 #[tauri::command]
 fn island_fullscreen(app: AppHandle) -> bool {
     island::detect_fullscreen(&app)
 }
 
-/// The island folded itself away with nothing near it (`syncAsleep` on the page). Pollers
-/// whose only job is to feed a card on screen read this and drop to their slow rate; a
-/// click or a chord never waits for it. Sent on every change, never on a timer.
+/// The island folded away, so pollers feeding a card can drop to their slow rate
 #[tauri::command]
 fn set_asleep(shared: State<Shared>, asleep: bool) {
     shared.gate.asleep.store(asleep, Ordering::Relaxed);
 }
 
-/// The front end pushes the island shape; Rust decides click-through from it.
+/// The page pushes the island shape, Rust decides click-through from it
 #[tauri::command]
 fn set_island_rect(shared: State<Shared>, x: f64, y: f64, width: f64, height: f64) {
     shared.gate.set_rect(island::IslandRect {
@@ -224,14 +214,13 @@ fn set_island_rect(shared: State<Shared>, x: f64, y: f64, width: f64, height: f6
     });
 }
 
-/// Files are only taken while the upload flow (the plus tab) is on screen.
+/// Files are only taken while the upload flow is on screen
 #[tauri::command]
 fn set_accept_drops(shared: State<Shared>, accept: bool) {
     shared.gate.accept_drops.store(accept, Ordering::Relaxed);
 }
 
-/// Gives the island window keyboard focus so its chat field can be typed in, and
-/// takes the flag away again when the user leaves the chat.
+/// Gives the island keyboard focus for its chat field, and takes the flag back on leave
 #[tauri::command]
 fn focus_window(app: AppHandle, focused: bool) {
     let Some(win) = island::window(&app) else {
@@ -239,9 +228,7 @@ fn focus_window(app: AppHandle, focused: bool) {
     };
     island::set_activating(&win, focused);
     if focused {
-        // island::focus, not a bare set_focus: Windows only grants the foreground
-        // to a process that already has it, so a summon sent while another app was
-        // in front would take the caret and never give it the keyboard.
+        // Not a bare set_focus: Windows grants the foreground only to a process that has it
         island::focus(&app);
     }
 }
@@ -255,9 +242,7 @@ fn reposition(app: AppHandle, shared: State<Shared>) {
     island::apply_geometry(&app, &pref, anchor);
 }
 
-/// A corner drag on the island: the window takes the size the page asked for, and `0,0` puts it
-/// back to the panel. Nothing is stored — the fold sends the reset, so a stretched island is never
-/// remembered.
+/// A corner drag; 0,0 puts the panel back, and nothing is stored so a stretch is not kept
 #[tauri::command]
 fn resize_island(app: AppHandle, shared: State<Shared>, width: f64, height: f64) {
     let (pref, anchor) = {
@@ -268,8 +253,7 @@ fn resize_island(app: AppHandle, shared: State<Shared>, width: f64, height: f64)
     island::set_panel(&app, &pref, anchor, size);
 }
 
-/// Dragging the island: it slides, and the place it was left in is written down so
-/// it comes back there after a restart.
+/// Dragging the island; where it was left is written down for the next start
 #[tauri::command]
 fn set_island_anchor(app: AppHandle, shared: State<Shared>, anchor: f64, persist: bool) {
     let anchor = anchor.clamp(0.0, 1.0);
@@ -305,9 +289,7 @@ fn set_intervals(shared: State<Shared>, auto_close: Option<f64>, notch_hide: Opt
 
 #[tauri::command]
 fn open_url(url: String) {
-    // One route for both sides — a link on a card and the model's own open_url tool go
-    // through the same call, so they open in the same browser the same way. The error is
-    // ignored here on purpose: a link that cannot be opened must not raise a dialog.
+    // One route for a card link and the model's open_url; a failure opens no dialog
     let _ = shell::open_url(&url);
 }
 
@@ -316,8 +298,7 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
-/// "Restart now" on the update card: the installer is already checked and waiting, and it only
-/// runs once Oczi is gone. Marking the swap first means the new build comes back by itself.
+/// Restart now: the installer only runs once Oczi is gone, so the swap is marked first
 #[tauri::command]
 fn install_now(app: AppHandle) {
     update::relaunch_after_apply();
@@ -325,8 +306,7 @@ fn install_now(app: AppHandle) {
     app.exit(0);
 }
 
-/// Tray → Pause. Paused means paused: the pollers stop talking to the network,
-/// not just the island stopping showing things.
+/// Tray Pause: the pollers stop talking to the network, not just the island showing things
 #[tauri::command]
 fn set_paused(paused: bool) {
     integrations::set_paused(paused);
@@ -334,7 +314,7 @@ fn set_paused(paused: bool) {
 
 // ── Chat, files and secrets ───────────────────────────────────────────────────
 
-/// One chat turn. The API key and any file bytes stay on the Rust side.
+/// One chat turn; the API key and any file bytes stay on the Rust side
 #[tauri::command]
 async fn chat_send(
     shared: State<'_, Shared>,
@@ -406,8 +386,7 @@ async fn chat_send(
     }
 }
 
-/// A picture waiting for the next question, dropped by the chip on the chat. The file goes with
-/// the slot, so nothing is left behind for a later question to pick up.
+/// A picture waiting for the next question; the file goes with the slot
 #[tauri::command]
 fn drop_snip(snip: State<'_, Snip>) -> bool {
     let dropped = snip.drop_pending();
@@ -505,12 +484,7 @@ async fn begin_snip(app: AppHandle, pin_mode: Option<bool>) -> Result<(), String
     Ok(())
 }
 
-/// The eye, step two: crop what was dragged and tell the island about it.
-///
-/// Off the main thread on purpose: a pin has to build its window here when it is the first one of
-/// the run, and Tauri answers a window build by posting to the event loop and waiting for the reply.
-/// On the main thread that wait never returns — the loop is inside this very call — and the whole
-/// app hangs with the overlay stuck on the screen.
+/// Crop what was dragged; not on the main thread, a window build waits.
 #[tauri::command(async)]
 fn finish_snip(
     app: AppHandle,
@@ -552,15 +526,11 @@ fn finish_snip(
             info.height,
             info.bytes
         ));
-        // The pin goes back exactly over the pixels it was cut from, in desktop
-        // coordinates — the space both the crop and a window position speak.
+        // Back over the pixels it was cut from, in desktop coordinates
         if let Err(err) = pin::show(&app, index, vx + cx, vy + cy, cw, ch) {
             log::line(format!("pin  could not show: {err}"));
         }
-        // The island's snip flow waits for this event to learn that the capture is over. A pin
-        // started by its own chord has nobody waiting, but a pin started while the eye was waiting
-        // (or the next snip after an abandoned pin) would otherwise leave that wait open for ever —
-        // and a snip flow that never returns refuses every later press of the chord.
+        // The island waits for snip-done; an unanswered wait would refuse every later chord
         let _ = app.emit_to(island::WINDOW_LABEL, "snip-done", snip::SnipInfo::CANCELLED);
         dismiss_snip(&app);
         return Ok(());
@@ -576,12 +546,11 @@ fn finish_snip(
     Ok(())
 }
 
-/// Esc, right-click, or a click with no drag.
+/// Esc, right-click, or a click with no drag
 #[tauri::command]
 fn cancel_snip(app: AppHandle, snip: State<Snip>) {
     snip.discard_frame();
-    // The mode belongs to the *next* finished capture, and this one will never finish: leaving the
-    // flag standing sent the following snip to the pin.
+    // The mode belongs to the next finished capture, and this one never finishes
     if pin::take_mode() {
         log::line("snip  cancelled (the pin mode is cleared too)".to_string());
     } else {
@@ -591,12 +560,12 @@ fn cancel_snip(app: AppHandle, snip: State<Snip>) {
     dismiss_snip(&app);
 }
 
-/// Which pinned window a command is about; an unknown label is an error.
+/// Which pinned window a command is about, an unknown label is an error
 fn pin_slot(label: &str) -> Result<usize, String> {
     pin::index_of(label).ok_or_else(|| format!("there is no pin called {label}"))
 }
 
-/// The press that starts moving a pin; the loop ends with the button.
+/// The press that starts moving a pin, the loop ends with the button
 #[tauri::command]
 fn pin_drag_start(app: AppHandle, label: String) {
     if let Some(index) = pin::index_of(&label) {
@@ -604,7 +573,7 @@ fn pin_drag_start(app: AppHandle, label: String) {
     }
 }
 
-/// The text a pin shows, through OCR, copied. Async: the engine works on a worker thread.
+/// Copies the text a pin shows, through OCR
 #[tauri::command]
 async fn pin_copy_text(label: String) -> Result<String, String> {
     let index = pin_slot(&label)?;
@@ -618,25 +587,25 @@ fn pin_copy_image(label: String) -> Result<(), String> {
     pin::copy_image(pin_slot(&label)?)
 }
 
-/// Windows' own save dialog, then the file is written where the user pointed.
+/// Windows' own save dialog, then the file is written where the user pointed
 #[tauri::command]
 fn pin_save_as(label: String) -> Result<Option<String>, String> {
     pin::save_as(pin_slot(&label)?)
 }
 
-/// Ask the chat about the pin without taking it off the screen.
+/// Ask the chat about the pin without taking it off the screen
 #[tauri::command]
 fn pin_ask(app: AppHandle, snip: State<Snip>, label: String) -> Result<(), String> {
     pin::ask(&app, &snip, pin_slot(&label)?)
 }
 
-/// A wheel step over the pin: bigger or smaller, around its own middle.
+/// A wheel step over the pin: bigger or smaller, around its own middle
 #[tauri::command]
 fn pin_scale(app: AppHandle, label: String, step: i32) -> Result<(), String> {
     pin::scale(&app, pin_slot(&label)?, step)
 }
 
-/// Makes room for the menu; replies with the picture's offset in CSS pixels.
+/// Makes room for the menu, replies with the picture's offset in CSS pixels
 #[tauri::command]
 fn pin_menu(
     app: AppHandle,
@@ -648,8 +617,7 @@ fn pin_menu(
     pin::menu(&app, pin_slot(&label)?, open, need_w, need_h)
 }
 
-/// The annotated picture, or nothing when the drawing was cleared. The page composites it, since
-/// the strokes live on its canvas; Rust only stores what it is given.
+/// The annotated picture; the strokes live on the page's canvas, Rust only stores them
 #[tauri::command]
 fn pin_mark(label: String, data: String) -> Result<(), String> {
     let index = pin_slot(&label)?;
@@ -665,19 +633,19 @@ fn pin_mark(label: String, data: String) -> Result<(), String> {
     pin::set_marked(index, Some(bytes))
 }
 
-/// Above everything, or an ordinary window — the toggle beside the ×.
+/// Above everything, or an ordinary window
 #[tauri::command]
 fn pin_topmost(app: AppHandle, label: String, on: bool) -> Result<(), String> {
     pin::set_topmost(&app, pin_slot(&label)?, on)
 }
 
-/// Closing every pin at once, from the menu.
+/// Closing every pin at once
 #[tauri::command]
 fn pin_close_all(app: AppHandle) {
     pin::close_all(&app);
 }
 
-/// Closing a pin. The file goes with the window.
+/// Closing a pin; the file goes with the window
 #[tauri::command]
 fn pin_close(app: AppHandle, label: String) {
     if let Some(index) = pin::index_of(&label) {
@@ -685,14 +653,13 @@ fn pin_close(app: AppHandle, label: String) {
     }
 }
 
-/// The pin a previous run left in this window: its picture and its place on the desktop. The page
-/// asks for it when it loads, so nothing has to guess whether the page is ready to draw.
+/// The pin a previous run left here, asked for when the page loads
 #[tauri::command]
 fn pin_restore(app: AppHandle, label: String) -> Option<pin::Restored> {
     pin::index_of(&label).and_then(|index| pin::restore(&app, index))
 }
 
-/// The fade picked on the pin, written down so the next start draws it the same.
+/// The fade picked on the pin, kept so the next start draws it the same
 #[tauri::command]
 fn pin_opacity(label: String, percent: u32) -> Result<(), String> {
     pin::set_opacity(pin_slot(&label)?, percent)
@@ -703,13 +670,13 @@ fn chat_reset(chat: State<Chat>) {
     chat.reset();
 }
 
-/// Copies a dropped file into the inbox and reports its name back.
+/// Copies a dropped file into the inbox and reports its name
 #[tauri::command]
 fn ingest_file(path: String) -> Result<DroppedFile, String> {
     files::ingest(&path)
 }
 
-/// The island may only ask whether a key exists, never read it.
+/// The island may only ask whether a key exists, never read it
 #[tauri::command]
 fn secret_present(key: String) -> bool {
     secrets::present(&key)
@@ -720,8 +687,7 @@ fn secret_set(key: String, value: String) -> Result<(), String> {
     secrets::set(&key, &value)
 }
 
-/// A setting, not a secret, is shown back to the window: a masked region code tells nobody
-/// anything. `secrets::readable` decides which keys those are.
+/// Non-secret settings are shown back, secrets::readable decides which keys those are
 #[tauri::command]
 fn secret_value(key: String) -> Option<String> {
     secrets::readable(&key)
@@ -732,7 +698,7 @@ fn secret_clear(key: String) -> Result<(), String> {
     secrets::clear(&key)
 }
 
-/// Opens the configured n8n instance, the URL lives in the Credential Manager.
+/// Opens the configured n8n instance; the URL lives in the Credential Manager
 #[tauri::command]
 fn open_n8n() {
     if let Some(url) = secrets::get("n8n-url") {
@@ -742,15 +708,13 @@ fn open_n8n() {
 
 // ── Reminders ─────────────────────────────────────────────────────────────────
 
-/// What is still pending. Read from the file every time, so the list is right even
-/// when the file was edited by hand, there is no copy of it held in memory.
+/// What is still pending, read from the file every time
 #[tauri::command]
 fn reminders_list() -> Vec<reminders::Reminder> {
     reminders::all()
 }
 
-/// Set one without a chat turn, the model has its own tools for this; the island
-/// uses it for the "+10 min" button on a card, which is just a new reminder.
+/// Set one without a chat turn, for the plus ten minutes button on a card
 #[tauri::command]
 fn reminder_add(
     text: String,
@@ -767,17 +731,13 @@ fn reminder_cancel(id: u64) -> Result<bool, String> {
     reminders::remove(id)
 }
 
-/// A card on screen has been answered. For a one-off that is the end of it; for a
-/// repeating one this moves it to its next occurrence and returns when that is.
-/// Until this arrives, the entry stays and is handed back on the next launch.
+/// A card has been answered; a repeating reminder moves to its next occurrence
 #[tauri::command]
 fn reminder_done(id: u64) -> Result<Option<i64>, String> {
     reminders::answered(id)
 }
 
-/// The island has wired its listener. Nothing is shown before this arrives: an
-/// event emitted while the page was still loading had nobody to hear it, and the
-/// reminder was already gone from the list by then.
+/// The listener is wired, so a reminder may be pushed from now on
 #[tauri::command]
 fn reminders_ready(app: AppHandle) {
     reminders::ready(&app);
@@ -785,8 +745,7 @@ fn reminders_ready(app: AppHandle) {
 
 // ── Routines ──────────────────────────────────────────────────────────────────
 
-/// What Oczi will do by itself, read from the file every time, so a routine edited by
-/// hand is still right when the window opens.
+/// What Oczi will do by itself, read from the file every time
 #[tauri::command]
 fn routines_list() -> Vec<routines::Routine> {
     routines::all()
@@ -797,42 +756,37 @@ fn routine_cancel(id: u64) -> Result<bool, String> {
     routines::remove(id)
 }
 
-/// The report card has been read. A one-off is finished and leaves the list; a repeating
-/// routine keeps its place, and only its report is dropped.
+/// The report card has been read; a one-off leaves the list
 #[tauri::command]
 fn routine_done(id: u64) -> Result<bool, String> {
     routines::answered(id)
 }
 
-/// The island has wired its listener, so a report may be pushed from now on. Anything
-/// reported while Oczi was not listening — a run whose card was lost to a crash, a
-/// restart or a shutdown — is handed over in this same call.
+/// The listener is wired; anything reported while Oczi was not listening comes here
 #[tauri::command]
 fn routines_ready(app: AppHandle) {
     routines::ready(&app);
 }
 
-/// Run one on the spot, without waiting for its time. The card reports it like any other
-/// run, so nothing happens silently.
+/// Run one on the spot, reported like any other run
 #[tauri::command]
 fn routine_run_now(app: AppHandle, id: u64) -> Result<(), String> {
     routines::run_now(&app, id)
 }
 
-/// Refresh buttons in the integration cards.
+/// Refresh buttons in the integration cards
 #[tauri::command]
 async fn refresh_integration(app: AppHandle, id: String) {
     integrations::poll_once(app, &id).await;
 }
 
-/// Transport buttons on the now-playing card. Queued to the media thread, so the
-/// window's own thread never waits on a WinRT call.
+/// Transport buttons, queued to the media thread so the window never waits on WinRT
 #[tauri::command]
 fn media_control(action: String) {
     media::control(&action);
 }
 
-/// Lets the island write to the same log as the Rust side.
+/// Lets the island write to the same log as the Rust side
 #[tauri::command]
 fn log_line(message: String) {
     log::line(format!("ui  {message}"));
@@ -840,12 +794,10 @@ fn log_line(message: String) {
 
 // ── Settings window ───────────────────────────────────────────────────────────
 
-/// WebView2 allows one browser environment per app with fixed options, so every
-/// window must pass the same args as the island (tauri.conf.json) or come up blank.
+/// WebView2 allows one environment per app, so every window needs the island's args
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 
-/// In a dev build the pages are served by Vite, so the second window needs the
-/// absolute dev URL; a bundled build resolves it inside the app bundle.
+/// Dev builds are served by Vite, a bundled build resolves the page inside the bundle
 fn settings_page_url(app: &AppHandle) -> WebviewUrl {
     #[cfg(dev)]
     if let Some(mut base) = app.config().build.dev_url.clone() {
@@ -883,10 +835,7 @@ fn reveal_window(win: &tauri::WebviewWindow) {
     let _ = win.set_focus();
 }
 
-/// A window that was asked for has to end up on screen. `on_page_load` normally shows it, but that
-/// callback is not guaranteed — a window built while the event loop is already serving a command has
-/// been seen to stay hidden — so this is the net under it: no paint within a moment and the window
-/// is shown anyway.
+/// Shows the window if on_page_load never fires.
 fn reveal_unless_painted(win: tauri::WebviewWindow, label: &'static str) {
     std::thread::spawn(move || {
         for _ in 0..8 {
@@ -894,7 +843,7 @@ fn reveal_unless_painted(win: tauri::WebviewWindow, label: &'static str) {
             match win.is_visible() {
                 Ok(true) => return,
                 Ok(false) => {}
-                // The window is gone: closed before it ever showed.
+                // The window is gone, closed before it showed
                 Err(_) => return,
             }
         }
@@ -905,9 +854,7 @@ fn reveal_unless_painted(win: tauri::WebviewWindow, label: &'static str) {
     });
 }
 
-/// The health report and the debloat list: one window each, built the first time it is opened and
-/// destroyed when it is closed. A hidden window still holds a WebView2 renderer, and a page nobody
-/// has asked for must not hold one.
+/// Health and debloat: one window each, built on first open and destroyed on close
 fn ensure_pc_window(
     app: &AppHandle,
     label: &'static str,
@@ -922,9 +869,7 @@ fn ensure_pc_window(
         .focused(false)
         .visible(false)
         .center()
-        // Shown only once the page has painted, or the frame arrives empty. The window is the one
-        // handed to the callback: during creation it is not yet in the manager, so a lookup by
-        // label here returns nothing.
+        // Shown once painted, or the frame arrives empty; the window is the one handed in
         .on_page_load(move |win, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 log::line(format!("{label} window painted"));
@@ -946,8 +891,7 @@ fn ensure_pc_window(
     }
 }
 
-/// Built the first time the settings are opened, then destroyed when that window is closed:
-/// a hidden window is still a WebView2 renderer.
+/// Built on first open, destroyed on close, because a hidden window holds a renderer
 fn ensure_settings_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     let language = settings::load().language;
     match WebviewWindowBuilder::new(app, "settings", settings_page_url(app))
@@ -956,8 +900,7 @@ fn ensure_settings_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         .inner_size(560.0, 680.0)
         .min_inner_size(460.0, 480.0)
         .resizable(true)
-        // Built hidden and unfocused: nothing may take the keyboard away from what the
-        // user was doing, and the frame is shown once the page has painted.
+        // Built hidden and unfocused so nothing takes the keyboard from the user
         .focused(false)
         .visible(false)
         .center()
@@ -987,14 +930,10 @@ pub fn show_settings_window(app: &AppHandle) {
     match app.get_webview_window("settings") {
         Some(win) => {
             reveal_window(&win);
-            // The page lives on between visits, so tell it to re-read the monitors: one
-            // plugged in since the last visit would otherwise never appear in the picker.
+            // The page lives on between visits, so it must re-read the monitors
             let _ = win.emit("settings-shown", ());
         }
-        // Built on a thread of its own. A command runs on the main thread, inside the callback the
-        // island's webview is delivering; creating a second WebView2 from there nests it in that
-        // callback and the page never arrives. Off the main thread the build waits for the event
-        // loop to answer, which is the same reason `finish_snip` is `#[tauri::command(async)]`.
+        // Own thread: a WebView2 built inside a webview callback never delivers its page
         None => {
             let app = app.clone();
             std::thread::spawn(move || {
@@ -1014,10 +953,7 @@ fn snip_page_url(app: &AppHandle) -> WebviewUrl {
     WebviewUrl::App("snip.html".into())
 }
 
-/// The selection overlay, built by the first capture of the run and only ever hidden after that:
-/// it covers the whole virtual desktop, and a window nobody uses must not hold a renderer for it.
-/// The call waits for the page to paint, so a capture started a moment after launch cannot put up
-/// an empty frame.
+/// Built by the first capture and only hidden after, it covers the virtual desktop
 fn ensure_snip_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     if let Some(win) = app.get_webview_window("snip") {
         return Ok(win);
@@ -1077,9 +1013,7 @@ fn pin_page_url(app: &AppHandle) -> WebviewUrl {
     WebviewUrl::App("pin.html".into())
 }
 
-/// A pin window, hidden and unfocused: nothing may take the foreground from what the user was
-/// typing in, and a pin only appears when one is asked for. Built on demand by `pin::window` —
-/// a slot costs nothing until something is pinned, and a window is a WebView2 renderer.
+/// Hidden and unfocused, built on demand: a slot costs nothing until something is pinned
 pub(crate) fn build_pin_window(
     app: &AppHandle,
     name: &str,
@@ -1102,17 +1036,13 @@ pub(crate) fn build_pin_window(
     Ok(win)
 }
 
-/// A health scan. One pass, on demand: a few seconds of load samples plus the event log, which is
-/// the slow half. It runs on a worker thread because a couple of seconds of reading the log on the
-/// main thread is a frozen window — and nothing of it survives the call.
+/// One health scan; off the main thread because reading the log there freezes the window
 #[tauri::command]
 async fn health_scan(deep: bool) -> health::Report {
     let mut report = tauri::async_runtime::spawn_blocking(move || health::scan(deep))
         .await
         .unwrap_or_default();
-    // A deep scan can be read, not just measured: the model is shown the findings and says which
-    // one matters. It costs a call, so it happens for the pass the user asked to be deeper — and a
-    // missing key or a failed call simply leaves the report without the extra paragraph.
+    // Deep scans get a model reading of the findings, no key just leaves it out
     if deep {
         match deepseek::advice(&health::describe(&report)).await {
             Ok(text) => report.advice = text,
@@ -1123,8 +1053,7 @@ async fn health_scan(deep: bool) -> health::Report {
     report
 }
 
-/// One watch for a freeze: samples the machine once a second for `minutes` and reports the moments
-/// it stopped. Bounded by design — the loop ends by itself and leaves nothing running.
+/// One freeze watch for `minutes`, the loop ends by itself
 #[tauri::command]
 async fn health_watch(minutes: u32) -> health::Watch {
     tauri::async_runtime::spawn_blocking(move || health::watch(minutes))
@@ -1132,33 +1061,31 @@ async fn health_watch(minutes: u32) -> health::Watch {
         .unwrap_or_default()
 }
 
-/// Stops the watch that is running. The loop ends between samples and returns what it saw.
+/// Stops the watch, the loop ends between samples
 #[tauri::command]
 fn health_watch_cancel() {
     health::cancel();
 }
 
-/// The last watch ever run, so a freeze report survives a restart.
+/// The last watch ever run, so a report survives a restart
 #[tauri::command]
 fn health_last_watch() -> Option<health::Watch> {
     health::last_watch()
 }
 
-/// The verdict from the last scan, for the hub's stats line. `None` until the first one ever.
+/// Last scan's verdict for the hub's stats line, None until the first
 #[tauri::command]
 fn health_last() -> Option<health::Report> {
     health::last()
 }
 
-/// The one place a scan can change something, and only for the action the user picked after
-/// reading the finding.
+/// The one place a scan can change something, only for the action the user picked
 #[tauri::command]
 fn health_fix(action: String, arg: String) -> Result<String, String> {
     health::fix(&action, &arg)
 }
 
-/// The packages Windows ships that the catalogue is willing to offer, as installed right now.
-/// The Appx cmdlets take a second or two, so this runs off the main thread like the scan.
+/// Packages Windows ships; the Appx cmdlets take a second, so off the main thread
 #[tauri::command]
 async fn debloat_list() -> Result<Vec<debloat::AppItem>, String> {
     tauri::async_runtime::spawn_blocking(debloat::list)
@@ -1166,7 +1093,7 @@ async fn debloat_list() -> Result<Vec<debloat::AppItem>, String> {
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// Removes the packages the user ticked, then reports what Windows says is actually gone.
+/// Removes the ticked packages, then reports what Windows says is gone
 #[tauri::command]
 async fn debloat_remove(names: Vec<String>) -> Result<debloat::Removal, String> {
     tauri::async_runtime::spawn_blocking(move || debloat::remove(&names))
@@ -1174,14 +1101,13 @@ async fn debloat_remove(names: Vec<String>) -> Result<debloat::Removal, String> 
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// What this app has taken away, newest first — the window's history.
+/// What this app has taken away, newest first
 #[tauri::command]
 fn debloat_history() -> Vec<debloat::Removed> {
     debloat::removed_history()
 }
 
-/// Game Bar and the capture switches, as Windows has them right now. Two registry reads and one
-/// Appx call, none of which this app has to have an opinion about first.
+/// Game Bar and capture switches as Windows has them now, no opinion held here
 #[tauri::command]
 async fn gamebar_status() -> Result<gamebar::GameBar, String> {
     tauri::async_runtime::spawn_blocking(gamebar::status)
@@ -1189,8 +1115,7 @@ async fn gamebar_status() -> Result<gamebar::GameBar, String> {
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// Turns Game DVR capture on or off at both levels and answers with a fresh reading, so the window
-/// shows what Windows has rather than what was asked for.
+/// Turns capture on or off at both levels, answers with a fresh reading
 #[tauri::command]
 async fn gamebar_capture(on: bool) -> Result<gamebar::GameBar, String> {
     tauri::async_runtime::spawn_blocking(move || gamebar::set_capture(on))
@@ -1198,8 +1123,7 @@ async fn gamebar_capture(on: bool) -> Result<gamebar::GameBar, String> {
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// The same, for the machine level, through the one UAC prompt Windows insists on. Blocks until
-/// the registry shows the change, so a refusal comes back as a refusal.
+/// The machine level, through the one UAC prompt; blocks until the registry agrees
 #[tauri::command]
 async fn gamebar_policy_elevated(on: bool) -> Result<gamebar::GameBar, String> {
     tauri::async_runtime::spawn_blocking(move || gamebar::policy_elevated(on))
@@ -1207,8 +1131,7 @@ async fn gamebar_policy_elevated(on: bool) -> Result<gamebar::GameBar, String> {
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// Puts Game Bar back from the Microsoft Store. `winget` can take a minute, so it runs off the
-/// main thread like the removal does.
+/// Puts Game Bar back from the Store; winget takes a minute, so off the main thread
 #[tauri::command]
 async fn gamebar_install() -> Result<gamebar::GameBar, String> {
     tauri::async_runtime::spawn_blocking(gamebar::install)
@@ -1216,7 +1139,7 @@ async fn gamebar_install() -> Result<gamebar::GameBar, String> {
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// Recording off, then the package. The package list refuses this name, so both surfaces call this.
+/// Recording off, then the package; the package list refuses this name
 #[tauri::command]
 async fn gamebar_uninstall() -> Result<gamebar::GameBar, String> {
     tauri::async_runtime::spawn_blocking(gamebar::uninstall)
@@ -1225,11 +1148,9 @@ async fn gamebar_uninstall() -> Result<gamebar::GameBar, String> {
 }
 
 // ── The tweaks tab ────────────────────────────────────────────────────────────
-// Thirteen registry values, one table, and the same four commands in every language: read them,
-// set one, reset one, put back what was there. Each answers with the whole table re-read, so the
-// window replaces its list instead of merging an answer into it.
+// One table of thirteen values, and every command answers with the table re-read
 
-/// Every tweak as Windows has it now.
+/// Every tweak as Windows has it now
 #[tauri::command]
 async fn tweaks_list() -> Vec<tweaks::TweakState> {
     tauri::async_runtime::spawn_blocking(tweaks::list)
@@ -1237,7 +1158,7 @@ async fn tweaks_list() -> Vec<tweaks::TweakState> {
         .unwrap_or_default()
 }
 
-/// One switch, both directions: `on` is the quiet state whatever number Windows spells it with.
+/// One switch both ways: on is the quiet state whatever number Windows spells it with
 #[tauri::command]
 async fn tweak_set(id: String, on: bool) -> Result<Vec<tweaks::TweakState>, String> {
     tauri::async_runtime::spawn_blocking(move || tweaks::set(&id, on))
@@ -1245,7 +1166,7 @@ async fn tweak_set(id: String, on: bool) -> Result<Vec<tweaks::TweakState>, Stri
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// A row with more than two states: the number is the one the table lists.
+/// A row with more than two states, the number is the one the table lists
 #[tauri::command]
 async fn tweak_choose(id: String, value: u32) -> Result<Vec<tweaks::TweakState>, String> {
     tauri::async_runtime::spawn_blocking(move || tweaks::set_value(&id, value))
@@ -1253,7 +1174,7 @@ async fn tweak_choose(id: String, value: u32) -> Result<Vec<tweaks::TweakState>,
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// Back to Windows' own default — the value is deleted, not guessed.
+/// Back to Windows' own default: the value is deleted, not guessed
 #[tauri::command]
 async fn tweak_reset(id: String) -> Result<Vec<tweaks::TweakState>, String> {
     tauri::async_runtime::spawn_blocking(move || tweaks::reset(&id))
@@ -1261,8 +1182,7 @@ async fn tweak_reset(id: String) -> Result<Vec<tweaks::TweakState>, String> {
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// The same write through one UAC prompt, for a row that lives in the machine hive. Blocks until
-/// the registry shows the change, so a refused prompt comes back as a refusal.
+/// The same write through one UAC prompt for the machine hive, blocks until it lands
 #[tauri::command]
 async fn tweak_elevated(id: String, on: bool) -> Result<Vec<tweaks::TweakState>, String> {
     tauri::async_runtime::spawn_blocking(move || tweaks::set_elevated(&id, on))
@@ -1270,7 +1190,7 @@ async fn tweak_elevated(id: String, on: bool) -> Result<Vec<tweaks::TweakState>,
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// Puts back the value the last change replaced, and forgets that change.
+/// Puts back the value the last change replaced, and forgets that change
 #[tauri::command]
 async fn tweak_undo(id: String) -> Result<Vec<tweaks::TweakState>, String> {
     tauri::async_runtime::spawn_blocking(move || tweaks::undo(&id))
@@ -1278,19 +1198,19 @@ async fn tweak_undo(id: String) -> Result<Vec<tweaks::TweakState>, String> {
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// Everything this app changed, newest first.
+/// Everything this app changed, newest first
 #[tauri::command]
 fn tweaks_history() -> Vec<tweaks::Change> {
     tweaks::changes()
 }
 
-/// Whether this process can write the machine hive — the window asks before promising a change.
+/// Whether this process can write the machine hive, asked before promising a change
 #[tauri::command]
 fn tweaks_elevated_probe() -> bool {
     tweaks::is_elevated()
 }
 
-/// Restarts Explorer, which half of these settings only read at startup. Only ever on request.
+/// Restarts Explorer, half of these settings are read only at startup
 #[tauri::command]
 async fn restart_explorer() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(tweaks::restart_explorer)
@@ -1300,7 +1220,7 @@ async fn restart_explorer() -> Result<(), String> {
 
 // ── The autostart tab ─────────────────────────────────────────────────────────
 
-/// Everything Windows would start at logon, switched or not.
+/// Everything Windows would start at logon, switched or not
 #[tauri::command]
 async fn startup_list() -> Vec<startup::Entry> {
     tauri::async_runtime::spawn_blocking(startup::list)
@@ -1308,7 +1228,7 @@ async fn startup_list() -> Vec<startup::Entry> {
         .unwrap_or_default()
 }
 
-/// Flips one entry the way Task Manager does, then re-reads the whole list.
+/// Flips one entry the way Task Manager does, then re-reads the list
 #[tauri::command]
 async fn startup_set(id: String, name: String, on: bool) -> Result<Vec<startup::Entry>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1321,7 +1241,7 @@ async fn startup_set(id: String, name: String, on: bool) -> Result<Vec<startup::
 
 // ── The cleaning tab ──────────────────────────────────────────────────────────
 
-/// How much is sitting in the temp folder and the Recycle Bin right now.
+/// How much sits in the temp folder and the Recycle Bin right now
 #[tauri::command]
 async fn clean_scan() -> clean::Sizes {
     tauri::async_runtime::spawn_blocking(clean::scan)
@@ -1329,7 +1249,7 @@ async fn clean_scan() -> clean::Sizes {
         .unwrap_or_default()
 }
 
-/// Empties both, then measures again: the report is the difference, not the intention.
+/// Empties both, then measures again, the report is the difference
 #[tauri::command]
 async fn clean_run() -> clean::Freed {
     tauri::async_runtime::spawn_blocking(clean::run)
@@ -1337,8 +1257,7 @@ async fn clean_run() -> clean::Freed {
         .unwrap_or_default()
 }
 
-/// How much a driver update and a Windows update left behind — measured apart from the two piles
-/// above, so the button that empties those never takes these with it.
+/// Driver and update leftovers, measured apart so the other button leaves them alone
 #[tauri::command]
 async fn clean_residue_scan() -> clean::Residue {
     tauri::async_runtime::spawn_blocking(clean::residue_scan)
@@ -1346,8 +1265,7 @@ async fn clean_residue_scan() -> clean::Residue {
         .unwrap_or_default()
 }
 
-/// Clears one of the two residue piles: `nvidia` or `update`. The update one asks for an
-/// administrator, because Windows keeps its own payload folder under `C:\\Windows`.
+/// Clears one of the two piles; the update one needs an administrator
 #[tauri::command]
 async fn clean_residue_run(kind: String) -> Result<clean::ResidueFreed, String> {
     tauri::async_runtime::spawn_blocking(move || clean::residue_run(&kind))
@@ -1355,8 +1273,7 @@ async fn clean_residue_run(kind: String) -> Result<clean::ResidueFreed, String> 
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
-/// Shows one of the two PC windows, building it the first time it is asked for. Both pages keep
-/// nothing between visits: a closed window is gone, and the next open reads what it shows again.
+/// Shows one of the two PC windows, built on first ask; nothing is kept between visits
 #[tauri::command]
 fn open_pc_window(app: AppHandle, which: String) {
     let (label, page) = match which.as_str() {
@@ -1372,7 +1289,7 @@ fn open_pc_window(app: AppHandle, which: String) {
             reveal_window(&win);
             let _ = win.emit("pc-shown", ());
         }
-        // Off the main thread for the same reason as the settings window: see show_settings_window.
+        // Off the main thread for the same reason as the settings window
         None => {
             let app = app.clone();
             std::thread::spawn(move || {
@@ -1388,7 +1305,7 @@ fn open_settings_window(app: AppHandle) {
 }
 
 
-/// The value after `--flag` on the command line — for the headless checks that take one.
+/// The value after `--flag`, for the headless checks that take one
 fn flag_value(flag: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -1400,10 +1317,7 @@ fn flag_value(flag: &str) -> Option<String> {
 }
 
 pub fn run() {
-    // The one part of play_video that needs the network, on its own: `oczi.exe --play "lofi do
-    // programowania"` resolves it exactly as the tool does, opens it, and prints what it
-    // picked. Without a window, so whether the ids the parser reads are real is answerable on
-    // a real machine — and the tab that opens is the other half of the proof.
+    // The network half of play_video alone: resolves, opens and prints what it picked
     if let Some(query) = flag_value("--play") {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1425,9 +1339,7 @@ pub fn run() {
         return;
     }
 
-    // The OCR a pin's "copy text" uses, printed for a picture on disk: `oczi.exe --pin-ocr
-    // <file.png>` reads the file and stops. The recognition needs no window and no clipboard, so a
-    // wrong answer on a known picture is answerable without clicking anything.
+    // The pin's copy-text OCR, printed for a file on disk
     if let Some(file) = flag_value("--pin-ocr") {
         match ocr::text_from_png(std::path::Path::new(&file)) {
             Ok(text) if text.is_empty() => println!("(no text)"),
@@ -1437,18 +1349,13 @@ pub fn run() {
         return;
     }
 
-    // A read-only look at what starts with this PC, the same text the model gets from
-    // startup_items. It is here for support and for checking the reader on a real
-    // machine without opening a window: `oczi.exe --startup` prints it and stops.
+    // Read-only look at autostart, the same text the model gets
     if std::env::args().any(|arg| arg == "--startup") {
         println!("{}", startup::text());
         return;
     }
 
-    // The same shape for the Steam library, which is read, not walked: `oczi.exe --steam`
-    // prints the games it can start and stops. A game's name is the whole of what a launch
-    // has to go on, so being able to see the list without opening a window is what tells a
-    // "could not find it" apart from "it is not installed".
+    // The Steam library as the launch sees it, printed
     if std::env::args().any(|arg| arg == "--steam") {
         let games = steam::all();
         if games.is_empty() {
@@ -1460,11 +1367,7 @@ pub fn run() {
         return;
     }
 
-    // How long each Gemini model actually takes, at each reasoning level the app may send:
-    // `oczi.exe --chat-latency` times them with the stored key and prints the table. The free
-    // tier publishes no latency figure, and a model that thinks for twenty seconds in front of
-    // the notch reads as a hung app — so the choice of model is measured, not guessed. It builds
-    // its own runtime because Tauri's does not exist this early.
+    // Times every Gemini model with the stored key; own runtime, Tauri has none this early
     if std::env::args().any(|arg| arg == "--chat-latency") {
         match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1476,17 +1379,13 @@ pub fn run() {
         return;
     }
 
-    // What the model is actually told, in full: `oczi.exe --prompt` prints the system prompt
-    // and stops. It is the only way to read the assembled text (every paragraph, both
-    // language settings, the escaped newlines) without a live conversation, and a prompt is
-    // exactly the kind of thing that reads one way in the source and another once assembled.
+    // The system prompt as assembled, which the source alone cannot show
     if std::env::args().any(|arg| arg == "--prompt") {
         println!("{}", deepseek::system_prompt(true, true, "pl"));
         return;
     }
 
-    // One page through the same fetch the model's tool calls, and the first of its text: a wiki
-    // that answers 403 to this client is a fact to read here rather than off a card.
+    // One page through the model's fetch, and the start of its text
     if let Some(url) = flag_value("--fetch") {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1499,8 +1398,7 @@ pub fn run() {
         return;
     }
 
-    // One search through the same backends and parsers the model's tool calls, printed as the
-    // hits the model would read: a backend that answers a consent page shows up here first.
+    // One search through the model's backends, printed as the hits it would read
     if let Some(query) = flag_value("--search") {
         let settings = settings::load();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1514,8 +1412,7 @@ pub fn run() {
         return;
     }
 
-    // One question through the same `send` the card calls, printed to stdout: a chat answer can
-    // be tried without opening an island or typing into one.
+    // One question through `send`, printed, no window needed
     if let Some(query) = flag_value("--chat") {
         let settings = settings::load();
         let chat = Chat::default();
@@ -1544,8 +1441,7 @@ pub fn run() {
         return;
     }
 
-    // The debloat list, without a window: what the catalogue is willing to offer, read from
-    // Windows right now — the same enumeration the window draws.
+    // The debloat catalogue as Windows reports it right now
     if std::env::args().any(|arg| arg == "--debloat") {
         match debloat::list() {
             Ok(items) => println!("{}", debloat::describe(&items)),
@@ -1554,14 +1450,13 @@ pub fn run() {
         return;
     }
 
-    // The Windows settings table, printed: every row's value as this machine holds it.
+    // Every tweak row's value as this machine holds it
     if std::env::args().any(|arg| arg == "--tweaks") {
         println!("{}", tweaks::describe(&tweaks::list()));
         return;
     }
 
-    // Game Bar and the capture switches, without a window: the same reading the Debloat window
-    // draws, printed, so the registry values behind one toggle can be checked against the machine.
+    // Game Bar and capture switches without a window
     if std::env::args().any(|arg| arg == "--gamebar") {
         match gamebar::status() {
             Ok(state) => println!("{}", gamebar::describe(&state)),
@@ -1570,10 +1465,7 @@ pub fn run() {
         return;
     }
 
-    // The health scan, without a window: `oczi.exe --health` prints exactly what the tool hands
-    // the model, so a verdict can be read and compared against the machine it is about.
-    // A watch without a window: `oczi.exe --watch 15` samples for fifteen minutes and prints the
-    // report, which is the only way to test the sampler on a real freeze without the island.
+    // --health prints what the tool hands the model; --watch 15 samples for fifteen minutes
     if let Some(at) = std::env::args().position(|arg| arg == "--watch") {
         let minutes = std::env::args()
             .nth(at + 1)
@@ -1584,9 +1476,7 @@ pub fn run() {
         return;
     }
 
-    // The crash report without a window: `oczi.exe --crash` prints what the model's tool hands
-    // back, so a verdict can be checked against the machine it is about. Runs the same one pass;
-    // nothing is left running afterwards.
+    // The crash report without a window, one pass, nothing left running
     if std::env::args().any(|arg| arg == "--crash") {
         println!("{}", crash::describe());
         return;
@@ -1598,9 +1488,7 @@ pub fn run() {
         return;
     }
 
-    // A panic in the release build aborts the process, so this hook is the only
-    // chance to leave a trace of it. Without it a crash was a log that simply
-    // stopped, and the reason had to be guessed at.
+    // The release build aborts on panic, so this hook is the only trace left
     std::panic::set_hook(Box::new(|info| {
         let at = info
             .location()
@@ -1617,8 +1505,7 @@ pub fn run() {
         log::line(format!("secrets: moved {moved} keys to the oczi service"));
     }
 
-    // Logged because a stale model name in settings.json is the one failure that
-    // is invisible from the UI until every chat turn comes back a 400.
+    // Logged because a stale model name in settings.json only shows up as 400s
     log::line(format!(
         "chat model {} (thinking {})",
         loaded.model,
@@ -1732,19 +1619,16 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            // The price card is emitted from a tool call, which has no window handle of its own.
+            // A tool call has no window handle, so the price card needs this one
             let _ = APP.set(handle.clone());
             tray::build(&handle, &loaded.language)?;
-            // Autostart is a promise the settings window made, and an upgrade can break it
-            // without touching the settings: the old build's uninstaller takes the Run value
-            // with it, and Task Manager's switch can be left at "off". Both are put back on
-            // every launch, so the toggle never reads on while Windows starts nothing.
+            // An upgrade can drop the Run value or the Task Manager switch, both go back
             if loaded.autostart {
                 let manager = handle.autolaunch();
                 let name = handle.package_info().name.clone();
                 let mut repair = !manager.is_enabled().unwrap_or(false);
                 if !repair {
-                    // The value can also survive pointing at a copy that is no longer there.
+                    // The value can point at a copy that is no longer there
                     let expected = std::env::current_exe().unwrap_or_default();
                     let pointed = startup::own_run_command(&name).unwrap_or_default();
                     repair = !pointed
@@ -1760,22 +1644,17 @@ pub fn run() {
                     log::line("autostart: Task Manager switch back on".to_string());
                 }
             }
-            // Only the island is built here: every other window is built the first time it is
-            // opened, so a page nobody uses costs no renderer. See ensure_settings_window.
+            // Only the island is built here; every other window is built on first open
             if let Some(win) = island::window(&handle) {
                 island::make_non_activating(&win);
                 island::apply_geometry(&handle, &loaded.screen, loaded.island_anchor);
                 let _ = win.show();
-                // Files are handed to the window itself, not to the webview: see
-                // own_file_drops for why the COM route cannot work here.
+                // Handed to the window, not the webview: the COM route cannot work here
                 island::own_file_drops(&handle);
             }
-            // After the island has its real size: the pin windows built earlier delay `apply_geometry`
-            // and the greeting starts on a 240-pixel-wide window. Only the pins a previous run left
-            // behind are built here — a slot nothing is pinned in costs no renderer.
+            // After the island has its real size, or the greeting starts 240 px wide
             pin::restore_kept(&handle);
-            // Last, with every window created: a crash inside WebView2 must not
-            // leave the island showing the runtime's own error page. See webview_guard.
+            // Last, with every window built: WebView2 must not fall back to its error page
             webview_guard::watch(&handle);
             gate.collapsed.store(false, Ordering::Relaxed);
             gate.set_active(true);
@@ -1787,17 +1666,14 @@ pub fn run() {
                 loaded.pin_hotkey.clone(),
             );
 
-            // A previous run may have been killed rather than quit: stop whatever
-            // it left running, and clear the logs that no longer mean anything.
+            // A killed run leaves children behind, and logs that no longer mean anything
             shell::kill_orphans();
             shell::clear_logs();
             log::line(format!(
                 "--- Oczi {} started ---",
                 env!("CARGO_PKG_VERSION")
             ));
-            // One pass over the last shutdown, off the main thread: if the machine went down on its
-            // own, the reason is already in the log and this is where it gets read, written down
-            // once per boot and left for the card and the model to quote.
+            // Off the main thread: the last shutdown is read once per boot
             std::thread::spawn(|| {
                 let crash = crash::record();
                 if crash.is_none() {
@@ -1807,22 +1683,18 @@ pub fn run() {
             });
             integrations::start(handle.clone());
             media::start(handle.clone());
-            // Reminders are the app's own promise, so they are watched here rather
-            // than by anything the user has to keep alive separately.
+            // Reminders are the app's own promise, watched here and not by the user
             reminders::start(handle.clone());
-            // Routines are the same promise with the doing attached: the same clock, the
-            // same file under %APPDATA%\Oczi, nothing left on the machine.
+            // Same clock, same file under %APPDATA%, nothing left on the machine
             routines::start(handle.clone());
-            // Then the one that is not a poller: a newer release, downloaded and checked
-            // now, is applied by a windowless watcher once Oczi exits.
+            // Not a poller: a newer release is downloaded now and applied after exit
             update::start(handle.clone());
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building Oczi")
         .run(|_app, event| {
-            // Nothing of ours may outlive the app: background jobs are killed and
-            // their logs cleared, so quitting Oczi really stops everything.
+            // Nothing of ours may outlive the app, jobs are killed and logs cleared
             if let tauri::RunEvent::Exit = event {
                 shell::shutdown();
             }

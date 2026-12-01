@@ -1,5 +1,4 @@
-// Settings window, the place where anything that writes to disk is confirmed.
-// Covers the general preferences, the DeepSeek chat key and the integrations.
+// settings window, where anything that writes to disk is confirmed
 
 import "./settings.css";
 import { Bridge, onEvent } from "../core/bridge";
@@ -10,7 +9,7 @@ import { h, clear } from "../views/dom";
 
 let settings: Settings = { ...DEFAULT_SETTINGS };
 let version = "";
-/** The monitor picker, kept so it can be re-read when the window is reopened. */
+/** The monitor picker, kept so it can be re-read when the window reopens */
 let screenSelect: HTMLSelectElement | null = null;
 
 const root = document.getElementById("settings-root")!;
@@ -19,7 +18,6 @@ async function save() {
   await Bridge.saveSettings(settings);
 }
 
-// ── Reusable bits ─────────────────────────────────────────────────────────────
 
 function toggle(on: boolean, onChange: (v: boolean) => void): HTMLElement {
   const el = h("button", { class: on ? "switch on" : "switch", "aria-pressed": on });
@@ -35,17 +33,12 @@ function statusDot(ok: boolean): HTMLElement {
   return h("i", { class: "dot", style: `background:${ok ? "#22c55e" : "#f4505e"}` });
 }
 
-// ── Chat API section ──────────────────────────────────────────────────────────
-// Two providers behind one switch. Which one is on decides the credentials entry, the
-// model list and the reasoning field, so everything provider-shaped is redrawn when the
-// switch moves — and the model follows the provider, because a DeepSeek id under Gemini
-// is a 400 on every chat with nothing on screen to explain it.
+// two providers behind one switch, everything provider-shaped is redrawn when it moves
 
 function apiSection(present: Record<string, boolean>): HTMLElement {
   const providerSelect = h("select", {}) as HTMLSelectElement;
   for (const provider of CHAT_PROVIDERS) {
-    // "(free)" belongs in the picker alone: the key badge and the ask button name the provider,
-    // and a price note there would be noise.
+    // "(free)" belongs in the picker alone
     const text = provider.note ? `${provider.label} (${t(provider.note)})` : provider.label;
     providerSelect.append(h("option", { value: provider.id, text }));
   }
@@ -105,8 +98,7 @@ function apiSection(present: Record<string, boolean>): HTMLElement {
 
     const model = h("select", {}) as HTMLSelectElement;
     for (const [id, label] of provider.models) model.append(h("option", { value: id, text: label }));
-    // A stored model from the other provider is not offered here at all, so the field shows
-    // what a chat would actually use rather than a value that cannot be sent.
+    // a model from the other provider is not offered, the field shows what a chat would send
     model.value = provider.models.some(([id]) => id === settings.model)
       ? settings.model
       : provider.models[0][0];
@@ -115,8 +107,7 @@ function apiSection(present: Record<string, boolean>): HTMLElement {
       void save();
     });
 
-    // Gemini has no thinking switch to offer: it always answers at its cheapest level, so the row
-    // would be a button that changes nothing.
+    // Gemini has no thinking switch, the row would change nothing
     const thinking =
       provider.id === "gemini"
         ? null
@@ -161,7 +152,6 @@ function apiSection(present: Record<string, boolean>): HTMLElement {
   );
 }
 
-// ── Web access section ────────────────────────────────────────────────────────
 
 const SEARCH_PROVIDERS: [string, string, TextKey][] = [
   ["duckduckgo", "DuckDuckGo", "set.noKeyNeeded"],
@@ -176,14 +166,13 @@ interface SecretField {
   secret: boolean;
 }
 
-/** Keys only the keyed backends use; DuckDuckGo needs nothing configured. */
+/** Keys only the keyed backends use, DuckDuckGo needs nothing */
 const SEARCH_KEYS: SecretField[] = [
   { key: "brave-api-key", labelKey: "set.braveKey", placeholder: "BSA…", secret: true },
   { key: "tavily-api-key", labelKey: "set.tavilyKey", placeholder: "tvly-…", secret: true },
 ];
 
-/** One credential row: input, save button, status dot. Shared by the
- * integrations and the search backends, same rules for every secret. */
+/** One credential row: input, save button, status dot */
 function secretRow(field: SecretField, present: Record<string, boolean>): HTMLElement {
   const stored = present[field.key] ?? false;
   const input = h("input", {
@@ -193,7 +182,7 @@ function secretRow(field: SecretField, present: Record<string, boolean>): HTMLEl
     spellcheck: "false",
     style: "flex:1 1 auto;min-width:0",
   }) as HTMLInputElement;
-  // A region code or an instance URL is a setting, so it is shown as it is.
+  // a region code or an instance URL is a setting, shown as it is
   if (!field.secret && stored) {
     void Bridge.secretValue(field.key).then((value) => {
       if (value && !input.value) input.value = value;
@@ -256,9 +245,8 @@ function webSection(present: Record<string, boolean>): HTMLElement {
   );
 }
 
-// ── Terminal section ──────────────────────────────────────────────────────────
 
-/** Off by default. Turning it on takes two clicks: the warning is the gate. */
+/** Off by default, turning it on takes two clicks, the warning is the gate */
 function terminalSection(): HTMLElement {
   const body = h("div", { style: "display:flex;flex-direction:column;gap:8px" });
 
@@ -323,32 +311,26 @@ function terminalSection(): HTMLElement {
   return h("section", {}, h("h2", {}, h("span", { text: t("set.terminal") })), body);
 }
 
-// ── Integrations section ──────────────────────────────────────────────────────
 
 interface IntegrationDef {
   id: string;
   name: string;
   color: string;
-  /** Credential Manager keys, in the order they are shown. */
+  /** Credential Manager keys, in the order they are shown */
   fields: SecretField[];
 }
 
-// Two groups, in this order: the pills that need no key or account first, because those are the
-// ones that work the moment Oczi is installed, then the keyed ones with Games at the top — the
-// list is read top to bottom, so a user who has no key at all should not have to scroll past six
-// services he cannot use yet to find the two that already work.
+// the keyless pills first, then the keyed ones with Games at the top
 const INTEGRATIONS: IntegrationDef[] = [
-  // No key, no account: this one reads the machine Oczi runs on.
+  // no key, no account, this one reads the machine Oczi runs on
   { id: "integration_pc", name: "PC", color: "#4CC2FF", fields: [] },
-  // Nor this one: Windows itself reports what is playing, whatever the player.
+  // nor this one, Windows reports what is playing
   { id: "integration_music", name: "Music", color: "#F472B6", fields: [] },
-  // Prices: gg.deals' own API with the key the user generates in their account (Settings → Integrations).
-  // Steam does the title lookup, which is why no other field is needed.
+  // gg.deals with the user's own key, Steam does the title lookup
   { id: "integration_prices", name: "Games", color: "#E4A11B",
     fields: [
       { key: "ggdeals-api-key", labelKey: "set.ggdealsKey", placeholder: "…", secret: true },
-      // The region decides the currency: `pl` gives PLN, and leaving it empty follows the
-      // interface language.
+      // the region decides the currency, empty follows the interface language
       { key: "ggdeals-region", labelKey: "set.ggdealsRegion", placeholder: "pl", secret: false },
     ] },
   { id: "integration_stripe", name: "Stripe", color: "#0570DE",
@@ -399,7 +381,7 @@ function integrationsSection(present: Record<string, boolean>): HTMLElement {
 
     const rows = h("div", { style: "display:flex;flex-direction:column;gap:6px;flex:1 1 auto;min-width:0" });
     for (const field of def.fields) rows.append(secretRow(field, present));
-    // An integration with nothing to fill in says so rather than leaving a gap.
+    // an integration with nothing to fill in says so
     if (def.fields.length === 0) rows.append(h("div", { class: "hint", text: t("set.noKeyNeeded") }));
 
     list.append(
@@ -418,9 +400,8 @@ function integrationsSection(present: Record<string, boolean>): HTMLElement {
   return h("section", {}, h("h2", {}, h("span", { text: t("set.integrations") })), note, list);
 }
 
-// ── General section ───────────────────────────────────────────────────────────
 
-/** The named keys Rust understands, `key_code` in island.rs is the other half. */
+/** The named keys Rust understands, `key_code` is the other half */
 const NAMED_KEYS: Record<string, string> = {
   " ": "Space",
   ArrowLeft: "Left",
@@ -440,9 +421,9 @@ const MODIFIER_KEYS = ["Control", "Alt", "Shift", "Meta", "AltGraph"];
 
 type ChordResult = { ok: true; chord: string } | { ok: false; why: "modifier" | "key" | "layout" };
 
-/** What a keydown means as a chord: the modifiers first, then the key under them. */
+/** A keydown as a chord: modifiers first, then the key */
 function chordFor(e: KeyboardEvent): ChordResult {
-  // A modifier on its own is half a chord, wait for the key it modifies.
+  // a modifier alone is half a chord, wait for the key
   if (MODIFIER_KEYS.includes(e.key)) return { ok: false, why: "key" };
   const mods: string[] = [];
   if (e.ctrlKey) mods.push("Ctrl");
@@ -454,12 +435,9 @@ function chordFor(e: KeyboardEvent): ChordResult {
   if (!key && /^[a-z0-9]$/i.test(e.key)) key = e.key.toUpperCase();
   if (!key && /^F([1-9]|1\d|2[0-4])$/i.test(e.key)) key = e.key.toUpperCase();
   if (!key) return { ok: false, why: "key" };
-  // A bare key would be swallowed everywhere on the desktop, so one modifier is
-  // the least a chord may have.
+  // a bare key would be swallowed everywhere, so one modifier is the least
   if (mods.length === 0) return { ok: false, why: "modifier" };
-  // Alt+Shift on its own is the keyboard-layout switch: Windows registers such a chord
-  // and then hands the presses to the layout switcher, so it would look set up and never
-  // fire. Any third modifier takes it out of that case, so only the bare pair is refused.
+  // Alt+Shift alone is the layout switch, Windows hands the presses away
   if (mods.length === 2 && mods.includes("Alt") && mods.includes("Shift")) {
     return { ok: false, why: "layout" };
   }
@@ -488,7 +466,7 @@ function hotkeyField(
     field.textContent = t("set.hotkeyRecording");
   });
 
-  // A click anywhere else is "never mind", not a chord.
+  // a click anywhere else is never mind, not a chord
   document.addEventListener("pointerdown", (e) => {
     if (recording && !field.contains(e.target as Node)) stop();
   });
@@ -514,9 +492,9 @@ function hotkeyField(
 
 async function listMonitors(select: HTMLSelectElement) {
   const monitors = (await Bridge.listMonitors()) ?? [];
-  // Read after the await: a pick made while the list was on its way wins.
+  // read after the await, a pick made on the way wins
   const wanted = settings.screen;
-  // Drop what a previous pass added, every monitor entry, plus the placeholder.
+  // drop what a previous pass added, and the placeholder
   for (const opt of Array.from(select.options)) {
     if (opt.value.startsWith("monitor:")) opt.remove();
   }
@@ -541,7 +519,7 @@ function generalSection(): HTMLElement {
     if (!isLang(language.value)) return;
     settings.language = language.value;
     void save();
-    // The texts live in the widgets, so a language change rebuilds the window.
+    // the texts live in the widgets, so a language change rebuilds the window
     location.reload();
   });
 
@@ -572,8 +550,7 @@ function generalSection(): HTMLElement {
     h("option", { value: "primary", text: t("set.screenPrimary") }),
     h("option", { value: "cursor", text: t("set.screenCursor") }),
   );
-  // Set what we can before the list arrives; `listMonitors` settles a pinned
-  // display once it knows the monitors.
+  // `listMonitors` settles a pinned display once it knows the monitors
   screen.value = settings.screen;
   screen.addEventListener("change", () => {
     if (!screen.value) return;
@@ -583,8 +560,7 @@ function generalSection(): HTMLElement {
   screenSelect = screen;
   void listMonitors(screen);
 
-  // Both chords are recorded the same way, and the note under them says what the
-  // pair costs: the same chord twice, or Ctrl+Alt on a Polish layout.
+  // both chords are recorded the same way, the note says what the pair costs
   const hotkeyNote = h("div", { class: "hint" });
   const message = h("div", { class: "hint strongly" });
   let messageTimer = 0;
@@ -592,8 +568,7 @@ function generalSection(): HTMLElement {
   function refreshNote() {
     const chords = [settings.hotkey, settings.snipHotkey, settings.pinHotkey];
     const same = new Set(chords).size !== chords.length;
-    // Ctrl+Alt is AltGr, so a chord built on it takes a diacritic away from
-    // whichever app has the focus, worth saying out loud, not worth a warning.
+    // Ctrl+Alt is AltGr, a chord on it steals a diacritic from the focused app
     const altGr = chords.some((c) => c.includes("Ctrl+Alt"));
     hotkeyNote.textContent = same
       ? t("set.hotkeyConflict")
@@ -603,7 +578,7 @@ function generalSection(): HTMLElement {
     hotkeyNote.className = same ? "hint strongly" : "hint";
   }
 
-  /** The recorder's own refusal, shown where the chord is and taken back again. */
+  /** The recorder's own refusal, shown where the chord is */
   function showProblem(why: "modifier" | "key" | "layout") {
       const text =
         why === "modifier"
@@ -636,7 +611,7 @@ function generalSection(): HTMLElement {
     },
     showProblem,
   );
-  // The pin chord: the same recorder, its own field, so it is his to move like the rest.
+  // the pin chord, the same recorder with its own field
   const pinHotkey = hotkeyField(
     settings.pinHotkey,
     (chord) => {
@@ -686,7 +661,6 @@ function generalSection(): HTMLElement {
   );
 }
 
-// ── Boot ──────────────────────────────────────────────────────────────────────
 
 async function main() {
   const boot = await Bridge.boot();
@@ -698,7 +672,7 @@ async function main() {
   setLang(settings.language);
   document.title = t("set.title");
 
-  // Read from the tables that build the rows: the hand-kept copy here missed the Games keys.
+  // read from the tables that build the rows, a hand-kept copy missed the Games keys
   const keys = [
     ...CHAT_PROVIDERS.map((provider) => provider.key),
     ...SEARCH_KEYS.map((f) => f.key),
@@ -722,8 +696,7 @@ async function main() {
     settings = { ...settings, ...s };
   });
 
-  // The page outlives a visit to another window, so the monitor list is re-read each
-  // time it comes back to the screen.
+  // the page outlives a visit, so the monitor list is re-read when it comes back
   void onEvent<null>("settings-shown", () => {
     if (screenSelect) void listMonitors(screenSelect);
   });

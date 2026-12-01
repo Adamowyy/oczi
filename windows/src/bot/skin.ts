@@ -1,21 +1,20 @@
-// Oczi's look: silhouette, palette, eyes; motion lives in engine.ts.
+// Oczi's look: silhouette, palette, eyes, motion lives in engine.ts
 
 export type RGB = readonly [number, number, number];
 
 export interface Skin {
-  /** Body outline in R units; `morph` 0 = body, 1 = the mail-box form. */
+  /** Body outline in R units, morph blends 0 body into 1 mail-box */
   hull(a: number, morph?: number): readonly [number, number];
-  /** Half axes of the outline, for placing eyes and blush. */
+  /** Half axes of the outline */
   extents(morph?: number): readonly [number, number];
   top: RGB;
   bottom: RGB;
   ink: string;
   accent: RGB;
-  /** Eye spacing, height and size, in R units. */
+  /** Eye spacing, pitch, width and height, in R units */
   eyes: { sp: number; pitch: number; w: number; h: number };
-  /** Hands, for a character that waves. Oczi hops instead. */
+  /** Hands for a character that waves, Oczi hops instead */
   waves: boolean;
-  /** Star shards orbiting the body. */
   shards: boolean;
 }
 
@@ -24,7 +23,7 @@ const BOX = { rx: 1.0, ry: 0.94, r: 0.42 };
 
 const sup = (v: number, n: number) => Math.sign(v) * Math.pow(Math.abs(v), 2 / n);
 
-/** Ray ∩ rounded rect, so the body can morph into a box. */
+/** Ray hits a rounded rect, the body morphs into that box */
 function rrPoint(ca: number, sa: number, w: number, h: number, cr: number) {
   const eps = 1e-6;
   const kx = ca >= 0 ? 1 : -1;

@@ -1,5 +1,4 @@
-// Is there a newer release than the one running? One GitHub API call, no key — and, when
-// there is, its installer is downloaded, checked and applied silently after Oczi exits.
+// is there a newer release, one GitHub call, its installer applied after Oczi exits
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -7,51 +6,45 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-/// The repository releases are published from. Kept here rather than derived
-/// from `CARGO_PKG_REPOSITORY` so a fork can point it elsewhere in one place.
+/// The repository releases come from, one place to point a fork elsewhere
 const REPO: &str = "Adamowyy/oczi";
 
-/// Shorter than the chat's 15 s: this runs at startup and must never be the
-/// reason the island takes a moment to appear.
+/// Shorter than the chat's 15 s, this runs at startup
 const TIMEOUT: Duration = Duration::from_secs(6);
 
-/// GitHub refuses a request without a User-Agent.
+/// GitHub refuses a request without a User-Agent
 const USER_AGENT: &str = concat!("Oczi/", env!("CARGO_PKG_VERSION"));
 
-/// How long the update check waits after launch before it asks: the island is what the user
-/// is looking at, and a request plus a 2.5 MB download may not compete with it.
+/// How long after launch the check waits, the island comes first
 const SETTLE: Duration = Duration::from_secs(12);
 
-/// Dropped by the card's "Restart now": the swap script finds it after the installer returns and
-/// starts the new build, so restarting is one click instead of quitting and finding the icon.
+/// Dropped by the card's Restart now, the swap script starts the new build
 const RELAUNCH: &str = "relaunch.flag";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Release {
-    /// The release tag with any leading `windows-` and `v` trimmed: `0.1.4`.
+    /// The release tag without `windows-` or `v`
     pub version: String,
-    /// The release page, for the clickable line in the card.
+    /// The release page, for the clickable line in the card
     pub url: String,
 }
 
-/// An installer that is on disk and checked, waiting for the next exit.
+/// An installer on disk and checked, waiting for the next exit
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ready {
     pub version: String,
-    /// Absolute path of the downloaded installer.
+    /// Absolute path of the downloaded installer
     pub installer: String,
 }
 
-/// True when `remote` is a higher version than `current`. The fields are
-/// compared as numbers, so 0.10.0 is newer than 0.9.0. A version that cannot be
-/// read is never treated as newer: a malformed tag must not nag the user.
+/// True when `remote` beats `current`, compared as numbers, unreadable never does
 pub fn is_newer(remote: &str, current: &str) -> bool {
     let parse = |v: &str| -> Option<Vec<u64>> {
         let mut fields = Vec::new();
         for part in v.trim().trim_start_matches(['v', 'V']).split('.') {
-            // A suffix (`-beta.1`) makes the field non-numeric; stop there.
+            // a suffix such as -beta.1 stops the field there
             let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
             if digits.is_empty() {
                 return None;
@@ -63,7 +56,7 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
     let (Some(remote), Some(current)) = (parse(remote), parse(current)) else {
         return false;
     };
-    // Padded, so 0.2 and 0.2.0 compare as the same version.
+    // padded, so 0.2 and 0.2.0 compare as the same version
     for i in 0..remote.len().max(current.len()) {
         let a = remote.get(i).copied().unwrap_or(0);
         let b = current.get(i).copied().unwrap_or(0);
@@ -74,9 +67,7 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
     false
 }
 
-/// The version a release tag carries: `windows-v0.5.10` and `v0.5.10` are both `0.5.10`.
-/// The tag is what the releases actually use, and reading the `windows-` prefix as part of
-/// the version is what made every check answer "nothing newer".
+/// The version a tag carries, `windows-v0.5.10` and `v0.5.10` are both 0.5.10
 pub fn version_of_tag(tag: &str) -> String {
     let trimmed = tag.trim();
     let without_prefix = trimmed
@@ -89,7 +80,7 @@ pub fn version_of_tag(tag: &str) -> String {
         .to_string()
 }
 
-/// The newest published release, when it is newer than the version running.
+/// The newest published release, when it beats the running one
 pub async fn latest(current: &str) -> Option<Release> {
     let Some(release) = fetch().await else {
         return None;
@@ -100,13 +91,12 @@ pub async fn latest(current: &str) -> Option<Release> {
     Some(release)
 }
 
-/// `%LOCALAPPDATA%\Oczi\update`: where a downloaded installer waits for the next exit.
+/// Where a downloaded installer waits for the next exit
 fn update_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Oczi").join("update"))
 }
 
-/// The installed copy's own path, when this process is that copy. A build run from
-/// `target\release` is somebody's own dev copy and must never be replaced from here.
+/// This copy's own path, a build run from `target` is never replaced
 fn installed_exe() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
     let expected = PathBuf::from(local).join("Oczi").join("oczi.exe");
@@ -114,7 +104,7 @@ fn installed_exe() -> Option<PathBuf> {
     (running == expected).then_some(expected)
 }
 
-/// What a release offers: the installer, its size and its checksum.
+/// What a release offers: the installer, its size, its checksum
 struct Asset {
     url: String,
     size: u64,
@@ -144,8 +134,7 @@ async fn release_json() -> Option<serde_json::Value> {
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        // A 404 is normal while no release exists yet, so the status is logged
-        // rather than treated as an error worth reporting.
+        // a 404 is normal while no release exists
         .and_then(|r| r.error_for_status())
         .map_err(|e| crate::log::line(format!("update check: {e}")))
         .ok()?
@@ -155,9 +144,7 @@ async fn release_json() -> Option<serde_json::Value> {
         .ok()
 }
 
-/// The installer a release carries, named `Oczi-Windows-<version>-setup.exe` by `pack.mjs`.
-/// The checksum is not optional: a file this app downloads and later runs has to be the file
-/// GitHub says it published, or it is not run at all.
+/// The installer a release carries, checked or not run at all
 fn installer_of(body: &serde_json::Value, version: &str) -> Option<Asset> {
     let wanted = format!("Oczi-Windows-{version}-setup.exe");
     let assets = body.get("assets")?.as_array()?;
@@ -185,16 +172,15 @@ fn hex(bytes: &[u8]) -> String {
     sum.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What the island draws while the installer comes down. One line and a bar, because a download
-/// the user cannot see is a download he interrupts by starting the app again.
+/// What the island draws while it comes down
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub version: String,
     pub received: u64,
-    /// Zero when the response carries no length; the card then shows a mover instead of a filling bar.
+    /// Zero when the response carries no length
     pub total: u64,
-    /// The file is written and checked: it installs after the app closes.
+    /// The file is written and checked, it installs after the app closes
     pub done: bool,
 }
 
@@ -202,9 +188,7 @@ fn emit_progress(app: &AppHandle, progress: Progress) {
     let _ = app.emit_to(crate::island::WINDOW_LABEL, "update-progress", progress);
 }
 
-/// Downloads the installer into the update folder, refusing anything whose checksum or size
-/// is not the one the release published. The file only takes its real name once it has been
-/// checked, so a half-finished download can never be mistaken for a ready update.
+/// Downloads the installer, refusing a checksum or size that does not match
 async fn download(
     version: &str,
     asset: &Asset,
@@ -230,8 +214,7 @@ async fn download(
         response.content_length().unwrap_or(0)
     };
 
-    // Chunk by chunk, so the bar moves: one `bytes()` call is a download that looks like a freeze
-    // on a 2.5 MB installer over a slow line.
+    // chunk by chunk, so the bar moves
     let mut bytes: Vec<u8> = Vec::with_capacity(total as usize);
     let mut sent = 0u64;
     loop {
@@ -279,9 +262,7 @@ async fn download(
     })
 }
 
-/// Leaves a windowless watcher that waits for this process to go, then runs the installer
-/// silently. Nothing is replaced under a running app: the new build is what starts next, and
-/// the installer needs no prompt because it installs per-user into `%LOCALAPPDATA%\Oczi`.
+/// Leaves a windowless watcher that waits for this process, then installs silently
 fn arm(ready: &Ready) -> bool {
     let Some(exe) = installed_exe() else {
         return false;
@@ -290,8 +271,7 @@ fn arm(ready: &Ready) -> bool {
         return false;
     };
     let pid = std::process::id();
-    // `ping` is the sleep here: `timeout` wants a console and hangs without one. The PID is
-    // matched as a whole word, so 12345 cannot keep the watcher waiting on 1234.
+    // `ping` is the sleep, `timeout` wants a console
     let flag = dir.join(RELAUNCH);
     let lines = [
         "@echo off".to_string(),
@@ -302,8 +282,7 @@ fn arm(ready: &Ready) -> bool {
         ":apply".to_string(),
         format!("start \"\" /wait \"{installer}\" /S", installer = ready.installer),
         format!("del /f /q \"{installer}\" 2>nul", installer = ready.installer),
-        // "Restart now" leaves a marker: after the installer returns, the new build starts by
-        // itself. Without it the window stays closed, which is what "Got it" asked for.
+        // Restart now leaves a marker, the new build starts by itself
         format!("if not exist \"{}\" goto done", flag.display()),
         format!("del /f /q \"{}\" 2>nul", flag.display()),
         format!("start \"\" \"{}\"", exe.display()),
@@ -318,8 +297,7 @@ fn arm(ready: &Ready) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW, never DETACHED_PROCESS: a detached cmd gets a fresh console
-        // and the user sees a black window flash on every update.
+        // CREATE_NO_WINDOW, a detached cmd flashes a console
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let spawned = std::process::Command::new("cmd.exe")
             .arg("/c")
@@ -344,8 +322,7 @@ fn arm(ready: &Ready) -> bool {
     }
 }
 
-/// "Restart now": leaves the marker the swap script looks for once the installer has run, so the
-/// new build comes back on its own after a passive update instead of staying closed.
+/// Restart now, leaves the marker the swap script looks for
 pub fn relaunch_after_apply() {
     let Some(dir) = update_dir() else {
         return;
@@ -355,8 +332,7 @@ pub fn relaunch_after_apply() {
     }
 }
 
-/// An installer already in the update folder that is newer than this build — downloaded by
-/// this run, or left behind by one that was killed before it could apply it.
+/// An installer in the update folder that is newer than this build
 pub fn pending() -> Option<Ready> {
     let dir = update_dir()?;
     let current = env!("CARGO_PKG_VERSION");
@@ -387,25 +363,20 @@ pub fn pending() -> Option<Ready> {
     best
 }
 
-/// Called once from `setup`, never on the UI thread: asks GitHub well after the island is up,
-/// downloads the installer when it is newer than this build, and arms the swap. A machine
-/// that is offline, and a dev build, log nothing and do nothing else.
+/// Called once from `setup`, off the UI thread, offline and dev builds do nothing
 pub fn start(app: tauri::AppHandle) {
-    // A dev copy never replaces itself, so the download card could not be seen without installing a
-    // build whose version is already the newest one. `OCZI_UPDATE_FROM` pretends this is an older
-    // version, which is the only way to watch the bar on a build run from `target`.
+    // OCZI_UPDATE_FROM pretends this is an older version, to watch the bar on a dev build
     let forced = std::env::var("OCZI_UPDATE_FROM")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
     if installed_exe().is_none() && forced.is_none() {
-        // A build run from the target folder is somebody's own copy: replacing it with a release
-        // would be a surprise, so self-update stays off outside the installed app.
+        // a build run from target is somebody's own copy
         return;
     }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(SETTLE).await;
-        // Something from a previous run that never got applied: arm it before asking again.
+        // something left by a previous run, arm it before asking again
         if let Some(ready) = pending() {
             if arm(&ready) {
                 crate::log::line(format!("update: {} waits for the next exit", ready.version));
@@ -443,7 +414,7 @@ pub fn start(app: tauri::AppHandle) {
         })
         .await
         else {
-            // A failed or refused download leaves the bar mid-way, so the card is taken away.
+            // a failed download leaves the bar mid-way, take the card away
             emit_progress(
                 &app,
                 Progress {
@@ -468,7 +439,7 @@ pub fn start(app: tauri::AppHandle) {
                 done: true,
             },
         );
-        // So the card can say the app already has it, instead of offering the download.
+        // so the card can say the app already has it
         let _ = app.emit_to(crate::island::WINDOW_LABEL, "update-ready", ready.clone());
         if arm(&ready) {
             crate::log::line("update: swap armed".to_string());
@@ -484,10 +455,10 @@ mod tests {
     fn a_higher_release_is_newer() {
         assert!(is_newer("0.1.4", "0.1.3"));
         assert!(is_newer("0.2.0", "0.1.9"));
-        // Field by field, not as text: 0.10.0 comes after 0.9.0.
+        // field by field, 0.10.0 comes after 0.9.0
         assert!(is_newer("0.10.0", "0.9.0"));
         assert!(is_newer("1.0.0", "0.99.99"));
-        // A release tag usually carries a v.
+        // a release tag usually carries a v
         assert!(is_newer("v0.1.4", "0.1.3"));
     }
 
@@ -496,7 +467,7 @@ mod tests {
         assert!(!is_newer("0.1.3", "0.1.3"));
         assert!(!is_newer("v0.1.3", "0.1.3"));
         assert!(!is_newer("0.1.2", "0.1.3"));
-        // Padding: a shorter tag is not an older one.
+        // padding, a shorter tag is not an older one
         assert!(!is_newer("0.2", "0.2.0"));
     }
 
@@ -510,7 +481,7 @@ mod tests {
 
     #[test]
     fn a_release_tag_reads_as_a_version() {
-        // The tag Oczi publishes under, which the older parser read as no version at all.
+        // the tag Oczi publishes under
         assert_eq!(version_of_tag("windows-v0.5.10"), "0.5.10");
         assert_eq!(version_of_tag("v0.5.10"), "0.5.10");
         assert_eq!(version_of_tag("0.5.10"), "0.5.10");

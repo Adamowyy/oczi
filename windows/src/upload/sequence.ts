@@ -1,7 +1,6 @@
-// The drop choreography — port of UploadSequenceEngine.swift. Pure arithmetic: no DOM,
-// draws nothing. Coordinates are island points (640 × 176), so constants match macOS.
+// drop choreography ported from UploadSequenceEngine.swift, island points, no DOM
 
-/** Constants — exact mirror of USC in UploadSequenceEngine.swift. */
+/** Constants, mirror of USC in UploadSequenceEngine.swift */
 export const USC = {
   W: 640,
   ISL_H: 176,
@@ -28,7 +27,7 @@ export const USC = {
   MOUTH_AJAR: 0.2,
   MOUTH_OPEN: 0.42,
   MOUTH_MAX: 0.5,
-  // Phase timestamps, in seconds on the reference timeline (drop = 1.95).
+  // phase timestamps, seconds on the reference timeline, drop at 1.95
   T_DROP: 1.95,
   T_SUCK_START: 2.03,
   T_SUCK_END: 2.33,
@@ -39,11 +38,10 @@ export const USC = {
   T_BAR_IN: 3.0,
   T_PROG_START: 3.25,
   DT: 1 / 240,
-  /** Entry offset: gives 0.40 s of following before the drop. */
+  /** Entry offset, 0.40 s of following before the drop */
   ENTRY_T_REF: 1.95 - 0.4,
 } as const;
 
-// ── Easing ──────────────────────────────────────────────────────────────────
 
 export const eOut = (t: number) => 1 - Math.pow(1 - t, 3);
 export const eIn = (t: number) => t * t * t;
@@ -57,7 +55,7 @@ export const eBack = (t: number) => {
 export const seg = (t: number, a: number, b: number) => Math.max(0, Math.min(1, (t - a) / (b - a)));
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-/** Squeeze keyframes for the suckEnd → chew1 phase. */
+/** Squeeze keyframes for the suckEnd to chew1 phase */
 function squeezeY(t: number): number {
   const t0 = USC.T_SUCK_END, t1 = t0 + 0.07, t2 = t0 + 0.2, t3 = USC.T_CHEW1;
   if (t <= t0) return 1.06;
@@ -76,8 +74,7 @@ function squeezeX(t: number): number {
   return 1.0;
 }
 
-/** Progress curve of the upload bar: quick to 60 %, a slow middle, then a last
- *  push. A plain ease-out reads as a different animation. */
+/** Upload bar curve: quick to 60 %, a slow middle, then a last push */
 export function uploadProgressCurve(u: number): number {
   if (u < 0.4) return 0.6 * eOut(u / 0.4);
   if (u < 0.85) return 0.6 + 0.32 * eInOut((u - 0.4) / 0.45);
@@ -88,9 +85,8 @@ export function progressAt(t: number, progStart: number, progEnd: number): numbe
   return t < progStart ? 0 : uploadProgressCurve(seg(t, progStart, progEnd));
 }
 
-// ── Spring ──────────────────────────────────────────────────────────────────
 
-/** The reference `spring(s, target, response, damping, dt)`, integrated by hand. */
+/** The reference `spring(...)`, integrated by hand */
 class USSpring {
   vel = 0;
   constructor(public v: number) {}
@@ -104,7 +100,6 @@ class USSpring {
   }
 }
 
-// ── Frame ───────────────────────────────────────────────────────────────────
 
 export type UploadEyeShape = "pill" | "cup" | "content";
 
@@ -185,7 +180,6 @@ function restFrame(): UploadFrame {
   };
 }
 
-// ── Engine ──────────────────────────────────────────────────────────────────
 
 class UploadSequence {
   uploadDuration = 2.4;
@@ -226,9 +220,8 @@ class UploadSequence {
     return performance.now() / 1000;
   }
 
-  // ── Session lifecycle ─────────────────────────────────────────────────────
 
-  /** A file entered the island. Coordinates are island points. */
+  /** A file entered the island, coordinates are island points */
   enterZone(x: number, y: number) {
     const now = this.now();
     this.cursorX = x;
@@ -265,14 +258,13 @@ class UploadSequence {
     this.cursorY = y;
   }
 
-  /** The island stays open per the spec, so leaving the zone changes nothing. */
+  /** The island stays open per the spec, leaving the zone changes nothing */
   exitZone() {}
 
   performDrop(uploadDuration: number) {
     this.uploadDuration = uploadDuration;
     this.dropWall = this.now();
-    // Restart the canonical post-drop timeline however long the user hovered.
-    // Spring state (position and velocity) is deliberately preserved.
+    // restart the post-drop timeline, the spring state is kept on purpose
     this.t = USC.T_DROP;
   }
 
@@ -281,28 +273,25 @@ class UploadSequence {
     this.dropWall = null;
   }
 
-  // ── Reference time from the wall clock ────────────────────────────────────
 
   private tRef(): number {
     if (!this.isActive) return 0;
     const now = this.now();
     if (this.dropWall != null) return USC.T_DROP + Math.max(0, now - this.dropWall);
-    // No cap: the springs keep stepping as long as the user hovers. computeFrame
-    // clamps every phase-sensitive output back to the pre-drop state.
+    // no cap, computeFrame clamps every phase-sensitive output pre-drop
     return USC.ENTRY_T_REF + Math.max(0, now - this.entryWall);
   }
 
-  /** True once the file has been dropped (the post-drop timeline is running). */
+  /** True once the file has been dropped */
   get dropped(): boolean {
     return this.dropWall != null;
   }
 
-  /** Seconds since the drop, or null while still dragging. */
+  /** Seconds since the drop, null while still dragging */
   sinceDrop(): number | null {
     return this.dropWall == null ? null : this.now() - this.dropWall;
   }
 
-  // ── Public entry point ────────────────────────────────────────────────────
 
   frame(): UploadFrame {
     if (!this.isActive) return restFrame();
@@ -311,10 +300,9 @@ class UploadSequence {
     return this.computeFrame(t);
   }
 
-  // ── Simulation ────────────────────────────────────────────────────────────
 
   private simulateTo(target: number) {
-    // A long stall (a background tab, a dragged window) must not spin here.
+    // a long stall must not spin here
     if (target - this.t > 2) this.t = target - 2;
     while (this.t < target - 1e-10) {
       const dt = Math.min(USC.DT, target - this.t);
@@ -326,7 +314,7 @@ class UploadSequence {
   private stepOnce(dt: number) {
     const isDragging = this.dropWall == null;
 
-    // Horizontal follow and lock, only while dragging inside the zone.
+    // horizontal follow and lock, only while dragging inside the zone
     if (isDragging && this.entered >= 0) {
       const dist = Math.hypot(this.cursorX - this.bx.v, this.cursorY + 14 - this.by.v);
       if (!this.locked && dist < USC.LOCK_IN && this.speed < 180) {
@@ -341,11 +329,11 @@ class UploadSequence {
       this.by.step(USC.REST_Y, response, damping, dt);
     }
 
-    // Tilt follows how fast Oczi is sliding.
+    // tilt follows how fast Oczi slides
     const tiltTarget = isDragging ? Math.max(-0.18, Math.min(0.18, this.bx.vel * 0.0015)) : 0;
     this.tilt = lerp(this.tilt, tiltTarget, 1 - Math.pow(0.0005, dt));
 
-    // Mouth. The post-drop close only runs once the drop has actually happened.
+    // mouth, the post-drop close only runs once the drop happened
     const t = this.t;
     if (!isDragging && t >= USC.T_SUCK_END) {
       this.mouth.v = Math.max(0, lerp(USC.MOUTH_MAX, 0, eIn(seg(t, USC.T_SUCK_END, USC.T_CLOSE_END))));
@@ -358,7 +346,6 @@ class UploadSequence {
     }
   }
 
-  // ── Frame computation ─────────────────────────────────────────────────────
 
   private computeFrame(t: number): UploadFrame {
     const f = restFrame();
@@ -374,18 +361,17 @@ class UploadSequence {
 
     const entered = this.entered >= 0 ? this.entered : 1e9;
     const isDragging = this.dropWall == null;
-    // Clamp the phase clock to just before the drop while still dragging, so a
-    // long hover never trips the post-drop visuals.
+    // clamp the phase clock just before the drop, so a long hover stays calm
     const pt = isDragging ? Math.min(t, USC.T_DROP - USC.DT) : t;
 
-    // Morph: 0→1 on entry, 1→0 shrinking to a ball, 0→1 growing back at choose.
+    // morph: 0 to 1 on entry, down to a ball, back up at choose
     let morph: number;
     if (pt < USC.T_CHEW_END) morph = eBack(seg(pt, entered, entered + 0.38));
     else if (pt < growStart) morph = 1 - eOut(seg(pt, USC.T_CHEW_END, USC.T_SHRINK_END));
     else morph = eBack(seg(pt, growStart, growEnd));
     f.morph = Math.max(0, Math.min(morph, 1.08));
 
-    // Position and diameter.
+    // position and diameter
     let x = this.bx.v;
     let y = this.by.v;
     let d: number = USC.D_BOX;
@@ -415,7 +401,7 @@ class UploadSequence {
     f.y = y;
     f.d = d;
 
-    // Squeeze.
+    // squeeze
     let sx = 1;
     let sy = 1;
     if (pt >= USC.T_DROP && pt < USC.T_SUCK_START) {
@@ -463,7 +449,7 @@ class UploadSequence {
 
     f.mouth = this.mouth.v;
 
-    // Eyes.
+    // eyes
     let eye: UploadEyeShape = "pill";
     if (this.locked && pt < USC.T_SUCK_END) eye = "cup";
     if (pt >= USC.T_SUCK_END && pt < USC.T_CHEW_END + 0.1) eye = "content";
@@ -478,7 +464,7 @@ class UploadSequence {
     f.fileVisible = pt < USC.T_SUCK_END;
     f.suck = seg(pt, USC.T_SUCK_START, USC.T_SUCK_END);
 
-    // Content alphas.
+    // content alphas
     f.zoneOver = this.entered >= 0 && pt < USC.T_CHEW_END;
     f.zoneAlpha = 1 - seg(pt, USC.T_CHEW_END, USC.T_CHEW_END + 0.2);
     f.textAlpha = f.zoneAlpha * (x > USC.TEXT_X - 40 && isDragging ? 0.25 : 1);
@@ -501,7 +487,7 @@ class UploadSequence {
     f.greenWash = Math.max(hoverGreen, uploadGreen);
     f.chooseAlpha = seg(pt, growStart + 0.15, growEnd);
 
-    // Mouth rect in island coordinates — the file is clipped against it.
+    // mouth rect in island coordinates, the file is clipped against it
     const R = f.d / 2 / 1.04;
     const mc = Math.max(0, Math.min(f.morph, 1));
     const rx = R * (1.04 - 0.04 * mc);

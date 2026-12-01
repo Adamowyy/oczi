@@ -1,9 +1,4 @@
-// The debloat window: what Windows brought with it, and taking it away — one ticked box at a time.
-//
-// Nothing here decides anything by itself. The list is what the catalogue is willing to offer
-// (src-tauri/src/debloat.rs), safe packages are pre-ticked and careful ones are not, and the last
-// step is always a panel naming exactly what will disappear. The answer afterwards comes from
-// Windows, not from the script: a package still installed is reported as kept.
+// the debloat window: what Windows brought with it, taken away one ticked box at a time
 
 import "../pc/pc.css";
 import { Bridge, onEvent } from "../core/bridge";
@@ -14,7 +9,7 @@ import type { DebloatItem, DebloatRemoved, GameBarState } from "../core/bridge";
 
 const root = document.getElementById("pc-root")!;
 
-/** For the label only: the catalogue never offers it. */
+/** For the label only, the catalogue never offers it */
 const GAME_BAR = "Microsoft.XboxGamingOverlay";
 
 let items: DebloatItem[] = [];
@@ -22,10 +17,10 @@ let history: DebloatRemoved[] = [];
 let ticked = new Set<string>();
 let busy = false;
 let loading = false;
-/** The names waiting for a confirmation, and the outcome of the last removal. */
+/** The names waiting for a confirmation, and the outcome of the last removal */
 let pending: string[] = [];
 let result: { removed: string[]; failed: string[]; error?: string } | null = null;
-/** Game Bar and Game DVR as Windows reports them, which button is running, and what it said. */
+/** Game Bar and Game DVR as Windows reports them, and which button is running */
 let game: GameBarState | null = null;
 let gameBusy: "capture" | "install" | "remove" | "admin" | null = null;
 let gameNote: { text: string; bad?: boolean } | null = null;
@@ -39,9 +34,7 @@ function sectionFor(tier: "safe" | "careful"): HTMLElement | null {
     box.addEventListener("change", () => {
       if (box.checked) ticked.add(item.name);
       else ticked.delete(item.name);
-      // The footer follows the boxes without a repaint, which keeps the scroll where it is: the
-      // count says how many are ticked, the button says what pressing it does — with the number
-      // written into it, because that button is the only place the action is named.
+      // the footer follows the boxes without a repaint, which keeps the scroll where it is
       const count = document.querySelector(".footer .count");
       if (count) count.textContent = t("debloat.ticked", ticked.size);
       const remove = document.getElementById("do-remove") as HTMLButtonElement | null;
@@ -55,8 +48,7 @@ function sectionFor(tier: "safe" | "careful"): HTMLElement | null {
       "label",
       { class: "app" },
       box,
-      // The readable name first, the package id underneath it: the id is context, and putting it
-      // in a column of its own left a ragged gap under every short name.
+      // the readable name first, the package id underneath it
       h(
         "span",
         { class: "name" },
@@ -74,11 +66,7 @@ function sectionFor(tier: "safe" | "careful"): HTMLElement | null {
   );
 }
 
-// ── The gaming card ───────────────────────────────────────────────────────────
-// Two things Windows turns on by itself and a person may not want: the Win+G overlay and the
-// capture that records behind a game. Both are read back after every change, so the card shows
-// what Windows has — including the machine level, which an ordinary account cannot write and which
-// therefore says so instead of pretending.
+// the Win+G overlay and the capture behind a game, read back after every change
 
 function barRow(state: GameBarState): HTMLElement {
   const pkg = h("span", {
@@ -144,9 +132,7 @@ function captureRow(state: GameBarState): HTMLElement {
     }),
     h("div", { class: "hint", text: t("game.captureHint") }),
   );
-  // Only offered when the machine level really refused the write, and only for the state the
-  // toggle is now in: a UAC prompt nobody can explain is worse than a switch that stops one level
-  // short and says so.
+  // only for the state the toggle is in now, a UAC prompt nobody can explain is worse
   if (state.needsAdmin) {
     row.append(
       h(
@@ -183,7 +169,7 @@ function gamesSection(): HTMLElement {
   return card;
 }
 
-/** Runs one action on the card: busy flag on, the answer read back, one line about what happened. */
+/** Runs one action on the card: busy flag on, the answer read back, one line about it */
 async function gameAction(
   which: "capture" | "install" | "remove" | "admin",
   run: () => Promise<GameBarState>,
@@ -209,8 +195,7 @@ function setCapture(on: boolean) {
   return gameAction(
     "capture",
     () => Bridge.gamebarCapture(on),
-    // Nothing to announce: the switch and its status line already carry the new state, and a note
-    // repeating it would be the third place saying the same thing.
+    // nothing to announce, the switch and its status line already carry the new state
     "",
   );
 }
@@ -223,7 +208,7 @@ function raiseAdmin(on: boolean) {
   return gameAction("admin", () => Bridge.gamebarPolicyElevated(on), t("game.adminDone"));
 }
 
-/** Recording off, then the package, in one command. The list is re-read afterwards. */
+/** Recording off, then the package, in one command, the list is re-read afterwards */
 async function removeBar() {
   if (gameBusy) return;
   gameBusy = "remove";
@@ -279,7 +264,7 @@ function paint() {
     if (careful) root.append(careful);
   }
 
-  // The confirmation names what will go, because a count is not something anyone can check.
+  // the confirmation names what will go, a count is not something anyone can check
   if (pending.length > 0) {
     root.append(
       h(
@@ -361,8 +346,7 @@ function paint() {
                 "div",
                 { class: "row" },
                 h("span", { class: "name", text: label(row.name) }),
-                // A removed package comes back from the Store, which is the only honest way to
-                // offer it: the provisioned copy is not something this app should promise.
+                // a removed package comes back from the Store, the only honest way to offer it
                 h("button", {
                   class: "ghost",
                   text: t("debloat.restore"),
@@ -381,12 +365,11 @@ function paint() {
 async function load() {
   loading = true;
   paint();
-  // Three readings, three separate calls, all at once: in sequence the window sat on its loading
-  // line for the length of three PowerShell round trips and looked stuck.
+  // three readings in parallel, in sequence the window sat on its loading line
   const packages = Bridge.debloatList()
     .then((list) => {
       items = list;
-      // A package already gone cannot stay ticked: the list is what Windows reports right now.
+      // a package already gone cannot stay ticked, the list is what Windows reports now
       ticked = new Set(items.filter((i) => i.tier === "safe").map((i) => i.name));
       void Bridge.log(`debloat window: ${items.length} offerable packages`);
     })
@@ -396,8 +379,7 @@ async function load() {
   const historyReading = Bridge.debloatHistory().then((h) => {
     history = h ?? [];
   });
-  // The gaming card is its own reading and its own failure: a registry or Appx answer that comes
-  // back empty leaves the package list above untouched rather than blanking the window.
+  // the gaming card is its own reading and its own failure
   const gaming = Bridge.gamebarStatus()
     .then((g) => {
       game = g;

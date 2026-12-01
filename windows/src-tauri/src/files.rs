@@ -1,6 +1,4 @@
-// Dropped files are copied into %LOCALAPPDATA%\Oczi\inbox so the original is
-// never touched and the copy survives the drag source going away.
-// The inbox is swept of anything older than a week, as on macOS.
+// dropped files are copied to %LOCALAPPDATA%\Oczi\inbox and swept after a week
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -52,9 +50,7 @@ pub fn ingest(source: &str) -> Result<DroppedFile, String> {
     }
 
     std::fs::copy(src, &dest).map_err(|e| format!("cannot copy: {e}"))?;
-    // CopyFileEx carries the source's timestamps across, so a file last edited
-    // three years ago would arrive already older than the sweep window and be
-    // deleted on the spot. The inbox ages from when *we* copied it.
+    // CopyFileEx keeps the source mtime, so the copy is stamped with now instead
     if let Ok(file) = std::fs::File::options().write(true).open(&dest) {
         let _ = file.set_modified(SystemTime::now());
     }
@@ -67,9 +63,7 @@ pub fn ingest(source: &str) -> Result<DroppedFile, String> {
     })
 }
 
-/// Drops anything copied here more than a week ago. `ingest` stamps every copy
-/// with the time it landed, so this really is the age of the copy and not the
-/// age of whatever the user happened to drag in.
+/// Deletes copies older than a week, the stamp is when we copied it
 fn sweep(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let now = SystemTime::now();
@@ -97,17 +91,15 @@ mod tests {
         assert_eq!(first.name, "note.txt");
         assert_eq!(std::fs::read(&first.path).unwrap(), b"hello");
 
-        // A second drop of the same name must not clobber the first copy.
+        // same name dropped twice, keep both copies
         std::fs::write(&source, b"second").unwrap();
         let second = ingest(source.to_str().unwrap()).unwrap();
         assert_ne!(first.path, second.path);
         assert_eq!(std::fs::read(&first.path).unwrap(), b"hello");
         assert_eq!(std::fs::read(&second.path).unwrap(), b"second");
 
-        // Folders are refused rather than silently ignored.
         assert!(ingest(tmp.to_str().unwrap()).is_err());
 
-        // An ancient source must not arrive already older than the sweep window.
         let old_source = tmp.join("ancient.txt");
         std::fs::write(&old_source, b"old").unwrap();
         let long_ago = SystemTime::now() - KEEP_FOR - Duration::from_secs(60 * 60);

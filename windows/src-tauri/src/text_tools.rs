@@ -1,4 +1,4 @@
-// Tool calls that arrive as text instead of the `tool_calls` field.
+// tool calls that arrive as text instead of the `tool_calls` field
 
 use serde_json::{json, Map, Value};
 
@@ -7,16 +7,14 @@ pub struct TextCall {
     pub args: Value,
 }
 
-/// Pipes and angle brackets sometimes come back as their full-width forms.
+/// Full-width pipes and angle brackets sometimes come back
 fn normalize(text: &str) -> String {
     text.replace('\u{ff5c}', "|")
         .replace('\u{ff1c}', "<")
         .replace('\u{ff1e}', ">")
 }
 
-/// The calls found in the text, ignoring anything that is not one. `known` is
-/// the list of tools actually offered this turn: a JSON object that merely has a
-/// "name" key is prose, not a call, so the name has to be a real tool.
+/// The calls found in the text, `known` is what this turn offered
 pub fn parse(text: &str, known: &[&str]) -> Vec<TextCall> {
     spans(text)
         .into_iter()
@@ -25,7 +23,7 @@ pub fn parse(text: &str, known: &[&str]) -> Vec<TextCall> {
         .collect()
 }
 
-/// The text with the calls taken out, so the user never sees the markup.
+/// The text with the calls taken out, the user never sees the markup
 pub fn strip(text: &str, known: &[&str]) -> String {
     let norm = normalize(text);
     let found: Vec<(usize, usize, TextCall)> = spans(&norm)
@@ -45,7 +43,7 @@ pub fn strip(text: &str, known: &[&str]) -> String {
     tidy(&out)
 }
 
-/// Fences and blank lines left behind by a removed block.
+/// Fences and blank lines left behind by a removed block
 fn tidy(text: &str) -> String {
     let mut lines: Vec<&str> = Vec::new();
     for line in text.lines() {
@@ -64,7 +62,7 @@ fn tidy(text: &str) -> String {
     lines.join("\n").trim().to_string()
 }
 
-/// Every call in the text with the span it occupies, in normalised coordinates.
+/// Every call with the span it occupies, in normalised coordinates
 fn spans(text: &str) -> Vec<(usize, usize, TextCall)> {
     let found = invoke_spans(text);
     if found.is_empty() {
@@ -74,7 +72,7 @@ fn spans(text: &str) -> Vec<(usize, usize, TextCall)> {
     }
 }
 
-/// `<|DSML|invoke name="run_terminal"> … <|DSML|parameter name="command">dir<…>`
+/// The DeepSeek form: `<|DSML|invoke name=...>` with parameter tags
 fn invoke_spans(text: &str) -> Vec<(usize, usize, TextCall)> {
     let mut found = Vec::new();
     let mut cursor = 0;
@@ -85,9 +83,7 @@ fn invoke_spans(text: &str) -> Vec<(usize, usize, TextCall)> {
             cursor = at + 1;
             continue;
         };
-        // The block ends at its closing tag when there is one, otherwise at the
-        // next invoke or the end of the text: a model that forgets the closing
-        // tag still gets its call read, without swallowing the prose after it.
+        // close at the closing tag, else at the next invoke or the end of the text
         let body_start = at + "invoke name=".len() + used;
         let rest = &text[body_start..];
         let next_invoke = rest
@@ -99,9 +95,7 @@ fn invoke_spans(text: &str) -> Vec<(usize, usize, TextCall)> {
             .map(|i| body_start + i + "invoke>".len())
             .unwrap_or(text.len());
         let body_end = next_invoke.min(closing);
-        // Start the span at the opening tag so stripping removes it too: after
-        // the previous tag when there is one, otherwise at this tag's angle
-        // bracket, so prose on the line above is not swallowed.
+        // start at the opening tag, or after the previous one, so prose is not swallowed
         let after_previous = text[..at].rfind('>').map(|i| i + 1).unwrap_or(0);
         let at_bracket = text[..at].rfind('<').unwrap_or(0);
         let start = after_previous.max(at_bracket);
@@ -118,7 +112,7 @@ fn invoke_spans(text: &str) -> Vec<(usize, usize, TextCall)> {
     found
 }
 
-/// `…<parameter name="command">dir<…>`
+/// One parameter, `<parameter name="command">dir`
 fn read_parameters(body: &str) -> Value {
     let mut map = Map::new();
     let mut cursor = 0;
@@ -139,7 +133,7 @@ fn read_parameters(body: &str) -> Value {
         map.insert(key.to_string(), as_json(value[..end].trim()));
         cursor = at + "parameter name=".len() + used + gt + 1 + end;
     }
-    // Some models put the whole call into JSON inside a single parameter.
+    // some models put the whole call into JSON inside one parameter
     if map.len() == 1 {
         if let Some(Value::String(inner)) = map.values().next() {
             if let Ok(Value::Object(obj)) = serde_json::from_str(inner) {
@@ -150,7 +144,7 @@ fn read_parameters(body: &str) -> Value {
     Value::Object(map)
 }
 
-/// A quoted string starting at `text`, plus how many bytes it took.
+/// A quoted string at `text`, plus how many bytes it took
 fn read_quoted(text: &str) -> Option<(&str, usize)> {
     let text = text.trim_start();
     let skipped = text.len();

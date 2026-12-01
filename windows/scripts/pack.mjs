@@ -1,7 +1,4 @@
-// Copies the installer Tauri buries in target/release/bundle/nsis/ into
-// windows/release/, with the name it ships under. Used by `npm run pack` and by
-// the release workflow, so both produce exactly the same file names.
-//
+// copies the NSIS installer to windows/release under its shipped name
 
 
 import { readFileSync, mkdirSync, copyFileSync, readdirSync, statSync, rmSync } from "node:fs";
@@ -26,7 +23,7 @@ if (installers.length === 0) {
   process.exit(1);
 }
 
-// Newest wins, in case an older build is still lying around.
+// newest build wins
 const built = installers
   .map((f) => join(bundleDir, f))
   .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
@@ -37,8 +34,7 @@ const rolling = join(outDir, "Oczi-Windows-setup.exe");
 copyFileSync(built, versioned);
 copyFileSync(built, rolling);
 
-// Every build used to leave its installer behind, so the folder filled up and the one worth
-// running stopped being obvious. Only the current version and the rolling copy stay.
+// keep only the current version and the rolling copy
 let cleared = 0;
 for (const file of readdirSync(outDir)) {
   if (!/^Oczi-Windows.*-setup\.exe$/.test(file)) continue;

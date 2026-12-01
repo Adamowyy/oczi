@@ -1,4 +1,4 @@
-// Reading text out of a pinned picture with the OCR engine Windows ships. No model to download.
+// Windows OCR on the pinned picture, no model to download
 
 use std::path::Path;
 
@@ -8,22 +8,22 @@ use windows::Graphics::Imaging::BitmapDecoder;
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 
-/// The text a picture holds, newlines kept as the engine laid them out. Empty means no words.
+/// Text in the picture, layout kept, empty when nothing found
 pub fn text_from_png(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("could not read the pin: {e}"))?;
     let engine = engine()?;
 
     unsafe {
-        // A worker thread has no apartment; MTA because nothing here pumps messages.
+        // worker thread has no apartment, MTA since nothing pumps messages
         use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
         if let Err(err) = RoInitialize(RO_INIT_MULTITHREADED) {
-            // A thread already in another apartment is fine to carry on from.
+            // already in another apartment is fine
             if err.code() != windows::Win32::Foundation::RPC_E_CHANGED_MODE {
                 return Err(format!("could not start WinRT: {err}"));
             }
         }
 
-        // The encoded bytes go in as they are: the system decoder reads PNG itself.
+        // PNG bytes go in untouched, the decoder reads them
         let stream = InMemoryRandomAccessStream::new()
             .map_err(|e| format!("could not open a memory stream: {e}"))?;
         let writer = DataWriter::CreateDataWriter(&stream)
@@ -62,7 +62,7 @@ pub fn text_from_png(path: &Path) -> Result<String, String> {
     }
 }
 
-/// Polish first, then the profile's language, then English.
+/// Polish, then the user profile languages, then English
 fn engine() -> Result<OcrEngine, String> {
     if let Ok(language) = Language::CreateLanguage(&HSTRING::from("pl")) {
         if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&language) {

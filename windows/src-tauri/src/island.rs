@@ -1,5 +1,4 @@
-// Island window: the black, borderless, always-on-top shape at the top centre of
-// the display. Placement, window sizes, click-through and the cursor poll.
+// Island window: placement, size, click-through and the cursor poll
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,42 +28,34 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
-/// Logical size of the panel. The window is always this size unless the user dragged the island's
-/// bottom-right corner; click-through keeps the island out of the way while it stays large.
+/// Default logical size; a corner drag overrides it until the island folds
 pub const PANEL_W: f64 = 720.0;
 pub const PANEL_H: f64 = 320.0;
-/// The temporary size a drag leaves behind. Zero means "the panel's own size" — nothing is stored,
-/// so a fold puts it back and a restart never remembers it.
+/// Size left by a drag. Zero means none, so a restart never remembers it
 static PANEL_DRAG_W: AtomicU32 = AtomicU32::new(0);
 static PANEL_DRAG_H: AtomicU32 = AtomicU32::new(0);
-/// The smallest window a drag may leave: the island's own floor for an expanded card.
+/// Smallest window a drag may leave
 const PANEL_MIN_W: f64 = 320.0;
 const PANEL_MIN_H: f64 = 96.0;
 
 pub const WINDOW_LABEL: &str = "island";
 
-/// Cursor poll rate while the cursor is on the island: react now.
 const POLL_HZ_ACTIVE: u64 = 16;
-/// Island on screen, cursor somewhere else. 30 Hz is more than a hover test
-/// needs, and on a slow machine this is a thread that runs all day.
+/// 33 ms is enough for a hover test and cheap enough to run all day
 const POLL_HZ_NEARBY: u64 = 33;
-/// Island hidden: just watch the wake band and the top edge.
 const POLL_HZ_IDLE: u64 = 125;
-/// A fullscreen app owns the display: nothing to do but notice when it ends.
 const POLL_MS_FULLSCREEN: u64 = 200;
-/// How close counts as "about to reach the island".
+/// How close counts as about to reach the island
 const NEAR_PX: f64 = 260.0;
 
-/// Id of our global hotkey (Alt+R by default), and the mods it is registered with.
+/// Hotkey id for summon (Alt+R by default)
 const HOTKEY_ID: i32 = 0xC0CC;
-/// Ctrl+Shift+S — the same thing as clicking the eye.
+/// Hotkey id for the snip chord (Ctrl+Shift+S)
 const HOTKEY_SNIP_ID: i32 = 0xC0CD;
-/// Ctrl+Shift+P — pins a region to the screen. Registered by every build: a pin is drawn by
-/// the app itself, so no engine and no key stands between the chord and the crop.
+/// Hotkey id for pin; registered in every build since a pin needs no engine
 const HOTKEY_PIN_ID: i32 = 0xC0CF;
 
-/// Margin around the island that still counts as "on the island", in logical px.
-/// Same margin as the front end's HIT_MARGIN.
+/// Slack around the island that still counts as on it; mirrors HIT_MARGIN in the page
 const HIT_MARGIN: f64 = 14.0;
 
 #[derive(Serialize, Clone)]
@@ -82,13 +73,13 @@ pub struct ScreenInfo {
     pub scale: f64,
 }
 
-/// Whether a fullscreen app now owns the display the island lives on.
+/// True when another app is fullscreen on the island's display
 #[derive(Serialize, Clone)]
 pub struct FullscreenPayload {
     pub on: bool,
 }
 
-// The island shape in window-logical coordinates, pushed by the front end.
+// Island shape in window-logical coordinates, pushed by the front end
 #[derive(Clone, Copy, Default)]
 pub struct IslandRect {
     pub x: f64,
@@ -97,21 +88,17 @@ pub struct IslandRect {
     pub h: f64,
 }
 
-/// Wakes / parks the cursor poll thread so a hidden island costs literally nothing.
+/// Parks the cursor poll thread so a hidden island costs nothing
 pub struct PollGate {
     active: Mutex<bool>,
     cv: Condvar,
     pub collapsed: AtomicBool,
     pub rect: Mutex<IslandRect>,
-    /// The island only takes a file drop while the user is in the explicit
-    /// upload flow (the plus tab). Outside it, DragEnter answers NONE so the
-    /// drag passes through to whatever window is underneath.
+/// Set only during the plus-tab upload flow; DragEnter answers NONE otherwise
     pub accept_drops: AtomicBool,
-    /// The island is folded away with nothing near it (`syncAsleep` on the page). Pollers
-    /// that only feed a card on screen read this to drop to their slow rate — it says
-    /// nothing about whether a chord or a click still works, those never wait.
+/// Folded with nothing near it (syncAsleep). Chords and clicks never wait on it
     pub asleep: AtomicBool,
-    /// Mirrors the window flag so we only call into Win32 when it changes.
+/// Mirrors the window flag so Win32 is only called when it changes
     ignoring: AtomicBool,
 }
 
@@ -132,7 +119,7 @@ impl PollGate {
         *self.rect.lock().unwrap() = rect;
     }
 
-    /// Forces the next poll tick to re-apply the flag (after a window resize).
+/// Forces the next tick to re-apply click-through after a resize
     pub fn forget_ignore_state(&self) {
         self.ignoring.store(false, Ordering::Relaxed);
     }
@@ -152,9 +139,7 @@ pub fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(WINDOW_LABEL)
 }
 
-/// Puts the island back on screen after the snip overlay had the stage, and hands it
-/// the keyboard: the very next thing the user does is type their question about the
-/// shot they just took, so the caret has to be there without another click.
+/// Shows the island and focuses it so typing works straight after a snip
 pub fn show(app: &AppHandle) {
     if let Some(win) = window(app) {
         let _ = win.show();
@@ -162,8 +147,7 @@ pub fn show(app: &AppHandle) {
     focus(app);
 }
 
-/// Takes the foreground for typing. Windows refuses SetForegroundWindow to a
-/// process not already in front, so tap Alt first (skipped when we already are).
+/// Windows refuses SetForegroundWindow from a background process, so tap Alt first
 pub fn focus(app: &AppHandle) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         keybd_event, KEYEVENTF_KEYUP, VK_MENU,
@@ -190,8 +174,7 @@ fn cursor_physical() -> Option<(f64, f64)> {
     Some((p.x as f64, p.y as f64))
 }
 
-/// The display the island lives on, resolved from the stored `screen` setting — the
-/// same display `apply_geometry` places the window on.
+/// The display the island lives on, from the stored `screen` setting
 pub fn island_monitor(app: &AppHandle) -> Option<Monitor> {
     let pref = app
         .try_state::<crate::Shared>()
@@ -200,9 +183,7 @@ pub fn island_monitor(app: &AppHandle) -> Option<Monitor> {
     target_monitor(app, &pref)
 }
 
-/// Whether somebody else's app is running fullscreen on the display the island lives
-/// on. Another display's game is none of our business: the island there is still
-/// reachable, and the top edge of this one still belongs to the desktop.
+/// True when another app is fullscreen on the island's display
 pub fn detect_fullscreen(app: &AppHandle) -> bool {
     game_mode_on(app)
         && island_monitor(app)
@@ -210,25 +191,21 @@ pub fn detect_fullscreen(app: &AppHandle) -> bool {
             .unwrap_or(false)
 }
 
-/// The `Game mode` switch, read from the live settings — the settings window writes the
-/// shared struct, so flipping it needs no restart.
+/// Read live from settings, so flipping the switch needs no restart
 fn game_mode_on(app: &AppHandle) -> bool {
     app.try_state::<crate::Shared>()
         .map(|s| s.settings.lock().unwrap().game_mode)
         .unwrap_or(true)
 }
 
-/// The `Top edge` switch. Off means the band over the hidden island is not a way in: it
-/// stops taking the mouse, and the chords are what opens the island.
+/// The Top edge switch. Off means the band is not a way in; chords still open it
 fn wake_band_on(app: &AppHandle) -> bool {
     app.try_state::<crate::Shared>()
         .map(|s| s.settings.lock().unwrap().wake_band)
         .unwrap_or(true)
 }
 
-/// Classes of the shell's own desktop windows. They cover the whole monitor like a
-/// fullscreen app does, and treating the bare desktop as one would take the wake band
-/// away from anybody who is not playing anything at all.
+/// Desktop shell windows cover the monitor like a game does; never count them
 const SHELL_CLASSES: [&str; 3] = ["Progman", "WorkerW", "Shell_TrayWnd"];
 
 fn foreground_fullscreen(m: &Monitor) -> bool {
@@ -239,17 +216,14 @@ fn foreground_fullscreen(m: &Monitor) -> bool {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
-        // Our own surfaces — the snip overlay, a pin, the settings window — are ours,
-        // never the thing the island has to keep quiet for.
+// Our own windows (snip overlay, pins, settings) never count as fullscreen
         if pid == GetCurrentProcessId() {
             return false;
         }
         if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
             return false;
         }
-        // A maximised window is not a fullscreen one. Windows draws its frame right up
-        // to the monitor edges for a maximised window, so without this test every
-        // maximised Explorer or browser would silence the island's top edge.
+// A maximised window touches the monitor edges too, so test IsZoomed first
         if IsZoomed(fg).as_bool() {
             return false;
         }
@@ -280,9 +254,7 @@ fn foreground_fullscreen(m: &Monitor) -> bool {
     }
 }
 
-/// Whether a window rect covers every pixel of the monitor at (`mx`, `my`). Two pixels
-/// of slack: some drivers report a fullscreen window a pixel or two short of the
-/// bottom, and a game that misses by one pixel is still a game.
+/// Whether a rect covers the monitor, allowing two pixels of slack for driver rounding
 fn covers_monitor(
     left: i32,
     top: i32,
@@ -307,36 +279,29 @@ mod fullscreen_tests {
     #[test]
     fn a_window_on_the_whole_monitor_counts() {
         assert!(covers_monitor(0, 0, 1920, 1080, 0, 0, 1920, 1080));
-        // A pixel or two short is still a fullscreen window.
         assert!(covers_monitor(0, 0, 1920, 1078, 0, 0, 1920, 1080));
     }
 
     #[test]
     fn a_window_that_leaves_room_for_the_taskbar_does_not() {
-        // What a maximised window looks like: the work area, not the whole screen.
         assert!(!covers_monitor(0, 0, 1920, 1040, 0, 0, 1920, 1080));
     }
 
     #[test]
     fn only_the_islands_own_display_counts() {
-        // A game on the right-hand display, position 1920: the primary is untouched.
         assert!(covers_monitor(1920, 0, 3840, 1080, 1920, 0, 1920, 1080));
         assert!(!covers_monitor(1920, 0, 3840, 1080, 0, 0, 1920, 1080));
-        // …and a display above the primary, at negative y.
         assert!(covers_monitor(0, -1080, 1920, 0, 0, -1080, 1920, 1080));
     }
 }
 
 
-/// Makes the island a place Windows hands dropped files to: WebView2 puts its own
-/// target on the render widget, so re-register ours on every child with RegisterDragDrop.
+/// WebView2 owns the drop target; ours has to go on the window and every child
 pub fn own_file_drops(app: &AppHandle) {
     let _ = APP.set(app.clone());
     let Some(win) = window(app) else { return };
     let Some(hwnd) = hwnd_of(&win) else { return };
-    // RegisterDragDrop needs the thread in an OLE apartment. WebView2 only initialises
-    // plain COM (STA), so OLE must be turned on here — the call is idempotent and the
-    // result is deliberately ignored either way.
+// RegisterDragDrop needs OLE; WebView2 only sets up plain COM. Idempotent, so ignore errors
     unsafe {
         let _ = OleInitialize(None);
     }
@@ -347,12 +312,10 @@ pub fn own_file_drops(app: &AppHandle) {
     }
 }
 
-/// Revokes whatever target a window had and hands it ours.
 unsafe fn install_target(hwnd: HWND, target_raw: *mut core::ffi::c_void) {
     unsafe {
         let _ = RevokeDragDrop(hwnd);
-        // `from_raw` rebuilds the owning interface pointer (a plain cast would read
-        // the vtable instead); `forget` leaks it for the app's lifetime.
+// from_raw rebuilds the interface pointer; forget leaks it for the app's lifetime
         let target = IDropTarget::from_raw(target_raw);
         let _ = RegisterDragDrop(hwnd, &target);
         std::mem::forget(target);
@@ -364,9 +327,7 @@ unsafe extern "system" fn install_target_each(hwnd: HWND, _: LPARAM) -> BOOL {
     true.into()
 }
 
-/// The one drop target, created on first use and intentionally leaked for the app's
-/// lifetime. `RegisterDragDrop` keeps its own references per window, so the pointer
-/// only has to stay valid until the windows go away — which is when the process does.
+/// Created once and leaked: RegisterDragDrop keeps its own refs until the windows die
 fn drop_target() -> *mut core::ffi::c_void {
     let mut raw = DROP_TARGET_PTR.load(Ordering::Relaxed) as *mut core::ffi::c_void;
     if raw.is_null() {
@@ -378,8 +339,7 @@ fn drop_target() -> *mut core::ffi::c_void {
     raw
 }
 
-/// Our COM drop target: accepts only file payloads (copy cursor, not "no entry") and
-/// drives the drop-box animation from OLE's enter/leave.
+/// COM drop target: accepts file payloads only and drives the drop box from enter/leave
 #[implement(IDropTarget)]
 struct DropTarget {
     valid: UnsafeCell<bool>,
@@ -394,8 +354,7 @@ impl DropTarget {
         }
     }
 
-    /// Every path in a CF_HDROP payload, or None when it is not a file drop. The
-    /// returned `HDROP` must be released with `DragFinish` once the drop is done.
+/// Paths in a CF_HDROP payload; caller must DragFinish the returned handle
     unsafe fn paths(data: windows::core::Ref<'_, IDataObject>) -> Option<(Vec<String>, HDROP)> {
         let format = FORMATETC {
             cfFormat: CF_HDROP.0,
@@ -430,8 +389,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
         _pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        // Only the explicit upload flow (the plus tab) accepts files; anywhere
-        // else the island stays out of the way and the drag passes through.
+// Only the plus tab takes files; anywhere else the drag passes through
         let accepting = APP
             .get()
             .and_then(|app| app.try_state::<crate::Shared>())
@@ -444,8 +402,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
             *self.effect.get() = value;
             *effect = value;
         }
-        // Only a real file drag turns the island into the drop box — never an
-        // accidental grab of text, an icon or anything else the shell won't hand us.
+// Never turn the island into a drop box for text, icons or other non-file payloads
         if valid {
             if let Some(app) = APP.get() {
                 let _ = app.emit_to(WINDOW_LABEL, "drag", DragEvent { kind: "enter", paths: Vec::new() });
@@ -498,9 +455,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
 static HOME_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static PAGE_LOG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// A browser inside the island is a liability: anything that navigates it — a dropped
-/// file, a stray link — leaves a page with no way back to the app. If the island is no
-/// longer on its own page, send it home.
+/// Anything that navigates away leaves no way back, send it home.
 pub fn keep_on_its_own_page(win: &WebviewWindow) {
     let Ok(url) = win.url() else { return };
     let url = url.to_string();
@@ -530,7 +485,7 @@ pub fn keep_on_its_own_page(win: &WebviewWindow) {
     }
 }
 
-/// One stage of a file drag, in the shape the front end's `onDragDrop` expects.
+/// One stage of a file drag, in the shape the page's onDragDrop expects
 #[derive(Clone, serde::Serialize)]
 struct DragEvent {
     #[serde(rename = "type")]
@@ -544,8 +499,7 @@ static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 /// (main) thread that actually registers it.
 static DROP_TARGET_PTR: AtomicUsize = AtomicUsize::new(0);
 
-/// True while the left mouse button is held — the only signal we get that a
-/// drag might be in flight before it reaches the window.
+/// True while the left button is held, a drag may be starting.
 fn left_button_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
 }
@@ -559,10 +513,7 @@ fn monitor_contains(m: &Monitor, x: f64, y: f64) -> bool {
         && y < (p.y + s.height as i32) as f64
 }
 
-/// What a `screen` setting has to store to pin the island to `m`. Windows hands
-/// us the device name (`\\.\DISPLAY2`) — the same identity the display control
-/// panel uses, and one that survives a restart. A platform that gives no name
-/// falls back to the top-left corner, which is stable for a fixed layout.
+/// Device name for the pin (`\.\DISPLAY2`), falls back to top-left.
 pub fn monitor_key(m: &Monitor) -> String {
     match m.name() {
         Some(name) if !name.is_empty() => name.clone(),
@@ -597,10 +548,7 @@ fn monitor_pref_key(pref: &str) -> Option<&str> {
     pref.strip_prefix("monitor:").filter(|k| !k.is_empty())
 }
 
-/// The display the island lives on. `pref` is the `screen` setting: `primary`,
-/// `cursor`, or `monitor:<key>` for one pinned display (see `monitor_key`). A
-/// pinned display that is gone — unplugged, rearranged — falls back to the main
-/// one rather than leaving the island off-screen with no way back.
+/// Unplugged display falls back to the main one, never off-screen.
 fn target_monitor(app: &AppHandle, pref: &str) -> Option<Monitor> {
     let monitors = app.available_monitors().ok()?;
     if pref == "cursor" {
@@ -638,9 +586,7 @@ pub struct MonitorInfo {
     pub primary: bool,
 }
 
-/// The connected displays, in the order the settings window lists them: by the
-/// number Windows gives them, then any unnamed leftover by position, so the
-/// numbering the user sees matches the display control panel.
+/// Sorted like the Windows display panel: numbered displays first, then by position
 pub fn list_monitors(app: &AppHandle) -> Vec<MonitorInfo> {
     let Ok(mut monitors) = app.available_monitors() else {
         return Vec::new();
@@ -689,10 +635,7 @@ pub fn screen_info(app: &AppHandle, pref: &str) -> ScreenInfo {
     }
 }
 
-/// Places and sizes the window on the chosen display. The size is constant —
-/// see PANEL_W — so this only ever moves it.
-/// Where the island sits for a given anchor: flush left at 0, centred at 0.5,
-/// flush right at 1, always inside the monitor it belongs to.
+/// 0 is flush left, 0.5 centred, 1 flush right; result stays on the monitor
 fn anchored_x(mp: PhysicalPosition<i32>, mw: u32, pw: u32, anchor: f64) -> i32 {
     let free = (mw as f64 - pw as f64).max(0.0);
     mp.x + (free * anchor.clamp(0.0, 1.0)).round() as i32
@@ -705,7 +648,6 @@ mod anchor_tests {
 
     #[test]
     fn the_middle_is_the_middle() {
-        // 1920 - 720 = 1200 of free room, so half of it is 600.
         assert_eq!(anchored_x(PhysicalPosition::new(0, 0), 1920, 720, 0.5), 600);
     }
 
@@ -713,8 +655,7 @@ mod anchor_tests {
     fn the_ends_are_the_ends() {
         assert_eq!(anchored_x(PhysicalPosition::new(0, 0), 1920, 720, 0.0), 0);
         assert_eq!(anchored_x(PhysicalPosition::new(0, 0), 1920, 720, 1.0), 1200);
-        // Past the ends and a monitor that is narrower than the panel both land
-        // inside it rather than off it.
+// Out-of-range anchors and a monitor narrower than the panel both clamp inside
         assert_eq!(anchored_x(PhysicalPosition::new(0, 0), 1920, 720, 2.0), 1200);
         assert_eq!(anchored_x(PhysicalPosition::new(0, 0), 1920, 720, -1.0), 0);
         assert_eq!(anchored_x(PhysicalPosition::new(0, 0), 640, 720, 0.7), 0);
@@ -722,7 +663,6 @@ mod anchor_tests {
 
     #[test]
     fn a_second_monitor_gets_its_own_origin() {
-        // The left-hand display starts at -1920: flush right of it is -720.
         assert_eq!(anchored_x(PhysicalPosition::new(-1920, 0), 1920, 720, 1.0), -720);
     }
 }
@@ -739,14 +679,13 @@ mod hotkey_tests {
         let (mods, key) = parse_hotkey("Ctrl+Shift+S").expect("the default screenshot chord");
         assert_eq!(mods, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT);
         assert_eq!(key, 'S' as u32);
-        // Win is allowed, and the order the recorder writes is not required.
+// Win is allowed and modifier order does not matter
         assert!(parse_hotkey("Win+F5").is_some());
         assert!(parse_hotkey("Shift+Ctrl+Space").is_some());
         assert!(parse_hotkey("Ctrl+PageDown").is_some());
-        // A bare key would be swallowed everywhere on the desktop.
+// A bare key would be swallowed everywhere on the desktop
         assert!(parse_hotkey("M").is_none());
         assert!(parse_hotkey("").is_none());
-        // One key per chord, and no key the recorder cannot produce.
         assert!(parse_hotkey("Ctrl+M+S").is_none());
         assert!(parse_hotkey("Ctrl+Enter").is_none());
         assert!(parse_hotkey("Ctrl+").is_none());
@@ -761,21 +700,15 @@ mod hotkey_tests {
 
     #[test]
     fn alt_shift_alone_is_refused_but_usable_with_a_third_modifier() {
-        // Alt+Shift is the layout switch: it parses and RegisterHotKey accepts it, and then
-        // Windows hands every press to the layout switcher — the shortcut looks fine in the
-        // settings window and never fires. That is the one chord shape the app must not
-        // leave in settings.json.
+// Alt+Shift alone is the layout switch: it registers fine and then never fires
         assert!(parse_hotkey("Alt+Shift+R").is_some());
         assert!(!chord_is_usable("Alt+Shift+R"));
         assert!(!chord_is_usable("Shift+Alt+D"));
-        // A third modifier makes it an ordinary chord again.
         assert!(chord_is_usable("Ctrl+Alt+Shift+R"));
         assert!(chord_is_usable("Win+Alt+Shift+R"));
-        // And the defaults are usable.
         assert!(chord_is_usable("Ctrl+Shift+D"));
         assert!(chord_is_usable("Alt+R"));
         assert!(chord_is_usable("Ctrl+Shift+S"));
-        // Unparseable is unusable, not a panic.
         assert!(!chord_is_usable("Ctrl+Enter"));
         assert!(!chord_is_usable(""));
     }
@@ -786,7 +719,7 @@ mod hotkey_tests {
         assert_eq!(key_code("a"), Some('A' as u32));
         assert_eq!(key_code("0"), Some('0' as u32));
         assert_eq!(key_code("7"), Some('7' as u32));
-        // F1 is 0x70 and the run is unbroken to F24.
+// F1 is 0x70 and the run is unbroken to F24
         assert_eq!(key_code("F1"), Some(0x70));
         assert_eq!(key_code("F24"), Some(0x87));
         assert_eq!(key_code("F25"), None);
@@ -806,8 +739,6 @@ mod monitor_tests {
     fn the_number_comes_off_the_device_name() {
         assert_eq!(number_in_name(Some("\\\\.\\DISPLAY1")), Some(1));
         assert_eq!(number_in_name(Some("\\\\.\\DISPLAY12")), Some(12));
-        // A name with no digits, or none at all, leaves the picker to number by
-        // list position instead.
         assert_eq!(number_in_name(Some("\\\\.\\DISPLAY")), None);
         assert_eq!(number_in_name(Some("")), None);
         assert_eq!(number_in_name(None), None);
@@ -817,15 +748,12 @@ mod monitor_tests {
     fn only_monitor_prefs_carry_a_key() {
         assert_eq!(monitor_pref_key("monitor:\\\\.\\DISPLAY2"), Some("\\\\.\\DISPLAY2"));
         assert_eq!(monitor_pref_key("monitor:0x0"), Some("0x0"));
-        // The fixed choices and an empty key are not pins.
         assert_eq!(monitor_pref_key("primary"), None);
         assert_eq!(monitor_pref_key("cursor"), None);
         assert_eq!(monitor_pref_key("monitor:"), None);
     }
 }
 
-/// The panel's current logical size: the drag's size while one is set, `PANEL_W` × `PANEL_H`
-/// otherwise.
 fn panel_size() -> (f64, f64) {
     let w = PANEL_DRAG_W.load(Ordering::Relaxed);
     let h = PANEL_DRAG_H.load(Ordering::Relaxed);
@@ -836,9 +764,7 @@ fn panel_size() -> (f64, f64) {
     }
 }
 
-/// Sizes the window for a corner drag, or puts it back to the panel with `None`. Temporary by
-/// design: the front end calls this again with `None` the moment the island folds, and nothing is
-/// written to the settings — a restart never remembers a stretched island.
+/// Temporary by design: nothing is written to settings, so a restart never keeps the size
 pub fn set_panel(app: &AppHandle, pref: &str, anchor: f64, size: Option<(f64, f64)>) {
     match size {
         Some((w, h)) => {
@@ -857,9 +783,7 @@ pub fn set_panel(app: &AppHandle, pref: &str, anchor: f64, size: Option<(f64, f6
     apply_geometry(app, pref, anchor);
 }
 
-/// Slides the island along the top of its screen. Only the position moves: the size
-/// and the always-on-top flag belong to `apply_geometry`, and re-asserting them on
-/// every mouse move makes the drag stutter.
+/// Moves only; re-asserting size and topmost per mouse move makes the drag stutter
 pub fn set_anchor(app: &AppHandle, pref: &str, anchor: f64) {
     let Some(win) = window(app) else { return };
     let Some(m) = target_monitor(app, pref) else { return };
@@ -878,7 +802,7 @@ pub fn apply_geometry(app: &AppHandle, pref: &str, anchor: f64) {
     let mp = *m.position();
     let ms = *m.size();
 
-    // A drag may ask for more room than the display has; the display wins, in logical units.
+// A drag can ask for more than the display has; the display wins
     let (want_w, want_h) = panel_size();
     let room_w = ms.width as f64 / scale;
     let room_h = ms.height as f64 / scale;
@@ -889,7 +813,7 @@ pub fn apply_geometry(app: &AppHandle, pref: &str, anchor: f64) {
 
     let _ = win.set_size(PhysicalSize::new(pw, ph));
     let _ = win.set_position(PhysicalPosition::new(x, y));
-    // Moving across displays can rescale the window: re-assert the physical size.
+// Crossing to another display rescales the window, so set the physical size again
     let _ = win.set_size(PhysicalSize::new(pw, ph));
     let _ = win.set_always_on_top(true);
 }
@@ -902,8 +826,7 @@ fn hwnd_of(win: &WebviewWindow) -> Option<HWND> {
     Some(HWND(raw as *mut _))
 }
 
-/// WS_EX_NOACTIVATE keeps clicks from stealing focus; WS_EX_TOOLWINDOW keeps the
-/// island out of Alt-Tab.
+/// NOACTIVATE stops clicks stealing focus; TOOLWINDOW keeps the island out of Alt-Tab
 pub fn make_non_activating(win: &WebviewWindow) {
     let Some(hwnd) = hwnd_of(win) else { return };
     unsafe {
@@ -913,7 +836,6 @@ pub fn make_non_activating(win: &WebviewWindow) {
     }
 }
 
-/// Temporarily allow activation so a text field inside the island can be typed in.
 pub fn set_activating(win: &WebviewWindow, activating: bool) {
     let Some(hwnd) = hwnd_of(win) else { return };
     unsafe {
@@ -927,8 +849,7 @@ pub fn set_activating(win: &WebviewWindow, activating: bool) {
     }
 }
 
-/// Position, size and scale of the monitor the island lives on. Any change here
-/// means the island has to be placed again.
+/// Tuple used to notice display changes; any difference means re-place the island
 fn current_screen_key(app: &AppHandle) -> Option<(i32, i32, u32, u32, u64)> {
     let m = island_monitor(app)?;
     let p = m.position();
@@ -936,35 +857,24 @@ fn current_screen_key(app: &AppHandle) -> Option<(i32, i32, u32, u32, u64)> {
     Some((p.x, p.y, size.width, size.height, m.scale_factor().to_bits()))
 }
 
-/// Emits `cursor` (window-logical coordinates) and owns the click-through flag.
-/// Never parks: a hidden island still polls, only slower, so it stays summonable.
+/// Emits cursor positions and owns click-through; never parks, just slows down
 pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
     std::thread::spawn(move || {
         let mut was_down = false;
-        // Remembered across ticks so a display change while hidden is noticed the
-        // moment the island comes back.
+// Kept across ticks so a display change while hidden is caught when it comes back
         let mut last_screen: Option<(i32, i32, u32, u32, u64)> = None;
         let mut last = (f64::MIN, f64::MIN);
-        // Whether the cursor was near the island last tick, which decides the
-        // rate of the tick that follows.
         let mut near = true;
         let mut ticks: u32 = 0;
         let mut drag_probe: u32 = 0;
-        // The display the island lives on, and whether somebody is running something
-        // fullscreen on it. Both are re-read on the slower pass below.
         let mut island_mon: Option<Monitor> = None;
         let mut screen_full = false;
-        // The `Game mode` switch, re-read with them: off means the wake band never stops
-        // working, whatever is on screen.
+// Game mode read on the same slow pass; off means the wake band always works
         let mut game_mode = true;
-        // The `Top edge` switch, read on the same pass: off means the wake band is not a way
-        // in at all, so the window stays click-through while the island is down.
         let mut wake_band = true;
         loop {
             let idle = !gate.is_active() || gate.collapsed.load(Ordering::Relaxed);
-            // With a fullscreen app on the display and the island down, the only job left
-            // is noticing when that app ends — so this is the slowest tick there is. An
-            // island the user summoned in the meantime keeps its normal rate.
+// Fullscreen app on our display and the island down: just wait for it to end
             let wait = if idle {
                 if screen_full {
                     POLL_MS_FULLSCREEN
@@ -979,8 +889,7 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
             std::thread::sleep(Duration::from_millis(wait));
             ticks = ticks.wrapping_add(1);
 
-            // Monitors get rearranged and rescaled; an island pinned to gone
-            // coordinates is unreachable, so re-check about twice a second.
+// Monitors get rearranged and rescaled; re-check about twice a second
             let check_every = if idle { 8 } else { 30 };
             if ticks % check_every == 0 {
                 if let Some(win) = window(&app) {
@@ -997,15 +906,12 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
                 }
             }
 
-            // The island's own display, re-read with the layout check above.
             if ticks % check_every == 0 {
                 island_mon = island_monitor(&app);
                 game_mode = game_mode_on(&app);
                 wake_band = wake_band_on(&app);
             }
-            // Somebody else's app covering the island's own display: the top edge is
-            // theirs now. A game on the *other* monitor is not this, and must leave the
-            // wake band alone — the island is still reachable there.
+// A game on another monitor is not our problem; the wake band there still works
             let now_full = game_mode
                 && island_mon
                     .as_ref()
@@ -1036,8 +942,7 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
                 Err(_) => (PANEL_W, PANEL_H),
             };
 
-            // Click-through: the window takes the mouse only over the island
-            // shape; a hidden island is the wake band, top HIT_MARGIN px of centre.
+// Takes the mouse only over the island shape; when hidden it is the top wake band
             let r = *gate.rect.lock().unwrap();
             let on_island = r.w > 0.0
                 && x >= r.x - HIT_MARGIN
@@ -1045,22 +950,18 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
                 && y >= r.y - HIT_MARGIN
                 && y <= r.y + r.h + HIT_MARGIN;
 
-            // WS_EX_TRANSPARENT hides the window from WindowFromPoint, so OLE would
-            // find no target: while a button is held the whole panel takes the mouse.
+// WS_EX_TRANSPARENT hides the window from WindowFromPoint, so OLE sees no target
             let down = left_button_down();
             if down && !was_down {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || own_file_drops(&handle));
-                // A click outside dismisses the island, only while it is on screen
-                // (a click on the island belongs to the webview).
                 if !on_island && !idle {
                     let _ = app.emit_to(WINDOW_LABEL, "click-outside", ());
                 }
             }
             was_down = down;
 
-            // Distance to the island, for the rate of the next tick. A button
-            // held anywhere counts as near: that is a drag looking for us.
+// A held button anywhere counts as near: that is a drag looking for us
             near = down
                 || (x >= r.x - NEAR_PX
                     && x <= r.x + r.w + NEAR_PX
@@ -1069,23 +970,16 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
 
             let dragging = down && x >= 0.0 && x <= size.0 && y >= 0.0 && y <= size.1;
 
-            // In fullscreen only the island's own shape may take the mouse, and only
-            // while it is really up (a chord summoned it): the band above it belongs to
-            // whatever is running there, and that band is what used to pull Oczi out
-            // across the top of a game.
+// In fullscreen only the island's own shape takes the mouse, never the band above it
             let accept = if screen_full {
                 !idle && on_island
             } else if idle && !wake_band {
-                // The top edge is not a way in: the window stays click-through until a chord
-                // brings the island up, so brushing the top of the screen does nothing.
                 false
             } else {
                 on_island || dragging
             };
 
-            // Re-assert the drop target for as long as a button is held, not just on
-            // the press: WebView2 recreates its render widget from time to time and it
-            // comes back with its own drop target attached.
+// Re-assert while held: WebView2 recreates its widget and brings its own drop target back
             if down {
                 drag_probe = drag_probe.wrapping_add(1);
                 if drag_probe % 4 == 0 {
@@ -1096,17 +990,13 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
                 drag_probe = 0;
             }
 
-            // Note this runs before the "did the cursor move" shortcut below: a
-            // cursor parked inside the wake band while the island hides under it
-            // must still flip the flag, or the hover never lands.
+// Must run before the cursor-moved shortcut, or a parked cursor never flips the flag
             if gate.ignoring.load(Ordering::Relaxed) == accept {
                 gate.ignoring.store(!accept, Ordering::Relaxed);
                 let _ = win.set_ignore_cursor_events(!accept);
             }
 
-            // Nothing on the other side of this event needs it while a game has the
-            // display and the island is down: the page stays asleep instead of waking
-            // for every pixel the cursor moves.
+// Page stays asleep during a fullscreen app while the island is down
             if screen_full && idle {
                 continue;
             }
@@ -1124,11 +1014,8 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
 /// Which of the three global chords a change applies to.
 #[derive(Clone, Copy)]
 pub enum HotkeySlot {
-    /// Summon the island. Default Alt+R.
     Summon,
-    /// Start a snip — the same thing as clicking the eye. Default Ctrl+Shift+S.
     Snip,
-    /// Pin a region to the screen instead of asking about it. Default Ctrl+Shift+P.
     Pin,
 }
 
@@ -1141,7 +1028,6 @@ impl HotkeySlot {
         }
     }
 
-    /// Only ever used in the log line, so a change of chord can be traced.
     fn label(self) -> &'static str {
         match self {
             HotkeySlot::Summon => "summon",
@@ -1189,9 +1075,7 @@ unsafe fn apply_hotkey(slot: HotkeySlot, chord: &str, current: &mut [Option<Stri
     crate::log::line(format!("hotkey {}: {chord} {outcome}", slot.label()));
 }
 
-/// Hotkey thread: RegisterHotKey posts WM_HOTKEY to the calling thread, so this
-/// runs its own PeekMessage loop. Every chord lives here — each has its own id, so
-/// any of them can be re-registered at any moment through the channel.
+/// RegisterHotKey needs its own PeekMessage loop on this thread.
 pub fn spawn_hotkey(
     app: AppHandle,
     summon: String,
@@ -1238,13 +1122,9 @@ pub fn spawn_hotkey(
     });
 }
 
-/// Whether a chord can actually reach us — the half of "is this a good shortcut" that
-/// parsing cannot answer.
+/// Parsing cannot tell whether a chord reaches us, see below.
 ///
-/// Alt+Shift is the Windows layout switch: a chord made of exactly that pair registers
-/// with RegisterHotKey without complaint and is then never delivered, because the input
-/// system eats it first. The failure is invisible — the log says "ready" — which is why
-/// it is refused up front instead. Adding any third modifier takes it out of that case.
+/// Alt+Shift registers but Windows eats it, so it is refused.
 pub fn chord_is_usable(hotkey: &str) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, MOD_SHIFT};
     // MOD_NOREPEAT is ORed in by parse_hotkey, so it has to come back out before the
@@ -1260,9 +1140,7 @@ pub fn chord_is_usable(hotkey: &str) -> bool {
 /// window's recorder writes exactly these names; anything else is refused, so a
 /// hand-edited settings.json falls back to the default.
 ///
-/// At least one modifier is required: a bare key would be swallowed by Oczi
-/// everywhere on the desktop. Ctrl+Alt is AltGr on a Polish layout — allowed, it
-/// is the user's own choice, and the settings window says what it costs.
+/// Ctrl+Alt is AltGr on a Polish layout, allowed but costly.
 pub fn parse_hotkey(hotkey: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
@@ -1293,7 +1171,6 @@ pub fn parse_hotkey(hotkey: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
                 has_mod = true;
             }
             _ => {
-                // Exactly one key per chord.
                 if key.is_some() {
                     return None;
                 }
@@ -1307,22 +1184,21 @@ pub fn parse_hotkey(hotkey: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     Some((mods, key?))
 }
 
-/// A key name — "A", "7", "F5", "Space", "Left" — to its Windows virtual-key
-/// code. The settings window's recorder emits exactly these names.
+/// Key name to Windows virtual-key code; the recorder emits exactly these names
 fn key_code(name: &str) -> Option<u32> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_PRIOR,
         VK_RIGHT, VK_SPACE, VK_UP,
     };
     let upper = name.to_ascii_uppercase();
-    // Letters and digits are their own virtual-key codes: VK_A = 'A', VK_0 = '0'.
+// Letters and digits are their own virtual-key codes
     if upper.len() == 1 {
         let c = upper.as_bytes()[0];
         if c.is_ascii_alphanumeric() {
             return Some(c as u32);
         }
     }
-    // F1 is 0x70 and the function keys run to F24 without a gap.
+// F1 is 0x70 and the function keys run to F24 without a gap
     if let Some(n) = upper.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
         if (1..=24).contains(&n) {
             return Some(0x70 + n - 1);
@@ -1345,7 +1221,7 @@ fn key_code(name: &str) -> Option<u32> {
     }
 }
 
-/// Called from `save_settings` so a changed chord takes effect immediately.
+// Called from save_settings so a new chord applies at once
 pub fn update_hotkey(slot: HotkeySlot, hotkey: &str) {
     if let Some(tx) = HOTKEY_TX.get() {
         let tx = tx.lock().unwrap();

@@ -1,5 +1,4 @@
-// Readable names for the packages the debloat list offers. Brand names, so they are the same in
-// every language; anything not here is prettified from its package name instead.
+// brand names, the same in every language, anything else falls back to the package name
 
 const LABELS: Record<string, string> = {
   "Microsoft.BingNews": "Bing News",
@@ -46,8 +45,7 @@ const LABELS: Record<string, string> = {
   "Microsoft.OneDriveSync": "OneDrive",
 };
 
-/** A readable name for a package: the brand table first, then the last dotted part with the
- *  camel-case humps split — `SomeVendor.BingNews` reads as "Bing News". */
+/** Brand table first, then the last dotted part with camel humps split */
 export function debloatLabel(name: string): string {
   if (LABELS[name]) return LABELS[name];
   const tail = name.split(".").pop() ?? name;

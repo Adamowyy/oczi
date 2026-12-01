@@ -1,11 +1,11 @@
-// Integration events to island state, as in the Swift pollers.
+// integration events into island state, as in the Swift pollers
 
 import { onEvent, Bridge, type IntegrationUpdate } from "../core/bridge";
 import { Sound } from "../core/sound";
 import { State } from "../core/state";
 import type { Island } from "./island";
 
-/** Which Credential Manager key backs each pill. */
+/** Credential Manager key behind each pill */
 const KEY_FOR: Record<string, string> = {
   integration_stripe: "stripe-api-key",
   integration_github: "github-token",
@@ -14,17 +14,14 @@ const KEY_FOR: Record<string, string> = {
   integration_resend: "resend-api-key",
   integration_notion: "notion-api-key",
   integration_calcom: "calcom-api-key",
-  // Prices: the key is what makes the Games pill usable at all, so the card says "no key" until
-  // this one is in the Credential Manager.
   integration_prices: "ggdeals-api-key",
 };
 
 const clearTimers = new Map<string, number>();
 
-/** How long a finished/error look holds before the pill goes quiet again. */
+/** How long a finished or error look holds */
 const BADGE_MS = 60_000;
-/** The player is a running thing, not a job that just finished: a moment of joy
- *  when a new track starts, then back to normal, it is not a task to celebrate. */
+/** A track is a moment of joy, not a task to celebrate for long */
 const CELEBRATION_MS: Record<string, number> = { integration_music: 12_000 };
 
 export function registerIntegrationHandlers(island: Island) {
@@ -32,15 +29,13 @@ export function registerIntegrationHandlers(island: Island) {
   void refreshConfigured();
 }
 
-/** Asks Rust which keys exist so the idle cards can say so. */
+/** Asks Rust which keys exist so idle cards can say so */
 export async function refreshConfigured() {
   for (const [id, key] of Object.entries(KEY_FOR)) {
     const present = (await Bridge.secretPresent(key)) ?? false;
     const info = State.integrations[id] ?? { data: {}, error: null, loaded: false, configured: false };
     State.integrations[id] = { ...info, configured: present };
   }
-  // This PC and the now-playing pill have no key to look for, they are ready the
-  // moment Oczi is.
   for (const id of ["integration_pc", "integration_music"]) {
     const info = State.integrations[id] ?? { data: {}, error: null, loaded: false, configured: false };
     State.integrations[id] = { ...info, configured: true };
@@ -61,7 +56,7 @@ function handle(island: Island, update: IntegrationUpdate) {
 
   const event = update.event;
   if (event) {
-    // Music starting also moves the focus, since the player is why the island opens.
+    // the player is why the island opens, so it takes the focus
     if (update.id === "integration_music") State.setFocus(update.id);
     const task = State.tasks.find((t) => t.id === update.id);
     if (task) {
@@ -73,11 +68,10 @@ function handle(island: Island, update: IntegrationUpdate) {
       }
       if (update.id !== "integration_music") {
         Sound.play(event.success ? "finish" : "error");
-        // Same as the Swift pollers: show the compact island so the badge is seen,
-        // but never steal the screen for a successful deploy.
+        // reveal the compact island so the badge is seen, never steal the screen
         island.reveal();
       }
-      // A new track is not news like that, so it does not interrupt the island.
+      // a new track does not interrupt the island
 
       const existing = clearTimers.get(update.id);
       if (existing != null) window.clearTimeout(existing);

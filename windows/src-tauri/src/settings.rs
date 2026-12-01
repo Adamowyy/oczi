@@ -1,5 +1,4 @@
-// Preferences, stored as plain JSON in %APPDATA%\Oczi\settings.json.
-// No secret ever lands here — API keys live in the Windows Credential Manager.
+// preferences in %APPDATA%\Oczi\settings.json, no secret ever lands here
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -10,72 +9,57 @@ pub struct Settings {
     pub sound_enabled: bool,
     pub sound_volume: f64,
     pub auto_close_interval: f64,
-    /// Seconds the small bar waits before it hides, once the cursor has left it.
+    /// Seconds the small bar waits before it hides
     #[serde(default = "default_notch_hide")]
     pub notch_hide_interval: f64,
-    /// Where the island sits along the top of its screen: 0 = flush left, 0.5 the
-    /// middle, 1 = flush right of the working area. Dragged into place and kept.
+    /// Where the island sits along the top, 0 flush left, 1 flush right
     #[serde(default = "default_anchor")]
     pub island_anchor: f64,
     pub absence_interval: f64,
     pub active_integrations: Vec<String>,
-    /// "primary" = the main display, "cursor" = whichever display the mouse is on.
+    /// "primary" or "cursor"
     pub screen: String,
     pub autostart: bool,
-    /// Which provider answers the chat: `deepseek` or `gemini` — see `crate::providers`.
-    /// The model below belongs to it, so the two are validated together.
+    /// Which provider answers the chat, see `crate::providers`
+    /// The model belongs to the provider, the two are validated together
     #[serde(default = "default_provider")]
     pub provider: String,
-    /// The chat model, from the selected provider's own allowlist. Changeable in the
-    /// settings window. Defaulted explicitly so a settings.json written by an older build
-    /// still loads.
+    /// The chat model, from the selected provider's allowlist
     #[serde(default = "default_model")]
     pub model: String,
-    /// Thinking mode. Off answers in about a second; on makes the model reason
-    /// first and bill the trace as output tokens.
+    /// Thinking mode, on makes the model reason first and bill the trace
     #[serde(default)]
     pub thinking: bool,
-    /// The chord that summons the island. Any chord the settings window's
-    /// recorder can produce is valid; anything else is replaced on load.
+    /// Chord that summons the island
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
-    /// The chord that starts a snip — the same thing as clicking the eye. Recorded in
-    /// the settings window, validated like `hotkey`.
+    /// Chord that starts a snip, validated like `hotkey`
     #[serde(default = "default_snip_hotkey")]
     pub snip_hotkey: String,
 
-    /// The chord that pins a region to the screen — a crop that stays on top of other windows
-    /// instead of becoming a question to the model.
+    /// Chord that pins a region to the screen
     #[serde(default = "default_pin_hotkey")]
     pub pin_hotkey: String,
 
-    /// Whether the chat may search the live web. On by default: the alternative
-    /// is a model answering from a training cut-off that has already passed.
+    /// Whether the chat may search the live web, on by default
     #[serde(default = "default_true")]
     pub web_search: bool,
-    /// Game mode: while somebody else's app runs fullscreen on the display the island
-    /// lives on, the island folds away and the wake band stops waking it. On by default —
-    /// the chords still open it in the middle of anything, and another display's game
-    /// changes nothing.
+    /// Game mode, the island folds away while someone else's app runs fullscreen
     #[serde(default = "default_true")]
     pub game_mode: bool,
-    /// The top edge of the screen is a way in: the cursor touching it opens the island. Off
-    /// means the chords are the only way in, and the band stops taking the mouse at all.
+    /// The top edge wakes the island, off makes the chords the only way in
     #[serde(default = "default_true")]
     pub wake_band: bool,
-    /// Which search backend the web tools use — see `crate::web::PROVIDERS`.
-    /// The keyless one needs no setup, so it is the default.
+    /// Which search backend the web tools use, the keyless one by default
     #[serde(default = "default_search_provider")]
     pub search_provider: String,
-    /// UI language. English unless the user picked Polish in the settings.
+    /// UI language, English unless Polish was picked
     #[serde(default = "default_language")]
     pub language: String,
-    /// Let the chat run commands on this machine. Off unless the user turned it
-    /// on and accepted the warning.
+    /// Let the chat run commands here, off unless the warning was accepted
     #[serde(default)]
     pub terminal_enabled: bool,
-    /// The version whose "what's new" card has been shown. Empty on a fresh
-    /// install, which is how a first run is told apart from an update.
+    /// Version whose what's new card was shown, empty on a fresh install
     #[serde(default)]
     pub last_seen_version: String,
 }
@@ -100,8 +84,7 @@ fn default_provider() -> String {
     crate::providers::DEFAULT_PROVIDER.to_string()
 }
 
-/// The default model of the provider a fresh install talks to. A stored model from the
-/// *other* provider is replaced by `sanitise`, not by this.
+/// The default model for a fresh install
 fn default_model() -> String {
     crate::providers::get(crate::providers::DEFAULT_PROVIDER)
         .default_model
@@ -116,13 +99,12 @@ fn default_snip_hotkey() -> String {
     "Ctrl+Shift+S".to_string()
 }
 
-/// Ctrl+Shift+P: the snip chord with one letter swapped, so the two never collide, and a
-/// letter rather than Alt+Shift, which Windows keeps for the keyboard layout switch.
+/// Ctrl+Shift+P, the snip chord with a letter swapped so the two never collide
 fn default_pin_hotkey() -> String {
     "Ctrl+Shift+P".to_string()
 }
 
-/// Languages the UI ships with. Anything else in settings.json becomes English.
+/// Languages the UI ships with, anything else becomes English
 pub const LANGUAGES: [&str; 2] = ["en", "pl"];
 
 fn default_language() -> String {
@@ -138,9 +120,7 @@ impl Default for Settings {
             notch_hide_interval: default_notch_hide(),
             island_anchor: default_anchor(),
             absence_interval: 180.0,
-            // The two that need no key and no account are on for a first run: a
-            // machine's own numbers and whatever is playing are worth seeing
-            // without a visit to Settings. Anything that asks for a key stays off.
+            // the two that need no key are on for a first run
             active_integrations: vec!["integration_pc".into(), "integration_music".into()],
             screen: "primary".into(),
             autostart: false,
@@ -169,7 +149,7 @@ pub fn config_dir() -> PathBuf {
     base.join("Oczi")
 }
 
-/// %LOCALAPPDATA%\Oczi — where the log and the ingested file inbox live.
+/// %LOCALAPPDATA%\Oczi, the log and the file inbox
 pub fn local_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -181,12 +161,7 @@ fn settings_path() -> PathBuf {
     config_dir().join("settings.json")
 }
 
-/// Puts the two values that have to agree back in step: the provider must be one Oczi
-/// knows, and the model must belong to *that* provider's allowlist. Anything else in a
-/// settings.json — a retired alias like `deepseek-chat`, the Claude model an older build
-/// wrote, or DeepSeek's model left behind after switching to Gemini — would 400 on every
-/// chat, and a single global model list is exactly what makes such a switch look broken.
-/// Run on load and again on save, so a settings window cannot leave a mismatched pair behind.
+/// Puts provider and model back in step, run on load and on save
 pub fn sanitise(settings: &mut Settings) {
     settings.provider = crate::providers::get(&settings.provider).id.to_string();
     if !crate::providers::model_ok(&settings.provider, &settings.model) {

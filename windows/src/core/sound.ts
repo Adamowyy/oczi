@@ -1,4 +1,4 @@
-// Sound layer. No sounds ship yet, so SOUND_NAMES is empty.
+// no sounds ship yet, so SOUND_NAMES is empty
 
 export const SOUND_NAMES: readonly string[] = [];
 
@@ -14,7 +14,7 @@ class SoundEngine {
   private loading: Promise<void> | null = null;
   private idleTimer: number | null = null;
 
-  /** Creates the context and decodes every WAV. Safe to call more than once. */
+  /** Idempotent, decodes every WAV once */
   preload(): Promise<void> {
     if (this.loading) return this.loading;
     this.loading = (async () => {
@@ -34,7 +34,7 @@ class SoundEngine {
             const buf = await ctx.decodeAudioData(await res.arrayBuffer());
             this.buffers.set(name, buf);
           } catch {
-            /* a missing sound must never break the island */
+            /* a missing sound must not break the island */
           }
         }),
       );
@@ -42,7 +42,7 @@ class SoundEngine {
     return this.loading;
   }
 
-  /** WebView2 can hand us a suspended context; call after any user input. */
+  /** WebView2 may hand back a suspended context, call after user input */
   resume() {
     if (this.idleTimer != null) {
       window.clearTimeout(this.idleTimer);
@@ -51,8 +51,7 @@ class SoundEngine {
     void this.ctx?.resume();
   }
 
-  /** Called when the island goes quiet: an idle AudioContext still burns CPU.
-   *  The delay covers the tail of the last sound; `play()` resumes on its own. */
+  /** Idle context burns CPU, the delay covers the tail of the last sound */
   idle() {
     if (!this.ctx || this.ctx.state !== "running" || this.idleTimer != null) return;
     this.idleTimer = window.setTimeout(() => {

@@ -1,5 +1,4 @@
-// Rasterises the character into the PNG/ICO set Tauri needs. The outline comes from
-// src/bot/skin.ts (esbuild-bundled), so the icon cannot drift from the app.
+// rasterises the character into the PNG/ICO set, outline read from src/bot/skin.ts
 
 import { build } from "esbuild";
 import { deflateSync } from "node:zlib";
@@ -15,8 +14,8 @@ const BUNDLE = join(HERE, ".skin.bundle.mjs");
 await build({ entryPoints: [SKIN_TS], bundle: true, format: "esm", outfile: BUNDLE, logLevel: "warning" });
 const { OCZI } = await import(pathToFileURL(BUNDLE).href);
 
-const SS = 4; // supersampling factor
-const RIM = 0.05; // outline thickness, in R units
+const SS = 4; // samples per axis
+const RIM = 0.05; // rim thickness, R units
 const RIM_COLOR = [4, 14, 30];
 
 const [BX, BY] = OCZI.extents(0);
@@ -26,13 +25,13 @@ const INK = [0, 1, 2].map((i) => parseInt(OCZI.ink.slice(1 + i * 2, 3 + i * 2), 
 
 const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 
-/** Boundary radius of the outline at angle `a`, in R units. */
+/** Outline radius at angle `a`, in R units */
 function edge(a) {
   const [x, y] = OCZI.hull(a);
   return Math.hypot(x, y);
 }
 
-/** True when a point, in pixels from the centre, is inside the outline grown by `grow` (R units). */
+/** True when a pixel is inside the outline grown by `grow` */
 function inside(x, y, R, grow = 0) {
   return Math.hypot(x, y) / R <= edge(Math.atan2(y, x)) + grow;
 }
@@ -45,7 +44,7 @@ function render(size) {
   const rx = BX * R;
   const ry = BY * R;
 
-  // Body gradient, same direction as the app: top-right to bottom-left.
+  // body gradient, top-right to bottom-left like the app
   const g0 = [rx * 0.7, -ry * 0.85];
   const g1 = [-rx * 0.8, ry * 0.9];
   const gd = [g1[0] - g0[0], g1[1] - g0[1]];
@@ -97,7 +96,6 @@ function render(size) {
   return px;
 }
 
-// ── PNG ───────────────────────────────────────────────────────────────────────
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -143,7 +141,6 @@ function encodePNG(size, rgba) {
   ]);
 }
 
-// ── ICO (PNG-in-ICO, Vista and later) ─────────────────────────────────────────
 
 function encodeICO(entries) {
   const header = Buffer.alloc(6);
@@ -167,7 +164,6 @@ function encodeICO(entries) {
   return Buffer.concat([header, dir, ...entries.map((e) => e.png)]);
 }
 
-// ── Go ────────────────────────────────────────────────────────────────────────
 
 mkdirSync(OUT, { recursive: true });
 

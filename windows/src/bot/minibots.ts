@@ -1,5 +1,4 @@
-// Mini characters for the pills and the compact grid. Each canvas owns a
-// BotEngine; the island's frame loop ticks every live one.
+// each canvas owns a BotEngine, the island frame loop ticks every live one
 
 import { BotEngine, hexToRGB } from "./engine";
 import type { AgentTask } from "../core/state";
@@ -13,8 +12,7 @@ interface MiniBot {
 
 const live = new Map<HTMLCanvasElement, MiniBot>();
 
-/** Mini character whose body is `bodySize` CSS px across. The engine draws the
- *  body at 60 % of the canvas, so size the canvas `bodySize / 0.6`. */
+/** Body `bodySize` CSS px across, so the canvas is `bodySize / 0.6` */
 export function createMiniBot(task: AgentTask, bodySize: number): HTMLElement {
   const slot = document.createElement("span");
   slot.className = "mini";
@@ -49,7 +47,7 @@ export function releaseMiniBot(canvas: HTMLCanvasElement) {
   live.delete(canvas);
 }
 
-/** Drops every canvas no longer in the document (views are rebuilt wholesale). */
+/** Drops canvases no longer in the document, views are rebuilt wholesale */
 export function pruneMiniBots() {
   for (const [canvas] of live) {
     if (!canvas.isConnected) live.delete(canvas);

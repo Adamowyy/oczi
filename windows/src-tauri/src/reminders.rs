@@ -8,33 +8,23 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
 
-/// How long the scheduler may sleep between looks. A reminder that comes due
-/// sooner than this cuts the sleep short, so it is an upper bound, not a delay.
+/// Upper bound on the scheduler sleep; a due reminder cuts it short
 const TICK: Duration = Duration::from_secs(20);
 
-/// Nothing is scheduled further out than this: far enough for "next year", short
-/// enough that a mis-parsed date cannot sit in the file unnoticed.
+/// Nothing is scheduled further out, so a mis-parsed date cannot hide in the file
 const MAX_AHEAD_DAYS: i64 = 366;
 
 const FORMS: &str =
     "Podaj czas jako \"+20m\", \"18:30\", \"jutro 08:00\" albo \"2026-10-12 09:00\".";
 
-/// How a repeating reminder comes back. Anything else is a one-off.
-///
-/// Serialized as one plain word — `"daily"`, `"weekdays"`, `"weekly"`, `"monthly"`, or `"every:45"`
-/// for an interval in minutes — because the same string is what the island reads to phrase the
-/// card, what the reminder file stores, and what `list_reminders` hands back to the model.
+/// Repeat rule, serialized as one word: daily, weekdays, weekly, monthly, every:N
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repeat {
-    /// Every day at the same clock time.
     Daily,
-    /// Monday to Friday at the same clock time.
     Weekdays,
-    /// The same weekday, every week.
     Weekly,
-    /// The same day of the month, every month — clamped to the month's last day when it is short.
+    /// Clamped to the last day when the month is short
     Monthly,
-    /// Every N minutes, counted from the last time it was due.
     Every(i64),
 }
 
@@ -72,8 +62,7 @@ impl<'de> Deserialize<'de> for Repeat {
 }
 
 impl Repeat {
-    /// The next occurrence after `at`, always the same clock time — or the interval, for one that
-    /// comes back on a timer rather than on a calendar.
+    /// Next occurrence after `at`, or the interval for timer ones.
     fn step(self, at: i64) -> i64 {
         match self {
             Repeat::Daily => at + 86_400,
@@ -91,9 +80,7 @@ impl Repeat {
     }
 }
 
-/// The same day of the month, one month on, at the same clock time. A day the month does not
-/// have falls back to its last one — the 31st becomes the 30th in April, the 28th or 29th in
-/// February — so a monthly reminder never skips a month or slides into the next one.
+/// A day the month lacks falls back to its last, so it never skips.
 fn next_month(at: i64) -> i64 {
     let days = at.div_euclid(86_400);
     let clock = at.rem_euclid(86_400);
@@ -119,14 +106,9 @@ fn is_weekend(secs: i64) -> bool {
     matches!((secs.div_euclid(86_400) + 4).rem_euclid(7), 0 | 6)
 }
 
-/// The next time this should come up, never in the past: a daily reminder answered
-/// after a week away lands on tomorrow, not on a day that has already gone.
-/// `pub(crate)` because a routine repeats by exactly this rule — reminders and routines
-/// must not drift apart about what "codziennie" means.
+/// Never in the past; routines share this so they age the same way.
 pub(crate) fn next_after(at: i64, repeat: Repeat, now: i64) -> i64 {
-    // An interval jumps straight to its next slot, however long the gap was: a fifteen-minute
-    // reminder answered after a night away is due in fifteen minutes, not walked forward one
-    // firing at a time — and the loop below could not reach the present for a one-minute one.
+    // Intervals jump to their next slot instead of replaying every firing.
     if let Repeat::Every(minutes) = repeat {
         let step = minutes.max(1) * 60;
         let slots = (now - at).div_euclid(step) + 1;
@@ -182,10 +164,7 @@ fn check_every(minutes: i64) -> Result<Option<i64>, String> {
     }
 }
 
-/// An interval written as words — "co 45 minut", "co 2 godziny", "co godzinę", "co minutę",
-/// "every 45 minutes", "hourly" — or the `every:45` form `list_reminders` hands back, so a
-/// reminder that was read out can be set again unchanged. `Ok(None)` when the text is not an
-/// interval at all, which is what lets the caller say what it does understand.
+/// "co 45 minut", "hourly", `every:45`; None when it is no interval.
 fn parse_every(word: &str) -> Result<Option<i64>, String> {
     if let Some(rest) = word.strip_prefix("every:") {
         let minutes: i64 = rest
@@ -212,8 +191,7 @@ fn parse_every(word: &str) -> Result<Option<i64>, String> {
         }
     }
     match (number, unit) {
-        // A number needs a unit: "co 45" could be minutes or days, and guessing one is worse than
-        // asking again — the error above says which forms work.
+        // A number needs a unit, so it asks again instead of guessing.
         (Some(n), u) if u > 0 => check_every(n * u),
         (None, u) if u > 0 => check_every(u),
         _ => Ok(None),
@@ -351,35 +329,28 @@ fn select_due(
     })
 }
 
-/// What is due now, marked as shown in the same breath so it is not handed over
-/// twice in one run. Each one carries whether it had already been on screen in an
-/// earlier run: a card that was shown once is not "missed" when it comes back, only
-/// one that came due while Oczi was not running at all.
+/// What is due now, marked shown as it is handed over so it goes out once
 fn take_due(now: i64, leftovers: bool) -> Vec<(Reminder, bool)> {
     let (mut due, rest) = select_due(load(), now, leftovers);
     if due.is_empty() {
         return Vec::new();
     }
     due.sort_by_key(|r| r.at);
-    // Read before `fired` is set below: this is the only moment the difference between
-    // "was on screen already" and "waited for a launch" still exists in the file.
+    // Read before fired is set; only here the seen versus missed difference exists
     let shown: Vec<(Reminder, bool)> = due.iter().map(|r| (r.clone(), r.fired)).collect();
     let mut keep = rest;
     for r in &mut due {
         r.fired = true;
     }
     keep.extend(due.iter().cloned());
-    // Shown is worth more than tidy: a failed write is logged, and the reminder is
-    // put on screen anyway rather than being silently swallowed.
+    // A failed write is logged and the reminder still shows; never swallow it
     if let Err(e) = save(&keep) {
         crate::log::line(format!("reminders could not be saved: {e}"));
     }
     shown
 }
 
-/// The list as the model reads it back. A reminder that was already shown but not
-/// answered is still on the list, and says so: that is the one the user is looking
-/// at right now, and the model must not set a second copy of it.
+/// The list as the model reads it, including cards shown but not answered
 pub fn describe() -> String {
     let list = all();
     if list.is_empty() {
@@ -401,7 +372,7 @@ pub fn describe() -> String {
 
 // ── The clock ─────────────────────────────────────────────────────────────────
 
-/// Windows' own local time, so the time zone and DST are already applied.
+/// Windows local time, so time zone and DST are already applied
 fn local_fields() -> (i64, i64, i64, i64, i64, i64) {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     (
@@ -414,39 +385,36 @@ fn local_fields() -> (i64, i64, i64, i64, i64, i64) {
     )
 }
 
-/// Now, as local wall-clock seconds since the epoch.
 pub fn now_local() -> i64 {
     let (y, mo, d, h, mi, s) = local_fields();
     days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s
 }
 
-/// Local wall-clock seconds for a date and time.
 fn stamp(y: i64, mo: i64, d: i64, h: i64, mi: i64) -> i64 {
     days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60
 }
 
-/// Days since 1970-01-01 for a proleptic Gregorian date, Howard Hinnant's
-/// `days_from_civil`. No calendar tables, and correct for every date we can store.
+/// Days since 1970-01-01, Howard Hinnant days_from_civil; no tables needed
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = (if y >= 0 { y } else { y - 399 }) / 400;
-    let yoe = y - era * 400; // [0, 399]
-    let mp = (m + 9) % 12; // [0, 11]
-    let doy = (153 * mp + 2) / 5 + d - 1; // [0, 365]
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
 }
 
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
-    let doe = z - era * 146_097; // [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
     let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (5 * doy + 2) / 153; // [0, 11]
-    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
@@ -454,7 +422,6 @@ fn add_days(y: i64, m: i64, d: i64, days: i64) -> (i64, i64, i64) {
     civil_from_days(days_from_civil(y, m, d) + days)
 }
 
-/// `2026-10-09 08:00`, the form the card and the list both show.
 pub fn format_local(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
@@ -471,8 +438,7 @@ pub fn format_local(secs: i64) -> String {
 
 // ── Reading `when` ────────────────────────────────────────────────────────────
 
-/// `+20m`, `+1h30m`, `in 2 hours`, `za 90 minut`, and a bare number, read as
-/// minutes. Returns seconds from now, or `None` when this is not a duration.
+/// +20m, +1h30m, in 2 hours, za 90 minut, or a bare number as minutes
 fn relative(text: &str) -> Option<i64> {
     let mut t = text.trim();
     if let Some(rest) = t.strip_prefix('+') {
@@ -508,8 +474,7 @@ fn relative(text: &str) -> Option<i64> {
                 3600
             }
             "d" | "day" | "days" | "dzien" | "dzień" | "dni" | "doba" | "doby" => 86_400,
-            // A number with no unit is minutes, but only on its own: "20 30" is not
-            // something to guess at.
+            // A bare number is minutes only on its own; 20 30 is not something to guess at
             "" => {
                 if rest.trim().is_empty() {
                     return if n > 0 { Some(n * 60) } else { None };
@@ -530,7 +495,6 @@ fn relative(text: &str) -> Option<i64> {
     Some(total)
 }
 
-/// `18:30` / `8:5`, hours and minutes, minutes optional.
 fn parse_clock(tok: &str) -> Option<(i64, i64)> {
     let (h, m) = tok.split_once(':')?;
     let h: i64 = h.trim().parse().ok()?;
@@ -545,7 +509,7 @@ fn parse_clock(tok: &str) -> Option<(i64, i64)> {
     Some((h, m))
 }
 
-/// `2026-10-12` or `12.10` / `12.10.2026` (day first, as it is written here).
+/// 2026-10-12 or 12.10 / 12.10.2026, day first as it is written here
 fn parse_date(tok: &str, today: (i64, i64, i64)) -> Option<(i64, i64, i64)> {
     let parts: Vec<&str> = tok.split(['-', '.']).collect();
     let n = |s: &str| -> Option<i64> { s.trim().parse().ok() };
@@ -558,7 +522,6 @@ fn parse_date(tok: &str, today: (i64, i64, i64)) -> Option<(i64, i64, i64)> {
             Some((y, mo, d))
         }
         [y, mo, d] => {
-            // 12.10.2026, day, month, year.
             let (d, mo, y) = (n(y)?, n(mo)?, n(d)?);
             if mo == 0 || mo > 12 || d == 0 || d > 31 {
                 return None;
@@ -576,11 +539,9 @@ fn parse_date(tok: &str, today: (i64, i64, i64)) -> Option<(i64, i64, i64)> {
     }
 }
 
-/// Turns the `when` the model was given into local wall-clock seconds: `+20m`,
-/// `90`, `17:30`, `tomorrow 08:00`, `2026-10-12 09:00`, `12.10.2026 09:00`.
-/// The error text is written for the model to act on, not for the user.
+/// Turns the model when into local seconds; the error text is for the model
 pub fn parse_when(spec: &str) -> Result<i64, String> {
-    // `T` before lowercasing: `2026-10-12T09:00` is what a model often produces.
+    // Uppercase T first, then lowercase: models often write 2026-10-12T09:00
     let raw = spec.trim().replace('T', " ");
     let text = raw.to_lowercase();
     if text.is_empty() {
@@ -595,7 +556,7 @@ pub fn parse_when(spec: &str) -> Result<i64, String> {
         return check_range(at, now, spec);
     }
 
-    // "tomorrow"/"today" in both languages, before the date and the clock.
+    // tomorrow and today, in both languages, before the date and the clock
     let mut rest = text.as_str();
     let mut day_offset: Option<i64> = None;
     for (word, off) in [
@@ -645,8 +606,7 @@ pub fn parse_when(spec: &str) -> Result<i64, String> {
             let (dy, dmo, dd) = add_days(ty, tmo, td, day_offset.unwrap_or(0));
             let mut s = stamp(dy, dmo, dd, h, mi);
             if s <= now {
-                // A bare "18:30" that has already gone means tomorrow's; an explicit
-                // "today 18:30" is a mistake the model should hear about.
+                // A bare 18:30 already gone means tomorrow; an explicit today is an error
                 if day_offset.is_some() {
                     return Err(format!("Ta godzina już dziś minęła. {FORMS}"));
                 }
@@ -673,53 +633,43 @@ fn check_range(at: i64, now: i64, spec: &str) -> Result<i64, String> {
 
 // ── Firing ────────────────────────────────────────────────────────────────────
 
-/// The card Rust hands to the island when a reminder comes due.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Fired {
     id: u64,
     text: String,
     at: i64,
-    /// The due time, already formatted: the card has no business doing calendar
-    /// arithmetic, and the two sides must agree on what "now" is.
+    /// Due time, formatted: the card does no calendar arithmetic
     at_text: String,
-    /// Seconds past due at the moment it was shown, for the log.
     late_seconds: i64,
     missed: bool,
-    /// `daily`, `weekdays` or `weekly`, or absent for a one-off, the card says
-    /// which, because "codziennie" and "raz" look identical otherwise.
+    /// daily, weekdays or weekly, or absent for a one-off; the card needs it
     #[serde(skip_serializing_if = "Option::is_none")]
     repeat: Option<Repeat>,
 }
 
 static LISTENING: AtomicBool = AtomicBool::new(false);
 
-/// When this run of Oczi started, local wall clock. Everything already due at this
-/// moment was missed, and the card says so.
+/// When this run of Oczi started; anything due by then counts as missed
 static STARTED_AT: OnceLock<i64> = OnceLock::new();
 
-/// Seconds until the next reminder is due, if there is one.
 fn next_in(now: i64) -> Option<i64> {
     all().first().map(|r| (r.at - now).max(0))
 }
 
-/// The island has its listener wired: hand it whatever came due while Oczi was
-/// off, and let the loop start looking. Called from the `reminders_ready` command.
+/// Hands the island what came due while Oczi was off; called from reminders_ready
 pub fn ready(app: &AppHandle) {
     LISTENING.store(true, Ordering::Relaxed);
-    // The one look that also picks up cards a previous run never saw answered.
+    // This look also picks up cards a previous run never answered
     fire(app, true);
 }
 
-/// Watches the file and shows whatever is due. Started from `lib.rs` next to the
-/// other pollers: one place to look is enough for a list this small, and the sleep
-/// is cut short when something is due sooner than a tick.
+/// Polls the file and shows what is due; started from lib.rs with the other pollers
 pub fn start(app: AppHandle) {
     let _ = STARTED_AT.set(now_local());
     tauri::async_runtime::spawn(async move {
         loop {
             let wait = match next_in(now_local()) {
-                // Due now, or already: look again in a second.
                 Some(0) => 1,
                 Some(secs) => secs.min(TICK.as_secs() as i64),
                 None => TICK.as_secs() as i64,
@@ -736,8 +686,7 @@ fn fire(app: &AppHandle, leftovers: bool) {
     let now = now_local();
     let started = *STARTED_AT.get_or_init(now_local);
     for (r, was_shown) in take_due(now, leftovers) {
-        // Missed means "it came due while Oczi was not running": a card that had already
-        // been put on screen once is a card the user saw, so handing it back is not a miss.
+        // Missed means due while Oczi was not running; a card shown once is not a miss
         let missed = !was_shown && r.at <= started;
         crate::log::line(format!(
             "reminder {} fired (due {}, {}s late{}{})",
@@ -756,8 +705,7 @@ fn fire(app: &AppHandle, leftovers: bool) {
             missed,
             repeat: r.repeat,
         };
-        // Nobody hears an event that fails, and a reminder is already off the list
-        // by the time this runs: a silent failure would be the end of it.
+        // Nobody hears a failed event and the reminder is already off the list, so log it
         if let Err(e) = app.emit_to(crate::island::WINDOW_LABEL, "reminder", payload) {
             crate::log::line(format!("reminder {} could not be shown: {e}", r.id));
         }
@@ -833,7 +781,6 @@ mod tests {
         for spec in ["", "   ", "kiedyś", "25:00", "2026-13-01 10:00", "wczoraj"] {
             assert!(parse_when(spec).is_err(), "{spec} should not parse");
         }
-        // A day that has already gone is a mistake, not tomorrow.
         assert!(parse_when("2020-01-01 08:00").is_err());
     }
 
@@ -882,7 +829,6 @@ mod tests {
             fired: false,
             repeat: None,
         };
-        // It was put on screen and never answered.
         shown.fired = true;
 
         // Mid-run it must not arrive again on every tick…
@@ -896,8 +842,6 @@ mod tests {
         assert_eq!(due[0].id, 4);
         assert!(rest.is_empty());
 
-        // And one that has been answered is simply not in the list any more: the
-        // file is the only place it lived.
         assert!(select_due(Vec::new(), 400, true).0.is_empty());
     }
 
@@ -940,7 +884,7 @@ mod tests {
         assert_eq!(parse_repeat("raz w miesiącu"), Ok(Some(Repeat::Monthly)));
         assert_eq!(parse_repeat("co miesiąc"), Ok(Some(Repeat::Monthly)));
         assert!(parse_repeat("co drugi dzień").is_err());
-        // An interval, however it gets written — including the form `list_reminders` hands back.
+        // Also the `every:45` form list_reminders hands back.
         assert_eq!(parse_repeat("co 45 minut"), Ok(Some(Repeat::Every(45))));
         assert_eq!(parse_repeat("every 15 minutes"), Ok(Some(Repeat::Every(15))));
         assert_eq!(parse_repeat("co 2 godziny"), Ok(Some(Repeat::Every(120))));

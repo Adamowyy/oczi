@@ -1,4 +1,4 @@
-// What this PC really starts with Windows, read from Windows itself.
+// what this PC really starts with Windows, read from Windows itself
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,9 +13,7 @@ use windows::Win32::System::Registry::{
     REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
 
-/// The three Run keys Windows offers, with the view each one has to be read in.
-/// The 32-bit hive is reachable under `WOW6432Node` from a 64-bit process, which is
-/// why its own view flag earns its place there.
+/// The three Run keys, with the view each has to be read in
 const RUN_KEYS: &[(HKEY, &str, &str, u32)] = &[
     (
         HKEY_CURRENT_USER,
@@ -37,8 +35,7 @@ const RUN_KEYS: &[(HKEY, &str, &str, u32)] = &[
     ),
 ];
 
-/// Where Task Manager keeps the on/off switch for a startup entry: one binary value
-/// per name, whose first byte is 2 or 6 when it is on and 3 or 7 when it is off.
+/// Task Manager's switch per entry, first byte 2 or 6 on, 3 or 7 off
 const SWITCH_KEYS: &[(HKEY, &str, u32)] = &[
     (
         HKEY_CURRENT_USER,
@@ -67,7 +64,7 @@ const SWITCH_KEYS: &[(HKEY, &str, u32)] = &[
     ),
 ];
 
-/// A key that closes itself, so an early return in the readers below cannot leak it.
+/// A key that closes itself, an early return cannot leak it
 struct Key(HKEY);
 
 impl Drop for Key {
@@ -91,8 +88,7 @@ fn open(root: HKEY, sub: &str, view: u32) -> Option<Key> {
     Some(Key(out))
 }
 
-/// Value names in a key. Reading the data of each one is left to `read`, so a key
-/// with many big values costs nothing here.
+/// Value names in a key, reading their data is left to `read`
 fn names(key: &Key) -> Vec<String> {
     let mut out = Vec::new();
     let mut index = 0u32;
@@ -120,7 +116,7 @@ fn names(key: &Key) -> Vec<String> {
     out
 }
 
-/// Subkey names in a key, the services key is a folder of them.
+/// Subkey names, the services key is a folder of them
 fn subkeys(key: &Key) -> Vec<String> {
     let mut out = Vec::new();
     let mut index = 0u32;
@@ -148,8 +144,7 @@ fn subkeys(key: &Key) -> Vec<String> {
     out
 }
 
-/// One value as raw bytes: its type and its data. The size is asked for first, so a
-/// value larger than any fixed buffer still comes back whole.
+/// One value as raw bytes, the size is asked for first so nothing is cut
 fn read(key: &Key, name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
     let path = wide(name);
     let mut kind = REG_VALUE_TYPE(0);
@@ -185,8 +180,7 @@ fn read(key: &Key, name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
     Some((kind, data))
 }
 
-/// `%ProgramFiles%\x` is written into the registry, and `C:\Program Files\x` is what
-/// the disk has to be asked about.
+/// `%ProgramFiles%\x` in the registry is `C:\Program Files\x` on disk
 fn expand(text: &str) -> String {
     let source = wide(text);
     let needed = unsafe { ExpandEnvironmentStringsW(PCWSTR(source.as_ptr()), None) };
@@ -214,9 +208,7 @@ fn text_of(kind: REG_VALUE_TYPE, data: &[u8]) -> Option<String> {
         utf16.pop();
     }
     let raw = String::from_utf16_lossy(&utf16);
-    // Expanded either way: half the entries are written with `%ProgramFiles%` in them
-    // and the other half with the real path, and a plain string with no `%` in it
-    // comes back unchanged.
+    // expanded either way, a plain path with no `%` comes back unchanged
     Some(expand(&raw))
 }
 
@@ -227,9 +219,7 @@ fn dword_of(kind: REG_VALUE_TYPE, data: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
 }
 
-/// Task Manager's switch, read out of its one-byte form: 2 and 6 mean on, 3 and 7
-/// mean off, anything else is a value this app does not understand and stays out of
-/// the answer entirely.
+/// Task Manager's switch, 2 and 6 on, 3 and 7 off, anything else stays out
 fn switch_state(byte: u8) -> Option<bool> {
     match byte {
         2 | 6 => Some(true),
@@ -238,8 +228,7 @@ fn switch_state(byte: u8) -> Option<bool> {
     }
 }
 
-/// The on/off switch per name, keyed in lower case because Windows matches startup
-/// names without case.
+/// The switch per name, keyed in lower case since Windows ignores case
 fn switches() -> HashMap<String, bool> {
     let mut out: HashMap<String, bool> = HashMap::new();
     for (root, path, view) in SWITCH_KEYS {
@@ -264,9 +253,7 @@ fn switches() -> HashMap<String, bool> {
     out
 }
 
-/// The executable a command line starts: whatever is inside the quotes, or the first
-/// word otherwise. Only an absolute path is handed back, a bare name means PATH and
-/// guessing at it would be worse than saying nothing.
+/// The executable a command line starts, only when it is an absolute path
 fn program_of(command: &str) -> Option<String> {
     let trimmed = command.trim();
     let raw = if let Some(rest) = trimmed.strip_prefix('"') {
@@ -279,7 +266,7 @@ fn program_of(command: &str) -> Option<String> {
     looks_absolute.then_some(path)
 }
 
-/// How the program behind an entry looks on the disk.
+/// How the program behind an entry looks on disk
 fn file_state(program: Option<&str>) -> &'static str {
     match program {
         Some(path) if Path::new(path).exists() => "file present",
@@ -352,7 +339,7 @@ fn folder_entries() -> Vec<String> {
 }
 
 /// Services set to start on their own, Microsoft's own left out: their paths say
-/// nothing a person can act on, and there are forty of them.
+/// Services set to start on their own, Microsoft's left out
 fn service_entries() -> Vec<String> {
     let mut out = Vec::new();
     let Some(root) = open(
@@ -371,7 +358,7 @@ fn service_entries() -> Vec<String> {
             continue;
         };
         let start = read(&key, "Start").and_then(|(kind, data)| dword_of(kind, &data));
-        // 0 boot, 1 system, 2 auto. Anything else waits to be asked.
+        // 0 boot, 1 system, 2 auto, anything else waits to be asked
         if !matches!(start, Some(0..=2)) {
             continue;
         }
@@ -380,8 +367,7 @@ fn service_entries() -> Vec<String> {
             continue;
         };
         let low = command.to_lowercase();
-        // Windows' own plumbing, and Defender with it: forty services whose paths say
-        // nothing a person can act on.
+        // Windows' own plumbing and Defender, forty services nobody can act on
         let windows_own = low.contains("\\windows\\")
             || low.contains("\\system32")
             || low.starts_with("\\systemroot")
@@ -412,23 +398,21 @@ fn service_entries() -> Vec<String> {
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub name: String,
-    /// `user` or `machine` — where the entry lives, which is also who it belongs to.
+    /// `user` or `machine`, where the entry lives and who it belongs to.
     pub source: String,
     /// The command as Windows has it, or the shortcut's path for a Startup folder entry.
     pub command: String,
-    /// Task Manager's own switch: `false` when the entry is off.
+    /// Task Manager's own switch, `false` when the entry is off
     pub on: bool,
-    /// The program is no longer on the disk, so this entry starts nothing.
+    /// The program is no longer on disk, so this entry starts nothing
     pub missing: bool,
-    /// An i18n key saying what this is, for the few entries worth explaining. Empty otherwise.
+    /// i18n key explaining this entry, empty for most
     pub hint: String,
-    /// The full path of a scheduled task, e.g. `\GoogleUser\GoogleUpdater\Task`. `schtasks` needs
-    /// it: a bare name only finds tasks that sit in the root folder. Empty for everything else.
+    /// The task path `schtasks` needs, a bare name only finds tasks in the root
     pub id: String,
 }
 
-/// What a person is looking at, in one line, for the entries that turn up on most machines and
-/// whose names say nothing. The text lives in the i18n tables; this only picks the key.
+/// A one-line description for the entries whose names say nothing
 fn hint_for(name: &str) -> &'static str {
     let lower = name.to_lowercase();
     if lower.starts_with("startcn") || lower.starts_with("startdvr") || lower.contains("amd") {
@@ -455,12 +439,9 @@ fn windows_owned(program: &str) -> bool {
         .starts_with(&format!("{}\\", windir.to_lowercase()))
 }
 
-/// Scheduled tasks Windows starts at logon or boot, minus Microsoft's own. Task Manager's Startup
-/// tab lists these next to the Run entries, and reading only the Run keys left them out: the tab
-/// looked complete while a third of what actually starts was missing.
+/// Scheduled tasks Windows starts at logon, minus Microsoft's own
 fn task_entries() -> Vec<Entry> {
-    // Only the tasks this user owns: one that runs as a group or as SYSTEM answers "access denied"
-    // to `schtasks /Change`, and a switch that cannot move has no business being on the list.
+    // only tasks this user owns, a group or SYSTEM task refuses `schtasks /Change`
     let script = "$ErrorActionPreference='SilentlyContinue'; $me=[Security.Principal.WindowsIdentity]::GetCurrent(); \
         Get-ScheduledTask | Where-Object { \
           $_.TaskPath -notlike '\\Microsoft\\*' -and \
@@ -479,7 +460,7 @@ fn task_entries() -> Vec<Entry> {
                 return None;
             }
             let path = parts.next().unwrap_or("\\").trim();
-            // `Ready` and `Running` are on, `Disabled` is what Task Manager shows as off.
+            // `Ready` and `Running` are on, `Disabled` is off
             let state = parts.next().unwrap_or_default().trim();
             Some(Entry {
                 name: name.to_string(),
@@ -494,7 +475,7 @@ fn task_entries() -> Vec<Entry> {
         .collect()
 }
 
-/// Everything Windows would start at logon, switched or not, in one list the window can draw.
+/// Everything Windows would start at logon, in one list the window draws
 pub fn list() -> Vec<Entry> {
     let switch = switches();
     let mut out = Vec::new();
@@ -546,7 +527,7 @@ pub fn list() -> Vec<Entry> {
         }
     }
     out.extend(task_entries());
-    // Named the same way the windows are read: user entries first, then the machine's.
+    // named like the windows are read, user entries then the machine's
     out.sort_by(|a, b| {
         let rank = |source: &str| if source.starts_with("user") { 0 } else { 1 };
         rank(&a.source)
@@ -556,12 +537,10 @@ pub fn list() -> Vec<Entry> {
     out
 }
 
-/// Turns one entry on or off the way Task Manager does, and reports whether anything was written.
+/// Turns one entry on or off the way Task Manager does
 pub fn set(id: &str, name: &str, on: bool) -> Result<(), String> {
-    // A scheduled task has its own switch inside the Task Scheduler: the approval byte the Run and
-    // folder entries use means nothing for it, and writing one would only look like it worked.
-    // The path is what `schtasks` needs — a task in a subfolder is invisible by bare name, which is
-    // exactly how a switch used to snap back.
+    // a task has its own switch in Task Scheduler, the approval byte means nothing
+    // the path is what `schtasks` needs, a task in a subfolder is invisible by name
     if !id.is_empty() {
         return set_task(id, on);
     }
@@ -571,8 +550,7 @@ pub fn set(id: &str, name: &str, on: bool) -> Result<(), String> {
     switch(name, on)
 }
 
-/// True when Windows has a scheduled task by that name. `schtasks` answers in a fraction of the
-/// time a PowerShell `Get-ScheduledTask` round trip takes, and a switch is a click, not a job.
+/// True when Windows has a task by that name, `schtasks` beats a PowerShell round trip
 fn is_task(name: &str) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -606,7 +584,7 @@ fn set_task(name: &str, on: bool) -> Result<(), String> {
     }
 }
 
-/// The two Startup folders, in one place because both this file's readers and its switch share them.
+/// The two Startup folders, shared by the readers and the switch
 const FOLDER_KEYS: &[(&str, &str)] = &[
     (
         "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
@@ -618,8 +596,7 @@ const FOLDER_KEYS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Opens a key for writing. Only the StartupApproved keys are ever written, and only to switch an
-/// entry off — this module has no business editing anything else.
+/// Opens a key for writing, only the StartupApproved keys are ever written
 fn open_write(root: HKEY, sub: &str) -> Option<Key> {
     let path = wide(sub);
     let mut out = HKEY::default();
@@ -631,8 +608,7 @@ fn open_write(root: HKEY, sub: &str) -> Option<Key> {
     Some(Key(out))
 }
 
-/// Opens a key for reading and writing. Only the StartupApproved keys are ever written, and only
-/// to put one entry's switch back where the settings say it belongs.
+/// Opens a key read-write, only to put one entry's switch back
 fn open_read_write(root: HKEY, sub: &str) -> Option<Key> {
     let path = wide(sub);
     let mut out = HKEY::default();
@@ -651,9 +627,7 @@ fn open_read_write(root: HKEY, sub: &str) -> Option<Key> {
     Some(Key(out))
 }
 
-/// The command Windows has for our own entry, when there is one. A Run value that still points
-/// at an older copy of the exe starts nothing, and the plugin's "is it on" answer is only about
-/// the value existing — so the target has to be read to be sure.
+/// Our own Run command, when there is one, so an older exe is not counted as running
 pub(crate) fn own_run_command(name: &str) -> Option<String> {
     const RUN: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
     let key = open_read_write(HKEY_CURRENT_USER, RUN)?;
@@ -667,9 +641,7 @@ pub(crate) fn own_run_command(name: &str) -> Option<String> {
     Some(text.trim_end_matches('\0').to_string())
 }
 
-/// Puts Task Manager's switch for one entry back on, and only when it is off. An upgrade runs the
-/// previous build's uninstaller, which can take the Run value with it, and the switch then stays
-/// where Windows left it: the settings toggle reads on while nothing starts.
+/// Puts Task Manager's switch back on, only when it is off
 pub(crate) fn switch_on_if_off(name: &str) -> bool {
     const APPROVED: &str =
         "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
@@ -685,20 +657,16 @@ pub(crate) fn switch_on_if_off(name: &str) -> bool {
     switch(name, true).is_ok()
 }
 
-/// Switches an autostart entry off the way Task Manager does: a 12-byte value under
-/// `StartupApproved`, first byte 3 meaning disabled. Windows and the Task Manager both read that
-/// switch, so the entry really stops starting — and flipping it back on is the same write with a 2.
-/// The Run value itself is left alone, which is what makes this the safe version of "remove".
+/// Switches an entry off the way Task Manager does, first byte 3, the Run value untouched
 pub(crate) fn disable(name: &str) -> Result<(), String> {
     switch(name, false)
 }
 
-/// Writes Task Manager's switch for one entry. `2` is on and `3` is off — the same 12-byte value
-/// Windows reads, which is why switching an entry back on is this and not a guess.
+/// Writes the switch, `2` on and `3` off
 fn switch(name: &str, on: bool) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
-        // i18n-ok: model-facing error, translated where it is shown.
+        // i18n-ok: model-facing error, translated where it is shown
         return Err("Puste.".to_string());
     }
     let mut data = [0u8; 12];
@@ -735,7 +703,7 @@ fn switch(name: &str, on: bool) -> Result<(), String> {
             written = true;
         }
     }
-    // The Startup folders are switched by file name, which is the same string.
+    // the Startup folders are switched by file name, the same string
     if written {
         crate::log::line(format!(
             "startup switched {}: {name}",
@@ -744,18 +712,15 @@ fn switch(name: &str, on: bool) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            // i18n-ok: model-facing error, translated where it is shown.
+            // i18n-ok: model-facing error, translated where it is shown
             "Nie udało się {} wpisu {name}.",
-            // i18n-ok: the verb follows the switch direction asked for.
+            // i18n-ok: the verb follows the switch direction asked for
             if on { "włączyć" } else { "wyłączyć" }
         ))
     }
 }
 
-/// The two facts a health scan wants from here: how many entries are switched on, and the names of
-/// the ones pointing at a program that is no longer on the disk. Both are read out of the very
-/// lists `text()` prints, by the same functions — a format change breaks its own consumer in this
-/// file instead of quietly going wrong across modules.
+/// The two facts a health scan wants, read from the same lists `text()` prints
 pub(crate) fn health_facts() -> (usize, Vec<String>) {
     let mut enabled = 0usize;
     let mut leftovers = Vec::new();
@@ -783,14 +748,12 @@ pub(crate) fn health_facts() -> (usize, Vec<String>) {
     (enabled, leftovers)
 }
 
-/// Whether a registry key exists, for the "is a restart waiting" question. Any view: Windows
-/// writes these under the 64-bit one.
+/// Whether a registry key exists, any view
 pub(crate) fn key_exists(path: &str) -> bool {
     open(HKEY_LOCAL_MACHINE, path, KEY_WOW64_64KEY.0).is_some()
 }
 
-/// The whole picture as the text the model reads, and as the answer to
-/// `oczi.exe --startup`.
+/// The whole picture as text, for the model and for `oczi.exe --startup`
 pub fn text() -> String {
     let mut out = String::new();
     out.push_str("What starts with this PC (read from Windows just now).\n\n");
@@ -820,8 +783,7 @@ pub fn text() -> String {
         }
     }
 
-    // The window's own view, so the tab can be checked from a terminal: Windows' components are
-    // left out of it, and the hint key is what the row explains itself with.
+    // the window's own view, Windows components left out
     out.push_str("\nAutostart tab (Windows' own components left out):\n");
     let listed = list();
     if listed.is_empty() {
@@ -875,7 +837,7 @@ mod tests {
             program_of("D:\\Gry\\Steam\\steam.exe -silent").as_deref(),
             Some("D:\\Gry\\Steam\\steam.exe")
         );
-        // A bare name is not a path: nothing can be said about the file.
+        // a bare name is not a path, nothing can be said about the file
         assert_eq!(program_of("steam.exe -silent"), None);
     }
 
