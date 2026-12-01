@@ -2,6 +2,13 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.24 — 2026-12-01
+
+**Pytania o własny komputer zostają na komputerze.**
+
+- Pytanie o śmieci, dysk, procesy, pamięć czy temperaturę idzie do narzędzi lokalnych, a nie do wyszukiwarki — sieć nie wie, co jest na tym dysku, a tura traciła rundę na wynikach bez związku.
+- Wyszukiwanie dalej rusza przy wersjach i nazwach, czyli tam, gdzie pamięć modelu bywa nieaktualna.
+
 ## 0.5.23 — 2026-12-01
 
 **Zwykłe zdania znów odpowiadają bez wyszukiwania — do sieci idą tylko pytania i zdania z nazwą.**
