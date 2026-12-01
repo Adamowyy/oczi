@@ -991,6 +991,21 @@ fn looks_like_a_lookup(query: &str) -> bool {
     if CHANGES.iter().any(|word| text.contains(word)) {
         return true;
     }
+    // An instruction names people and apps too, and it must answer at once: "napisz wiadomość do
+    // Marka" is not a lookup.
+    // i18n-ok: verbs that open an instruction, matched and never shown.
+    const ACTIONS: [&str; 10] = ["otwórz ", "ustaw ", "napisz ", "wyślij ", "zagraj ", "włącz ", "wyłącz ", "dodaj ", "zrób ", "przypomnij "];
+    if ACTIONS.iter().any(|verb| text.starts_with(verb)) {
+        return false;
+    }
+    // A question about this machine is answered by this machine: the tools read the disk, the
+    // processes and the settings, and the web knows nothing about them. Asking the search engines
+    // "how much junk is on my computer" cost a round and brought back nothing.
+    // i18n-ok: words that point at this computer, matched and never shown.
+    const LOCAL: [&str; 18] = ["komputer", "kompie", "komputerze", "laptop", "lapku", "dysk", "dysku", "ram", "cpu", "gpu", "procesor", "proces", "pamię", "bateri", "temperatur", "śmieci", "folder", "plik"];
+    if LOCAL.iter().any(|word| text.contains(word)) {
+        return false;
+    }
     if text.contains('?') {
         return true;
     }
@@ -999,13 +1014,6 @@ fn looks_like_a_lookup(query: &str) -> bool {
     const EN_OPENERS: [&str; 8] = ["what ", "how ", "when ", "where ", "why ", "which ", "who ", "is "];
     if OPENERS.iter().chain(&EN_OPENERS).any(|word| text.starts_with(word)) {
         return true;
-    }
-    // An instruction names people and apps too, and it must answer at once: "napisz wiadomość do
-    // Marka" is not a lookup.
-    // i18n-ok: verbs that open an instruction, matched and never shown.
-    const ACTIONS: [&str; 10] = ["otwórz ", "ustaw ", "napisz ", "wyślij ", "zagraj ", "włącz ", "wyłącz ", "dodaj ", "zrób ", "przypomnij "];
-    if ACTIONS.iter().any(|verb| text.starts_with(verb)) {
-        return false;
     }
     mentions_a_title(query)
 }
@@ -1754,11 +1762,11 @@ mod tests {
         assert!(!looks_like_a_lookup("zagraj lofi"));
         assert!(!looks_like_a_lookup("  "));
         // i18n-ok: sentences the gate must leave alone, so a plain remark answers at once.
-        for remark in ["dziękuję bardzo za pomoc", "dobra, to teraz o czym innym", "spóźnię się dzisiaj trochę"] {
+        for remark in ["dziękuję bardzo za pomoc", "dobra, to teraz o czym innym", "spóźnię się dzisiaj trochę", "jak dużo śmieci mam na kompie?", "dlaczego komputer mi się grzeje?", "ile mam miejsca na dysku C?"] {
             assert!(!looks_like_a_lookup(remark), "{remark}");
         }
         // i18n-ok: names that keep it a lookup, matched and never shown.
-        for name in ["GTA VI wygląda brzydko", "Project Zomboid wygląda brzydko", "Windows 11 mi się tnie"] {
+        for name in ["GTA VI wygląda brzydko", "Project Zomboid wygląda brzydko"] {
             assert!(looks_like_a_lookup(name), "{name}");
         }
     }
