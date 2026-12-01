@@ -1,15 +1,12 @@
-// API keys live in the Windows Credential Manager, never on disk and never in
-// the front end, the island can only ask whether a key is present.
+// keys live in the Credential Manager, never on disk, the front end only asks
 
 use keyring::Entry;
 
 const SERVICE: &str = "oczi";
 
-/// Every key Oczi may store. Anything outside this list is refused.
+/// Every key Oczi may store, anything else is refused
 pub const KNOWN_KEYS: &[&str] = &[
     "deepseek-api-key",
-    // The other chat provider — see `providers.rs`. Same rules: a key replaces, it is never
-    // read back by the front end.
     "gemini-api-key",
     "n8n-url",
     "n8n-api-key",
@@ -21,8 +18,6 @@ pub const KNOWN_KEYS: &[&str] = &[
     "ggdeals-api-key",
     "ggdeals-region",
     "calcom-api-key",
-    // The two keyed search backends. Missing here, a saved key was refused and the row just
-    // stayed yellow with nothing said.
     "brave-api-key",
     "tavily-api-key",
 ];
@@ -59,8 +54,7 @@ pub fn present(key: &str) -> bool {
     get(key).is_some()
 }
 
-/// Values the settings window may read back. Keys are never here on purpose: a key is replaced,
-/// not displayed.
+/// Values the settings window may read back, keys are never among them
 pub const READABLE_KEYS: &[&str] = &["n8n-url", "ggdeals-region"];
 
 pub fn readable(key: &str) -> Option<String> {

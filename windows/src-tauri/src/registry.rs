@@ -1,9 +1,4 @@
-// The registry, in the four shapes this app needs.
-//
-// Two modules read and write Windows settings — the Game Bar switches and the tweaks table — and
-// both need the same handful of calls: open a key, read a DWORD, write one, delete a value. The
-// wrappers live here so a path is opened in one place with one set of rights, and a 32/64-bit view
-// mistake can only be made (or fixed) once.
+// the registry calls this app needs, one place for the rights and the view
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -14,7 +9,7 @@ use windows::Win32::System::Registry::{
     REG_SZ,
 };
 
-/// A key that closes itself, so an early return anywhere cannot leak it.
+/// A key that closes itself, an early return cannot leak it
 pub(crate) struct Key(pub(crate) HKEY);
 
 impl Drop for Key {
@@ -27,8 +22,7 @@ pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// The view a value lives in: the machine hive is read and written 64-bit, which is where the
-/// policies Windows honours actually are.
+/// The view a value lives in, the machine hive is read and written 64-bit
 fn view(machine: bool) -> u32 {
     if machine {
         KEY_WOW64_64KEY.0
@@ -49,8 +43,7 @@ pub(crate) fn open(root: HKEY, path: &str, machine: bool, rights: REG_SAM_FLAGS)
     Some(Key(out))
 }
 
-/// Reads a DWORD, or `None` when the key or the value is not there. A missing value is not an
-/// error: Windows answers such a question from its own defaults, and so does every caller here.
+/// A DWORD, or `None` when the key or value is missing, which is not an error
 pub(crate) fn read_dword(root: HKEY, path: &str, name: &str, machine: bool) -> Option<u32> {
     let key = open(root, path, machine, KEY_READ)?;
     let wide_name = wide(name);
@@ -69,8 +62,7 @@ pub(crate) fn read_dword(root: HKEY, path: &str, name: &str, machine: bool) -> O
     (status == ERROR_SUCCESS && size >= 4).then(|| u32::from_le_bytes(data))
 }
 
-/// Reads a string value. Two calls, the way the API wants it: the first asks how long the value
-/// is, the second brings it back — a fixed buffer would cut a long path silently.
+/// Two calls: ask the length, then bring the value back
 pub(crate) fn read_string(root: HKEY, path: &str, name: &str, machine: bool) -> Option<String> {
     let key = open(root, path, machine, KEY_READ)?;
     let wide_name = wide(name);
@@ -88,7 +80,7 @@ pub(crate) fn read_string(root: HKEY, path: &str, name: &str, machine: bool) -> 
     if status != ERROR_SUCCESS || size < 2 {
         return None;
     }
-    // REG_SZ: UTF-16 code units including the terminator.
+    // REG_SZ, UTF-16 code units including the terminator
     let mut data = vec![0u16; (size as usize).div_ceil(2)];
     let status = unsafe {
         RegQueryValueExW(
@@ -107,8 +99,7 @@ pub(crate) fn read_string(root: HKEY, path: &str, name: &str, machine: bool) -> 
     Some(String::from_utf16_lossy(&data[..end]))
 }
 
-/// Writes a DWORD, creating the key when Windows has never had that value. `false` means the write
-/// did not land — which is the whole answer for a machine-level value under an ordinary account.
+/// Writes a DWORD, `false` means the write did not land
 pub(crate) fn write_dword(root: HKEY, path: &str, name: &str, machine: bool, value: u32) -> bool {
     let Some(key) = create(root, path, machine) else {
         return false;
@@ -127,11 +118,7 @@ pub(crate) fn write_dword(root: HKEY, path: &str, name: &str, machine: bool, val
     written == ERROR_SUCCESS
 }
 
-/// Whether this account can actually change something here. Two cases, and they are not the same
-/// question: a key that already exists needs write access to *it*, while a key that does not exist
-/// yet needs the right to add a subkey somewhere above it — the classic-menu override lives three
-/// levels below `Software\Classes`, and asking only the immediate parent hid the row on a machine
-/// that had never set it. A row the app cannot change must not be offered.
+/// Whether this account can change the value, a new key needs add access
 pub(crate) fn can_write(root: HKEY, path: &str, machine: bool) -> bool {
     if open(root, path, machine, KEY_READ).is_some() {
         return open(root, path, machine, KEY_SET_VALUE).is_some();
@@ -153,8 +140,7 @@ pub(crate) fn can_write(root: HKEY, path: &str, machine: bool) -> bool {
     false
 }
 
-/// Writes an empty string value — a marker Windows reads as "this is set", used by the classic
-/// context menu, whose whole setting is a CLSID with nothing in it.
+/// Empty string marker the classic context menu reads as set.
 pub(crate) fn write_empty_string(root: HKEY, path: &str, name: &str, machine: bool) -> bool {
     let Some(key) = create(root, path, machine) else {
         return false;
@@ -187,7 +173,7 @@ fn create(root: HKEY, path: &str, machine: bool) -> Option<Key> {
     (status == ERROR_SUCCESS).then_some(Key(out))
 }
 
-/// Whether a value is there at all — the question a marker is.
+/// Whether the value exists at all.
 pub(crate) fn value_exists(root: HKEY, path: &str, name: &str, machine: bool) -> bool {
     let Some(key) = open(root, path, machine, KEY_READ) else {
         return false;
@@ -222,8 +208,7 @@ pub(crate) fn delete_value(root: HKEY, path: &str, name: &str, machine: bool) ->
 // The four calls above are wrapped here on purpose: a `REG_SZ` that is one NUL is "set" to Windows,
 // and that is the whole of the classic-context-menu setting.
 
-/// Removes a key that has no subkeys left. A CLSID override is the key itself, not a value in it,
-/// so putting the new context menu back means taking the key away — an empty key still resolves.
+/// A CLSID override is the key itself, an empty key still resolves.
 pub(crate) fn delete_key(root: HKEY, path: &str, machine: bool) -> bool {
     let wide_path = wide(path);
     let status = unsafe { RegDeleteKeyExW(root, PCWSTR(wide_path.as_ptr()), view(machine), Some(0)) };

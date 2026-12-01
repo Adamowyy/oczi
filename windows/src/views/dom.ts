@@ -1,4 +1,4 @@
-// Minimal DOM helpers — no framework, as specified.
+// DOM helpers, no framework
 
 type Attrs = Record<string, string | number | boolean | EventListener | undefined>;
 type Child = Node | string | null | undefined | false;
@@ -51,7 +51,6 @@ export function clear(el: Element) {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
 
-/** Card dot used in every "who" row. */
 export function dot(color: string, size = 7): HTMLElement {
   return h("i", {
     class: "dot",

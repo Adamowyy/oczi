@@ -1,13 +1,10 @@
-// Notification-area icon: Open Oczi, Settings, Pause, Quit.
-
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter};
 
 use crate::island::WINDOW_LABEL;
 
-/// The system draws the tray, so these four labels never pass through the front
-/// end's tables: they are translated here, from the UI language.
+/// The system draws these four labels, translated here from the UI language
 fn labels(language: &str) -> [&'static str; 4] {
     if language == "pl" {
         // i18n-ok: the Polish branch, picked at run time from the UI language.

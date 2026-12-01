@@ -1,24 +1,4 @@
-// Health: what Windows already knows about itself, turned into one verdict.
-//
-// Nothing here runs in the background. A scan is one pass on demand — a few seconds of load
-// measurement, then what Windows has already written down — and then it is over. The app never
-// samples the machine while the user is not asking, and a scan costs nothing once it has returned.
-//
-// Three sources, all read-only, nothing leaves the machine:
-//
-// * A short burst of load samples (CPU, memory, the process eating the most CPU) taken *inside*
-//   the scan. Long enough to see a spike, short enough that pressing the button feels like a
-//   button; a deeper pass runs for a minute when the user asks for one.
-// * The event log (System + Application, 24 h, level ≤ 3): crashes, hangs, bugchecks, unexpected
-//   restarts, WHEA hardware errors, display-driver resets, services that failed or fell over,
-//   firmware throttling, disk I/O errors. This is what a freeze that happened at noon leaves
-//   behind, and it is why a one-off scan can still say something about the whole day.
-// * The state of the machine right now: disks, autostart leftovers, a pending reboot, uptime.
-//
-// The verdict is a score and a list of findings. Findings carry a *token* and its numbers, never a
-// sentence: the wording lives in the island's language tables, so the same scan reads in Polish and
-// in English. Nothing here changes the machine — fixes are separate, named actions the user has to
-// confirm after reading the finding (`fix`).
+// Health scan: one read-only pass on demand, nothing keeps running after it
 
 use std::collections::HashMap;
 
@@ -50,35 +30,20 @@ use windows::Wdk::System::SystemInformation::{
 
 use crate::log;
 
-/// The shape of a normal scan: ten samples a quarter of a second apart. Three seconds is long
-/// enough to catch a spike that lasts, and short enough that the answer is back before the card
-/// has finished animating open.
+/// Ten samples 250 ms apart: long enough to catch a spike, short enough to feel instant
 const BURST_STEP_MS: u64 = 250;
 const BURST_STEPS: u32 = 10;
-/// The deep pass, when the user asks for one: a full minute of samples. Still one pass — it ends
-/// by itself and leaves nothing running.
+/// 240 steps at 250 ms is one minute
 const DEEP_STEPS: u32 = 240;
-/// How far back the event query looks, in milliseconds — the form the XPath filter wants. A normal
-/// scan covers three days; the deep one covers a week, which is what catches a fault that came,
-/// went, and was replaced by a quiet day.
-// One day: a crash from three days ago is history, and the ones still grey on the card pushed the
-// findings a person can act on further down.
+/// XPath wants milliseconds; a day normally, a week on the deep pass
 const EVENT_WINDOW_MS: i64 = 24 * 3_600 * 1_000;
 const EVENT_WINDOW_DEEP_MS: i64 = 7 * 24 * 3_600 * 1_000;
-/// How long something that went wrong still counts as wrong *now*. The event window above is how far
-/// a scan looks; this is how far the score reaches. A freeze understood yesterday is a fact to keep
-/// in the report and nothing to hold against the machine today — otherwise the same two crashes kept
-/// the card at "5 %" for days after there was nothing left to learn from them.
+/// Only events this recent still cost score, the window above is how far a scan looks
 const FRESH_SECS: i64 = 24 * 3_600;
-/// How often a program has to fall over before it is worth a line. One crashed game is an exit —
-/// especially a Unity one, helped along with Alt+F4 — and a card that reports every one of them is a
-/// card nobody reads. Three is where it stops being an accident.
+/// Crashes before a program earns a line, one crash is usually a normal exit
 const APP_REPEAT: u32 = 3;
 
-/// Processes whose CPU use says nothing about the machine's health: Windows' own plumbing, the
-/// renderer every WebView2 app shares (Oczi's island is one of them), the audio engine, Defender
-/// and the update workers. Reporting these was how a scan produced "msedgewebview2 used 100 % of
-/// a core" about the window that was drawing the report — a finding nobody can act on is noise.
+/// Processes whose CPU says nothing about health, the island's own window included
 const NOISE: &[&str] = &[
     "msedgewebview2",
     "oczi",
@@ -117,82 +82,73 @@ const NOISE: &[&str] = &[
     "wmiprvse",
 ];
 
-/// …and the places a program has no business starting from: anything running out of a temp folder
-/// or a downloads folder is worth naming, whatever its name is.
+/// Programs started from a temp or downloads folder, whatever their name
 const ODD_PATHS: &[&str] = &["\\appdata\\local\\temp\\", "\\downloads\\", "\\temp\\"];
-/// A machine with more errors than this in three days has a bigger story than a list can tell.
+/// Past this many errors the list stops being the story
 const EVENT_CAP: usize = 600;
 
 // ── What a scan produces ──────────────────────────────────────────────────────
 
-/// One thing worth telling the user about. `kind` is a token the island translates, `subject` is
-/// whatever it happened to (a program, a service, a drive) and `value` is the number that goes
-/// with it — neither is a sentence.
+/// One finding: kind and subject are tokens the island translates, never sentences
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Finding {
     pub kind: String,
-    /// `crit`, `warn` or `info` — how loud the card should be about it.
+    /// crit, warn or info
     pub severity: String,
     #[serde(default)]
     pub subject: String,
     #[serde(default)]
     pub value: String,
-    /// What the finding most likely means, as a token the island translates — `bugcheck.0x9f`,
-    /// `module.<name>`, `service`, … Empty when there is nothing honest to add.
+    /// Translated token for what it means, empty when there is nothing honest to add
     #[serde(default)]
     pub cause: String,
-    /// `true` when the app can do something about it, so the window offers a button. The fix
-    /// itself is still the user's decision, taken after reading this.
+    /// True when fix() can act on it, the user still decides
     #[serde(default)]
     pub fixable: bool,
-    /// For `fixable` ones: the action `fix()` understands, and what it acts on.
+    /// fix() action name and its argument
     #[serde(default)]
     pub action: String,
     #[serde(default)]
     pub arg: String,
 }
 
-/// One thing the scan looked at, so the window can show a checklist rather than only problems.
+/// One line of the checklist the window shows beside the findings
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
     pub id: String,
-    /// `ok`, `warn`, `bad` or `skip` — `skip` means this part could not be read at all.
+    /// ok, warn, bad or skip, where skip means this part could not be read
     pub state: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
-    /// 0–100. 100 is a machine with nothing to report.
+    /// 0 to 100, where 100 is a machine with nothing to report
     pub score: u32,
-    /// Local wall-clock seconds, plus the same moment as text — the island cannot turn a local
-    /// stamp into a date itself without shifting it by the time zone.
+    /// Local seconds plus the same moment as text, the island cannot convert local time
     pub at: i64,
     pub at_text: String,
-    /// How long the scan itself took, and how many load samples it took.
+    /// Milliseconds the scan took, and how many load samples it used
     pub took_ms: u32,
     pub samples: u32,
     pub cpu_avg: f64,
     pub cpu_max: f64,
     pub mem_avg: f64,
     pub mem_max: f64,
-    /// Logical processors, so a share can be read against the machine it belongs to.
+    /// Logical processors, so a share can be read against the machine it belongs to
     pub cores: u32,
-    /// The process that used the most CPU during the burst.
+    /// Busiest process during the burst
     #[serde(default)]
     pub hog: String,
     pub hog_pct: f64,
     pub findings: Vec<Finding>,
     pub checks: Vec<Check>,
-    /// A deep scan's reading, written by the model when a key is connected. Empty otherwise, and
-    /// empty when the call failed — the findings are the report either way.
+    /// Model's reading of a deep scan, empty without a key or when the call failed
     #[serde(default)]
     pub advice: String,
-    /// The line, tested quickly while a deep scan samples the machine: a deep scan is the wrong
-    /// place for the watch's long drop-hunting, so this is a one-second-per-ping look at whether
-    /// the connection is steady at all. Empty on a normal scan.
+    /// One-second pings during a deep scan, just to see the line is steady
     #[serde(default)]
     pub net: NetWatch,
 }
@@ -209,31 +165,24 @@ impl Report {
 
 // ── The load burst ────────────────────────────────────────────────────────────
 
-/// What the samples inside one scan add up to.
+/// What one scan's samples add up to
 #[derive(Debug, Clone, Default)]
 struct Burst {
-    /// Logical processors: a process pinning one core on a sixteen-core machine is not a machine
-    /// that is struggling, and saying "100 % CPU" about it would be a false alarm.
+    /// Logical processors: one pinned core on sixteen is not a struggling machine
     cores: u32,
     samples: u32,
     cpu_sum: f64,
     cpu_max: f64,
-    /// Every CPU reading, so the peak can ignore the single highest one — the sample a scan caught
-    /// while it was enumerating processes is the one most likely to be its own footprint.
+    /// Every CPU reading, so the peak can drop the sample most likely to be our own scan
     cpus: Vec<f64>,
-    /// CPU this scan spent on itself, as a share of one core, summed over the burst. It is read
-    /// from our own process and subtracted, so the numbers describe the machine and not the tool.
+    /// CPU this scan spent on itself, subtracted so the numbers describe the machine
     own_cpu: f64,
     mem_sum: f64,
     mem_max: f64,
-    /// Per process: the CPU it used, summed over the samples. A process that spiked once into a
-    /// single 250 ms sample is not what "using the CPU" means — the average over the whole scan is,
-    /// and that average is what the numbers on the card are.
+    /// Per process CPU summed over the samples, the average is what the card reports
     totals: HashMap<String, f64>,
     hog: Option<(String, f64)>,
-    /// Whoever was on the processor in the sample that reached the highest load, as a share of the
-    /// machine. A spike that no average can explain still has a name, and without it "CPU hit 99 %"
-    /// is a number that tells nobody anything.
+    /// Busiest process at the peak sample, an unexplained spike still needs a name
     peak_top: Option<(String, f64)>,
 }
 
@@ -241,9 +190,7 @@ fn ticks(t: FILETIME) -> u64 {
     ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64
 }
 
-/// Kernel+user ticks this process has used so far. Both `burst` and the report use the difference
-/// between two readings: the scan opening three hundred process handles is real CPU work, and it
-/// must not be counted as the machine being busy.
+/// Kernel plus user ticks for this process; callers take the difference between two reads
 fn own_cpu_ticks() -> u64 {
     let mut created = FILETIME::default();
     let mut exited = FILETIME::default();
@@ -256,14 +203,13 @@ fn own_cpu_ticks() -> u64 {
     ticks(kernel) + ticks(user)
 }
 
-/// 0–100 CPU load of the whole machine since the previous call; `None` on the very first one,
-/// which has nothing to subtract from.
+/// 0 to 100 load since the previous call, None on the first one
 fn system_cpu(previous: &mut Option<(u64, u64)>) -> Option<f64> {
     let mut idle = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
     unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
-    // Kernel time already contains the idle time, so the total is kernel + user.
+    // Kernel time already includes idle, so the total is kernel + user
     let total = ticks(kernel) + ticks(user);
     let idle = ticks(idle);
     let percent = match *previous {
@@ -289,7 +235,6 @@ fn memory_percent() -> Option<f64> {
     })
 }
 
-/// Every running process with its name, so the per-process delta can be attributed.
 fn process_list() -> Vec<(u32, String)> {
     let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return Vec::new();
@@ -320,7 +265,7 @@ fn process_list() -> Vec<(u32, String)> {
     out
 }
 
-/// The process that used the most CPU since the previous sample, as a share of one core.
+/// Busiest process since the previous sample, as a share of one core
 fn process_cpu(previous: &mut HashMap<u32, u64>, elapsed_secs: f64) -> Vec<(String, f64)> {
     if elapsed_secs <= 0.0 {
         return Vec::new();
@@ -346,25 +291,22 @@ fn process_cpu(previous: &mut HashMap<u32, u64>, elapsed_secs: f64) -> Vec<(Stri
         let total = ticks(kernel) + ticks(user);
         next.insert(pid, total);
         let Some(prev) = previous.get(&pid) else {
-            // A process that appeared since the last sample has no baseline; its first reading
-            // would count everything it used since launch as if it happened in this instant.
+            // A process that appeared since the last sample has no baseline to subtract
             continue;
         };
         if total <= *prev {
             continue;
         }
-        // 10 000 000 ticks is one second of one core.
+        // 10 000 000 ticks is one second on one core
         let pct = (total - prev) as f64 / (elapsed_secs * 10_000_000.0) * 100.0;
         *per_name.entry(name).or_insert(0.0) += pct;
     }
     *previous = next;
     let mut ranked: Vec<(String, f64)> = per_name
         .into_iter()
-        // Windows' own plumbing never wins the title: naming audiodg as "the process using the
-        // most CPU" is a true line that says nothing, and it was the first false trail this scan
-        // produced.
+        // Windows' own plumbing never wins the title, naming audiodg says nothing
         .filter(|(name, _)| !NOISE.contains(&name.to_lowercase().as_str()))
-        // The share of a single core is capped, so a dozen threads cannot report 900 %.
+        // Capped at one core, so a dozen threads cannot report 900 %
         .map(|(name, pct)| (name, pct.min(100.0)))
         .filter(|(_, pct)| *pct >= 1.0)
         .collect();
@@ -372,9 +314,7 @@ fn process_cpu(previous: &mut HashMap<u32, u64>, elapsed_secs: f64) -> Vec<(Stri
     ranked
 }
 
-/// Programs running out of a temp or downloads folder — the one thing in a process list that is
-/// worth naming without a signature check. Deep scans only: on a normal scan the answer is a
-/// second of extra work nobody asked for.
+/// Programs running from a temp or downloads folder, deep scans only, it costs a second
 fn odd_processes() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (pid, name) in process_list() {
@@ -409,8 +349,7 @@ fn odd_processes() -> Vec<String> {
     out
 }
 
-/// Folds one sample in. Pure, so the arithmetic behind "CPU was pegged at 98 %" is testable
-/// without pegging anything.
+/// Folds one sample in; pure, so the arithmetic is testable
 fn fold(b: &mut Burst, cpu: f64, mem: f64, top: Option<(String, f64)>) {
     if cpu > b.cpu_max {
         if let Some((name, pct)) = &top {
@@ -430,9 +369,7 @@ fn fold(b: &mut Burst, cpu: f64, mem: f64, top: Option<(String, f64)>) {
     }
 }
 
-/// Picks the process that used the CPU for the whole window, not the one that touched it once.
-/// `hog` carries the average share of one core; anything under a fifth of a core is not worth
-/// naming at all.
+/// The process that held the CPU all window, under a fifth of a core is not worth naming
 fn settle_hog(b: &mut Burst) {
     let samples = b.samples.max(1) as f64;
     b.hog = b
@@ -443,7 +380,7 @@ fn settle_hog(b: &mut Burst) {
         .max_by(|a, b| a.1.total_cmp(&b.1));
 }
 
-/// The measurement half of a scan: `steps` samples, a quarter of a second apart.
+/// The measurement half of a scan
 fn burst(steps: u32) -> Burst {
     let mut system = SYSTEM_INFO::default();
     unsafe { GetSystemInfo(&mut system) };
@@ -460,7 +397,7 @@ fn burst(steps: u32) -> Burst {
         let now = unsafe { GetTickCount64() };
         let elapsed = now.saturating_sub(last_tick) as f64 / 1_000.0;
         last_tick = now;
-        // The first sample only primes the deltas; reporting it would mean inventing a baseline.
+        // The first sample only primes the deltas, there is no baseline yet
         let raw = system_cpu(&mut previous_system);
         let top = process_cpu(&mut previous_proc, elapsed).into_iter().next();
         let own_now = own_cpu_ticks();
@@ -474,8 +411,7 @@ fn burst(steps: u32) -> Burst {
         if step == 0 {
             continue;
         }
-        // Our own work is measured, not estimated: enumerating every process ten times is a few
-        // percent of one core, and on an idle machine that is the difference between 2 % and 9 %.
+        // Our own CPU is subtracted: enumerating processes is a few percent on an idle box
         let cpu = (raw.unwrap_or(0.0) - own_pct / out.cores.max(1) as f64).max(0.0);
         fold(&mut out, cpu, memory_percent().unwrap_or(0.0), top);
     }
@@ -484,9 +420,7 @@ fn burst(steps: u32) -> Burst {
 }
 
 impl Burst {
-    /// The peak with its single highest sample dropped: one reading taken while the scan was
-    /// enumerating is the one most likely to be the scan itself, and a peak built on it is a number
-    /// that scares people about nothing.
+    /// Peak with the highest sample dropped, that one is usually the scan itself
     fn cpu_peak(&self) -> f64 {
         if self.cpus.len() < 3 {
             return self.cpus.iter().copied().fold(0.0, f64::max);
@@ -515,8 +449,7 @@ impl Burst {
 
 // ── Watching for a freeze ─────────────────────────────────────────────────────
 
-/// One entry of `SystemProcessorPerformanceInformation`, in the order Windows writes it. Only the
-/// timing counters are read, and only as differences between two readings.
+/// Windows writes these in a fixed order, the byte offsets below depend on it
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 struct ProcPerf {
@@ -528,16 +461,11 @@ struct ProcPerf {
     interrupt_count: u32,
 }
 
-/// Eight bytes at `at`, as a native-order integer.
 fn buf_at(buffer: &[u8], at: usize) -> Option<[u8; 8]> {
     buffer.get(at..at + 8)?.try_into().ok()
 }
 
-/// (dpc, interrupt) ticks summed over every processor, or `None` when the query is unavailable.
-///
-/// This is the measurement that names a *driver* rather than a program: a robotic-voice, everything
-/// freezes stutter is usually a driver spending seconds in deferred procedure calls, and no process
-/// list shows it. The counters are cumulative, so the caller takes the difference.
+/// DPC plus interrupt ticks over all processors, where a bad driver shows up
 fn dpc_ticks() -> Option<(i64, i64)> {
     let mut system = SYSTEM_INFO::default();
     unsafe { GetSystemInfo(&mut system) };
@@ -556,9 +484,7 @@ fn dpc_ticks() -> Option<(i64, i64)> {
     if status.is_err() {
         return None;
     }
-    // Windows writes one entry per processor and tells us how much it wrote: that division is the
-    // only trustworthy stride. Reading with my own guess gave 49 % DPC on an idle machine — the
-    // numbers were the next entry's, read at the wrong offset.
+    // Windows reports the bytes written, that division is the only trustworthy stride
     let returned = returned as usize;
     let stride = if returned >= cpus * 48 {
         returned / cpus
@@ -572,40 +498,33 @@ fn dpc_ticks() -> Option<(i64, i64)> {
         if at + 40 > buffer.len() {
             break;
         }
-        // dpc at byte 24, interrupt at 32: idle, kernel, user, dpc, interrupt, count.
+        // dpc at byte 24, interrupt at 32: idle, kernel, user, dpc, interrupt, count
         let dpc_at = i64::from_ne_bytes(buf_at(&buffer, at + 24)?);
         let interrupt_at = i64::from_ne_bytes(buf_at(&buffer, at + 32)?);
         dpc += dpc_at;
         interrupt += interrupt_at;
     }
-    // A counter that went backwards is not a machine that unsent time; refuse the reading.
+    // A counter that went backwards is a bad reading, not unsent time
     (dpc >= 0 && interrupt >= 0).then_some((dpc, interrupt))
 }
 
-/// One moment the machine stopped. The whole point of a watch: a freeze of three seconds leaves
-/// nothing in any log, so the only witness is a sampler that was running when it happened — and
-/// what it can testify to is the gap, and who was on the processor when the gap ended.
+/// One moment the machine stopped: a short freeze leaves nothing in any log but this
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stall {
-    /// Local wall-clock seconds when the machine came back.
+    /// When the machine came back, not when it stopped
     pub at: i64,
     pub at_text: String,
-    /// How long the machine was gone, beyond the second the sample was due.
+    /// Time lost beyond the second the sample was due
     pub ms: u32,
-    /// The machine's CPU around that moment, and the process that took it.
     #[serde(default)]
     pub top: String,
     pub top_pct: f64,
-    /// Share of all processor time spent in driver code (DPC) around the stop. Double digits here
-    /// is a driver, not a program.
+    /// Share of all processor time spent in driver code, double digits means a driver
     pub dpc: f64,
-    /// Total machine load at that moment, so "13 % of the machine" has something to sit beside.
     #[serde(default)]
     pub cpu: f64,
-    /// The three busiest programs then, as shares of the whole machine. A driver's own helper — the
-    /// audio suite, the overlay — is almost never the first name, and it was the second name that
-    /// would have shown it.
+    /// Three busiest programs then, a driver's own helper is rarely the first name
     #[serde(default)]
     pub tops: Vec<NameShare>,
 }
@@ -616,7 +535,7 @@ pub struct NameShare {
     pub pct: f64,
 }
 
-/// The result of one watch: long enough to catch a stutter, short enough to be a button.
+/// One watch: long enough to catch a stutter, short enough to be a button
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Watch {
@@ -629,38 +548,32 @@ pub struct Watch {
     pub cpu_avg: f64,
     pub cpu_peak: f64,
     pub mem_peak: f64,
-    /// The process that used the most, over the whole watch.
+    /// Busiest process over the whole watch
     #[serde(default)]
     pub busiest: String,
     pub busiest_pct: f64,
-    /// Peaks of driver (DPC) and hardware-interrupt time, as a share of all processor time — the
-    /// number that catches the stutter no process list shows.
+    /// Peaks of driver and interrupt time, the stutter no process list shows
     pub dpc_peak: f64,
     pub interrupt_peak: f64,
-    /// The user stopped it before its time; the numbers cover what ran.
+    /// The user stopped it early, so the numbers cover what ran
     #[serde(default)]
     pub cancelled: bool,
-    /// Who was on the processor across all the stops, counted once per stop: the same name under
-    /// twelve timestamps is twelve lines of nothing, and the count is the actual finding.
+    /// Who was on the processor at the stops, once per name: the count is the finding
     #[serde(default)]
     pub culprits: Vec<Culprit>,
-    /// Stops where driver time, not a program, was the story.
+    /// Stops where driver time, not a program, was the story
     #[serde(default)]
     pub driver_stalls: u32,
-    /// Stops where nothing could be named at all.
+    /// Stops where nothing could be named at all
     #[serde(default)]
     pub blind_stalls: u32,
-    /// Typical spacing between stops, in minutes — a freeze that returns every ten minutes is a
-    /// different animal from twelve stops in twelve hours.
+    /// Typical minutes between stops, which separates one fault from another
     #[serde(default)]
     pub gap_minutes: u32,
-    /// Driver suites running on this machine, when the driver time was high. Suspects, named as
-    /// suspects: a filter driver can ride on another vendor's code, and guessing would be worse
-    /// than saying nothing.
+    /// Driver suites present when driver time was high, named as suspects only
     #[serde(default)]
     pub suspects: Vec<String>,
-    /// What the network did during the same stretch: the pings, the losses and the drops that end
-    /// a game session without ever showing up on the processor.
+    /// What the network did meanwhile, the drops that end a session without touching the CPU
     #[serde(default)]
     pub net: NetWatch,
 }
@@ -669,7 +582,7 @@ pub struct Watch {
 pub struct Culprit {
     pub name: String,
     pub count: u32,
-    /// The highest share of the machine this name held in any one stop.
+    /// Highest share of the machine this name held in any one stop
     pub pct: f64,
 }
 
@@ -679,48 +592,41 @@ impl Watch {
     }
 }
 
-/// What the network did during a watch. A freeze and a dropped game session look nothing alike on
-/// the processor, and the usual report is "it kicks me out of the server" — so the watch pings while
-/// it samples and keeps the moments that were bad enough to explain it.
-///
-/// Two targets, because the answer differs: the router (gateway) separates a local fault — Wi-Fi,
-/// cable, the router itself — from the provider's, and a clean gateway next to a lossy internet
-/// target is the sentence that saves an hour of guessing.
+/// Pings during a watch: a freeze and a dropped session look nothing alike on the CPU
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NetWatch {
-    /// The address pinged to judge the internet.
+    /// Address pinged to judge the internet
     pub target: String,
-    /// The default gateway, when Windows named one.
+    /// Default gateway, empty when Windows named none
     pub gateway: String,
     pub sent: u32,
     pub lost: u32,
     pub min_ms: u32,
     pub avg_ms: f64,
     pub max_ms: u32,
-    /// The round trip that was normal for this run; spikes are measured against it.
+    /// Normal round trip for this run, spikes are measured against it
     pub median_ms: u32,
-    /// Round trips far above the median, with the time they happened.
+    /// Round trips far above the median, with when they happened
     pub spikes: Vec<NetEvent>,
-    /// Runs of two or more lost pings: what a dropped session is actually made of.
+    /// Runs of two or more lost pings
     pub drops: Vec<NetEvent>,
     pub gateway_sent: u32,
     pub gateway_lost: u32,
     pub gateway_max_ms: u32,
 }
 
-/// One bad moment of the network: a spike (a high round trip) or a drop (pings that never came
-/// back), with whatever was on the processor at the time.
+/// One bad network moment, a spike or a drop, with what was on the CPU then
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NetEvent {
     pub at: i64,
     pub at_text: String,
-    /// How long the bad patch lasted, in seconds. Zero for a spike.
+    /// Seconds the bad patch lasted, zero for a spike
     pub seconds: u32,
-    /// The round trip at its worst, in milliseconds. Zero for a drop.
+    /// Worst round trip in ms, zero for a drop
     pub ms: u32,
-    /// The busiest program at that moment — the game a session went down with.
+    /// Busiest program then, the game a session went down with
     #[serde(default)]
     pub top: String,
 }
@@ -740,30 +646,22 @@ impl NetWatch {
         self.gateway_lost as f64 / self.gateway_sent as f64 * 100.0
     }
 
-    /// The longest drop, in seconds — the number that decides whether a game session survives.
+    /// Longest drop in seconds, which decides whether a session survives
     pub fn worst_drop(&self) -> u32 {
         self.drops.iter().map(|d| d.seconds).max().unwrap_or(0)
     }
 
-    /// Anything worth printing: a loss, a spike, or a router that did not answer.
     pub fn interesting(&self) -> bool {
         self.sent > 0 && (self.lost > 0 || !self.spikes.is_empty() || self.gateway_lost > 0)
     }
 
-    /// A router that never answered at all. Plenty of home routers and most corporate ones drop
-    /// ICMP on purpose, so this is "the local half could not be measured", never "the router is
-    /// losing packets" — the two are different sentences and only one of them is fair.
+    /// Routers often drop ICMP on purpose, so true means unmeasurable, not losing packets
     pub fn router_silent(&self) -> bool {
         self.gateway_sent > 0 && self.gateway_lost >= self.gateway_sent
     }
 }
 
-/// Rounds the raw pings into the numbers a person acts on. Pure, so the arithmetic behind
-/// "the ping spiked" can be tested without a network.
-///
-/// `rtts` is every answered ping in the order it was measured, with the local time it was sent and
-/// whatever was on the processor at that moment — a spike is only worth reporting when it has a
-/// name next to it.
+/// Rounds raw pings into what a person acts on; pure, so the maths is testable
 fn net_summary(rtts: &[(i64, u32, String)]) -> (u32, f64, u32, u32, Vec<(i64, u32, String)>) {
     if rtts.is_empty() {
         return (0, 0.0, 0, 0, Vec::new());
@@ -772,12 +670,10 @@ fn net_summary(rtts: &[(i64, u32, String)]) -> (u32, f64, u32, u32, Vec<(i64, u3
     times.sort_unstable();
     let min = times[0];
     let max = *times.last().unwrap();
-    // An even number of samples has two middle ones; the lower is taken, so the median is always a
-    // number that was actually measured rather than an average nobody pinged.
+    // An even count takes the lower middle, so the median is a value actually measured
     let median = times[(times.len() - 1) / 2];
     let avg = rtts.iter().map(|(_, ms, _)| *ms as f64).sum::<f64>() / rtts.len() as f64;
-    // A spike is judged against the run's own normal, never against a fixed number: on a fibre
-    // line 60 ms is a spike and on mobile internet it is an ordinary packet.
+    // Judged against the run's own median, 60 ms is an ordinary packet on mobile
     let ceiling = NET_SPIKE_MS.max(median.saturating_mul(3));
     let spikes = rtts
         .iter()
@@ -788,27 +684,21 @@ fn net_summary(rtts: &[(i64, u32, String)]) -> (u32, f64, u32, u32, Vec<(i64, u3
     (min, avg, max, median, spikes)
 }
 
-/// Set by `health_watch_cancel`. The watch is one loop on a worker thread, so calling it off is a
-/// flag it reads between samples — the button cannot kill a thread, and does not need to.
+/// Set by health_watch_cancel; the watch loop reads it between samples
 static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// How often a watch pings while it samples. Two seconds catches a dropout that ends a session and
-/// keeps the ethernet traffic small enough to be invisible to the game being watched.
+/// A watch pings every 2 s: enough to catch a dropout, small enough to be invisible
 const NET_EVERY_MS: u64 = 2_000;
-/// A round trip this far above the run's own median — or this many milliseconds, whichever is the
-/// larger — is a spike. Games begin to stutter around a tenth of a second.
+/// Spike threshold in ms above the run's median, games stutter around 120 ms
 const NET_SPIKE_MS: u32 = 120;
-/// Consecutive lost pings that count as a dropout rather than one unlucky packet.
+/// Consecutive lost pings that count as a dropout
 const NET_DROP_RUN: u32 = 2;
-/// Events kept per list: a card is read, not scrolled.
+/// Events kept per list, a card is read rather than scrolled
 const NET_MAX_EVENTS: usize = 8;
-/// Pinged to judge the internet. A public resolver, because game servers and plenty of home routers
-/// drop ICMP and a target that never answers says nothing about the machine.
+/// Public resolver: game servers and home routers drop ICMP
 const NET_TARGET: &str = "1.1.1.1";
 
-/// An IPv4 address as Windows' own network calls want it: the four bytes in that order in memory
-/// (`in_addr` in network byte order), which on a little-endian machine is `from_ne_bytes`, not
-/// `from_be_bytes` — the latter reverses them and pings 4.3.2.1.
+/// Four bytes in memory order, so from_ne_bytes; from_be_bytes would ping 4.3.2.1
 fn ipv4(text: &str) -> Option<u32> {
     let mut bytes = [0u8; 4];
     let mut parts = text.split('.');
@@ -826,13 +716,7 @@ fn ipv4_text(address: u32) -> String {
     format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3])
 }
 
-/// The router this machine sends its traffic through, as Windows routes it. `None` when there is no
-/// route at all — offline, which is itself worth knowing.
-///
-/// Addresses from the documentation ranges are refused: a TAP adapter (WSL, Hyper-V, a VPN client)
-/// answers `GetBestRoute` with `192.0.2.1`, and pinging that is pinging a machine that does not
-/// exist. A gateway nobody can reach reads as "the router is losing packets", which is a false
-/// accusation against working hardware.
+/// Documentation ranges are refused: a TAP adapter (WSL, VPN) answers 192.0.2.1
 fn default_gateway(destination: u32) -> Option<u32> {
     let mut row = MIB_IPFORWARDROW::default();
     let code = unsafe { GetBestRoute(destination, None, &mut row) };
@@ -851,13 +735,10 @@ fn default_gateway(destination: u32) -> Option<u32> {
     Some(hop)
 }
 
-/// One ping through Windows' own ICMP handle. `None` when nothing came back inside the timeout,
-/// which is what a lost packet looks like from the outside.
+/// One ping through Windows' ICMP handle, None when nothing came back in time
 fn net_ping(handle: HANDLE, address: u32) -> Option<u32> {
     let payload = [0u8; 32];
-    // The reply buffer is one `ICMP_ECHO_REPLY` followed by the data that came back. It has to be
-    // pointer-aligned: a byte array would turn the read of a struct holding a pointer into an
-    // unaligned one.
+    // ICMP_ECHO_REPLY holds a pointer, so the buffer must stay u64-aligned
     let mut reply = [0u64; 24];
     let got = unsafe {
         IcmpSendEcho(
@@ -875,18 +756,14 @@ fn net_ping(handle: HANDLE, address: u32) -> Option<u32> {
         return None;
     }
     let answer = unsafe { &*(reply.as_ptr() as *const ICMP_ECHO_REPLY) };
-    // IP_SUCCESS is zero; anything else is the stack or a router refusing, which for the session
-    // that was dropped is the same thing as a lost packet.
+    // IP_SUCCESS is zero, a refusal counts as a lost packet for the dropped session
     if answer.Status != 0 {
         return None;
     }
     Some(answer.RoundTripTime)
 }
 
-/// A short look at the line while a deep scan samples the machine: one ping a second, the internet
-/// and the router, for as long as the scan runs — on its own thread, so the deep scan keeps its
-/// minute instead of growing by one. The watch is where drops are hunted for half an hour; this
-/// only answers "is the connection steady right now".
+/// One ping a second on its own thread during a deep scan, to see the line is steady
 fn probe_link(seconds: u32) -> NetWatch {
     let Some(target) = ipv4(NET_TARGET) else {
         return NetWatch::default();
@@ -943,16 +820,11 @@ fn probe_link(seconds: u32) -> NetWatch {
     }
 }
 
-/// Stops the watch that is running, if one is.
 pub fn cancel() {
     CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Samples the machine once a second for `minutes`, and writes down every moment the sampler itself
-/// was late — which is what a freeze looks like from the inside. Nothing runs afterwards: the loop
-/// ends, the numbers are frozen in the result, and the app keeps no thread.
-/// A whole report at once, so the card's layout can be looked at without sitting through a watch:
-/// `OCZI_WATCH_SIM=1`. A real shape — ten stops, one name across them, a lossy line.
+/// OCZI_WATCH_SIM=1 gives a fake report with a real shape, so the card can be checked fast
 pub fn simulated_watch() -> Watch {
     let started = crate::reminders::now_local();
     let names = ["Discord", "DiscordSystemHelper", "EpicGamesLauncher", "explorer"];
@@ -1038,8 +910,7 @@ pub fn watch(minutes: u32) -> Watch {
     };
     let total = std::time::Duration::from_secs(minutes as u64 * 60);
     CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
-    // Logged at both ends: a watch that starts and has no matching "done" line is a loop that never
-    // returned, which is the one failure the card cannot show.
+    // Logged at both ends: a start with no done line is a loop that never returned
     log::line(format!("health watch start: {minutes} min"));
     let begin = std::time::Instant::now();
     let mut previous_system: Option<(u64, u64)> = None;
@@ -1052,8 +923,7 @@ pub fn watch(minutes: u32) -> Watch {
     let cores = system.dwNumberOfProcessors.max(1) as f64;
     out.cores = cores as u32;
 
-    // The network half. The ICMP handle is opened once and closed at the end; a machine with no
-    // route (offline, a VPN mid-handshake) still gets a watch, it just has nothing to ping.
+    // The ICMP handle is opened here and closed at the end; no route still gets a watch
     let target_ip = ipv4(NET_TARGET);
     let gateway_ip = target_ip.and_then(default_gateway);
     let icmp = unsafe { IcmpCreateFile() }.ok();
@@ -1063,7 +933,7 @@ pub fn watch(minutes: u32) -> Watch {
     let mut gw_lost = 0u32;
     let mut gw_max = 0u32;
     let mut drops: Vec<NetEvent> = Vec::new();
-    // A run of lost pings in progress: how many, when it started, and what was on the processor.
+    // Run of lost pings in progress: count, start time, and what was on the CPU
     let mut lost_run = 0u32;
     let mut lost_at: Option<i64> = None;
     let mut lost_top = String::new();
@@ -1079,8 +949,7 @@ pub fn watch(minutes: u32) -> Watch {
         let elapsed = now_tick.saturating_sub(previous_tick) as f64 / 1_000.0;
         previous_tick = now_tick;
         let raw = system_cpu(&mut previous_system);
-        // The whole ranking, so a stop can say what came second and third as well: an audio suite
-        // or an overlay is the thing behind a stall surprisingly often, and it is rarely first.
+        // Whole ranking, because the thing behind a stall is often second or third
         let ranked = process_cpu(&mut previous_proc, elapsed);
         let top = ranked.first().map(|(name, pct)| (name.clone(), *pct));
         let own_now = own_cpu_ticks();
@@ -1095,7 +964,7 @@ pub fn watch(minutes: u32) -> Watch {
         }
         let cpu = (raw.unwrap_or(0.0) - own_pct / cores).max(0.0);
         let mem = memory_percent().unwrap_or(0.0);
-        // Driver and interrupt time as a share of everything the processors could do this second.
+        // Driver and interrupt time as a share of what the processors could do this second
         let mut dpc_share = 0.0;
         if let Some((dpc, interrupt)) = dpc_ticks() {
             if let Some((prev_dpc, prev_interrupt)) = dpc_previous {
@@ -1111,19 +980,16 @@ pub fn watch(minutes: u32) -> Watch {
         out.cpu_avg += cpu;
         out.cpu_peak = out.cpu_peak.max(cpu);
         out.mem_peak = out.mem_peak.max(mem);
-        // Every process number here is a share of the whole machine.
+        // Every process share here is of the whole machine
         let top = top.map(|(name, pct)| (name, pct / cores));
         if let Some((name, pct)) = &top {
-            // Same rule as the scan: Windows' own processes never get to be "the busiest", because
-            // naming one is a true sentence that helps nobody.
+            // Same rule as the scan: Windows' own processes never get to be the busiest
             if *pct > out.busiest_pct && !NOISE.contains(&name.to_lowercase().as_str()) {
                 out.busiest_pct = *pct;
                 out.busiest = name.clone();
             }
         }
-        // A second of sleep that lasted half as long again is the machine having stopped, not the
-        // scheduler being busy: Windows does not delay a thread by seconds because of a queue.
-        // Anything past two minutes is the machine sleeping, which is not a freeze.
+        // A sleep 1.6 s late means the machine stopped, past 120 s it was asleep not frozen
         if elapsed >= 1.6 && elapsed < 120.0 {
             let at = crate::reminders::now_local();
             let (name, pct) = top.clone().unwrap_or_default();
@@ -1145,8 +1011,7 @@ pub fn watch(minutes: u32) -> Watch {
                     .collect(),
             });
         }
-        // The network, on its own clock: every two seconds is enough resolution for a session that
-        // dropped, and it keeps the watch from doubling its own traffic.
+        // Network on its own clock, every 2 s catches a session that dropped
         if let Some(handle) = icmp {
             if let (true, Some(target)) = (now_tick >= next_ping, target_ip) {
                 next_ping = now_tick + NET_EVERY_MS;
@@ -1156,8 +1021,7 @@ pub fn watch(minutes: u32) -> Watch {
                 match net_ping(handle, target) {
                     Some(rtt) => {
                         net_rtts.push((at, rtt, who));
-                        // A run that just ended is a dropout, written down with what was on the
-                        // processor while it lasted — that name is the game the session went with.
+                        // A finished run is a dropout, saved with whatever was on the CPU
                         if lost_run >= NET_DROP_RUN && drops.len() < NET_MAX_EVENTS {
                             let start = lost_at.unwrap_or(at);
                             drops.push(NetEvent {
@@ -1179,8 +1043,7 @@ pub fn watch(minutes: u32) -> Watch {
                         }
                     }
                 }
-                // The router answers for the local half: a clean gateway next to a lossy internet
-                // is the provider's fault, and both bad means the Wi-Fi or the router.
+                // Clean gateway next to a lossy internet means the provider, both bad is local
                 if let Some(gw) = gateway_ip {
                     gw_sent += 1;
                     match net_ping(handle, gw) {
@@ -1198,7 +1061,7 @@ pub fn watch(minutes: u32) -> Watch {
     if let Some(handle) = icmp {
         let _ = unsafe { IcmpCloseHandle(handle) };
     }
-    // A run still open when the watch ended is a dropout like any other.
+    // A run still open when the watch ended is a dropout like any other
     if lost_run >= NET_DROP_RUN && drops.len() < NET_MAX_EVENTS {
         let start = lost_at.unwrap_or(out.started);
         drops.push(NetEvent {
@@ -1257,11 +1120,8 @@ pub fn watch(minutes: u32) -> Watch {
     out
 }
 
-/// Folds the stops into what they add up to: one entry per name, how often they come, and which
-/// driver suites are on the machine when the driver time was the story. Pure, so the arithmetic
-/// behind "the same thing every ten minutes" is testable without freezing anything.
+/// Folds the stops into per-name counts and driver suspects; pure, so it is testable
 fn settle_stalls(out: &mut Watch) {
-    // One entry per name instead of one line per stop.
     let mut by_name: Vec<Culprit> = Vec::new();
     for stall in &out.stalls {
         if stall.dpc >= 8.0 {
@@ -1288,8 +1148,7 @@ fn settle_stalls(out: &mut Watch) {
     by_name.truncate(3);
     out.culprits = by_name;
 
-    // How often the stops come, because "every ten minutes" and "twice in three hours" send you to
-    // completely different places.
+    // Spacing matters: every ten minutes and twice in three hours send you elsewhere
     let mut times: Vec<i64> = out.stalls.iter().map(|s| s.at).collect();
     times.sort_unstable();
     if times.len() >= 2 {
@@ -1297,16 +1156,13 @@ fn settle_stalls(out: &mut Watch) {
         gaps.sort_unstable();
         out.gap_minutes = gaps[gaps.len() / 2].max(0) as u32;
     }
-    // Driver time in double digits is a driver, and the vendors whose filters are the usual
-    // suspects are worth naming — as present on the machine, never as convicted.
+    // Driver time in double digits means a driver, vendors are named as present not guilty
     if out.dpc_peak >= 8.0 {
         out.suspects = driver_suspects();
     }
 }
 
-/// Driver suites that live in user space on this machine and are the usual companions of a stall
-/// with heavy driver time. Matched on process names, which is a list of what is running now — the
-/// report says "present", never "guilty".
+/// User-space driver suites seen at stalls with heavy driver time, matched on names
 fn driver_suspects() -> Vec<String> {
     const KNOWN: &[(&str, &str)] = &[
         ("sonar", "SteelSeries Sonar"),
@@ -1348,13 +1204,13 @@ fn save_watch(watch: &Watch) {
     }
 }
 
-/// The last watch ever run, so a freeze report survives a restart.
+/// The last watch ever run, so a freeze report survives a restart
 pub fn last_watch() -> Option<Watch> {
     let bytes = std::fs::read(watch_path()).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// The watch as text, for `oczi.exe --watch` and for the model.
+/// Watch as text, for oczi.exe --watch and for the model
 pub fn describe_watch(watch: &Watch) -> String {
     let mut out = format!(
         "Obserwacja {} min od {}{}: {} próbek, {} zatrzymań, najdłuższe {} ms\n",
@@ -1381,8 +1237,7 @@ pub fn describe_watch(watch: &Watch) -> String {
             watch.busiest, watch.busiest_pct, watch.cores
         ));
     }
-    // Who was on the processor at the stops, counted once per name: the model reads this instead
-    // of twelve timestamps and can go straight to the name that keeps appearing.
+    // Once per name, so the model goes straight to the name that keeps appearing
     if !watch.culprits.is_empty() || watch.driver_stalls > 0 || watch.blind_stalls > 0 {
         let mut parts: Vec<String> = watch
             .culprits
@@ -1406,9 +1261,7 @@ pub fn describe_watch(watch: &Watch) -> String {
             watch.suspects.join(", ")
         ));
     }
-    // The network, in the terms people bring it up in: was the ping steady, did anything go
-    // missing, and — when it did — was the router still answering, which decides whether the
-    // provider or the local side is to blame.
+    // Network in the terms people use: steady, anything missing, did the router answer
     if watch.net.sent > 0 {
         out.push_str(&format!(
             "Sieć ({}): {} prób, {:.1}% strat, RTT min/średnio/median/max = {}/{:.0}/{}/{} ms\n",
@@ -1482,8 +1335,7 @@ pub fn describe_watch(watch: &Watch) -> String {
         out.push_str("Sieci nie udało się zmierzyć (brak trasy albo ICMP zablokowane)\n");
     }
     for stall in &watch.stalls {
-        // The process named here is the one on the processor when the machine came back — the
-        // closest thing to a culprit a sampler can honestly offer.
+        // Named here is whoever was on the CPU when the machine came back
         out.push_str(&format!(
             "- {} zatrzymanie {} ms (DPC {:.0}%), proces: {}\n",
             stall.at_text,
@@ -1491,7 +1343,7 @@ pub fn describe_watch(watch: &Watch) -> String {
             stall.dpc,
             if stall.top.is_empty() { "nieznany".to_string() } else { format!("{} ({:.0}% mocy maszyny)", stall.top, stall.top_pct) }
         ));
-        // Whoever came second and third matters more than it looks: the game is always first.
+        // Second and third matter more than they look, the game is always first
         if stall.tops.len() > 1 {
             let also: Vec<String> = stall
                 .tops
@@ -1507,28 +1359,20 @@ pub fn describe_watch(watch: &Watch) -> String {
 
 // ── The event log ─────────────────────────────────────────────────────────────
 
-/// The bits of an event this module reads: what Windows calls it, and the parameters that say
-/// which program, service or driver it was about.
+/// Fields this module reads: what Windows calls the event and its parameters
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Event {
     pub(crate) id: u32,
     pub(crate) provider: String,
-    /// The event's own parameters, in the order Windows wrote them: the program for an
-    /// application error, the service for a service failure, the driver for a display reset.
+    /// Parameters in the order Windows wrote them: program, service or driver
     pub(crate) data: Vec<String>,
-    /// The same parameters by name, for the providers that label them. Kernel-Power's 41 is the
-    /// one this module needs: `BugcheckCode` and `PowerButtonTimestamp` are what turn "it went
-    /// down" into "it went down without a bugcheck, and nobody pressed the button".
+    /// The same parameters by name, for providers that label them; Kernel-Power 41 needs it
     pub(crate) named: HashMap<String, String>,
-    /// Local wall-clock seconds, so an event can be subtracted from a scan's stamp or from a boot
-    /// time. Zero when Windows wrote no time, which no real event does.
+    /// Local wall-clock seconds, zero when Windows wrote no time
     pub(crate) at: i64,
 }
 
-/// A quoted attribute's value, whichever quote mark it uses. `EvtRender` writes the event XML with
-/// **single** quotes — matching on `Name="` therefore found nothing, every event came back with an
-/// empty provider, and the classification table below matched no event at all. Two crashes in one
-/// night were logged as "event log: fine" because of that one character.
+/// EvtRender writes XML attributes in single quotes, matching on a double quote finds none
 fn attr(text: &str, name: &str) -> Option<String> {
     let open = format!("{name}=");
     let start = text.find(&open)? + open.len();
@@ -1554,8 +1398,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// The machine's own clock offset from UTC, in seconds. Event stamps are UTC; everything the app
-/// shows and stores is local wall-clock, so one conversion here keeps the two comparable.
+/// Local offset from UTC in seconds, event stamps are UTC and everything shown is local
 pub(crate) fn local_offset() -> i64 {
     let utc = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1564,13 +1407,12 @@ pub(crate) fn local_offset() -> i64 {
     crate::reminders::now_local() - utc
 }
 
-/// When this session started, in the same local seconds: uptime subtracted from now. An event
-/// stamped before this belongs to whatever ran before the boot.
+/// Session start in local seconds: now minus uptime
 pub(crate) fn boot_local() -> i64 {
     crate::reminders::now_local() - (unsafe { GetTickCount64() } / 1_000) as i64
 }
 
-/// `2026-11-13T23:13:06.4701472Z` → local wall-clock seconds.
+/// A UTC event stamp as local wall-clock seconds
 fn local_at(xml: &str) -> Option<i64> {
     let stamp = xml
         .split_once("<TimeCreated ")
@@ -1586,7 +1428,7 @@ fn local_at(xml: &str) -> Option<i64> {
     Some(days_from_civil(y, mo, d) * 86_400 + hh * 3_600 + mm * 60 + ss + local_offset())
 }
 
-/// Text between `<tag …>` and `</tag>`, for the flat fields of the event XML.
+/// Text between a tag's brackets, for the flat fields of the event XML
 fn tag_value(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}");
     let start = xml.find(&open)?;
@@ -1595,9 +1437,7 @@ fn tag_value(xml: &str, tag: &str) -> Option<String> {
     Some(xml[after..close].to_string())
 }
 
-/// Every `<Data>` value in the order Windows wrote them. The schema differs between providers
-/// (`<Data Name="param1">` for an application error, a bare `<Data>` elsewhere), so this takes
-/// whatever sits between the tags and leaves the meaning to the caller.
+/// Every Data value in order; schemas differ, so the meaning is left to the caller
 fn data_values(xml: &str) -> Vec<String> {
     let mut out = Vec::new();
     for chunk in xml.split("<Data").skip(1) {
@@ -1622,8 +1462,7 @@ fn parse_event(xml: &str) -> Option<Event> {
         .split_once("<Provider ")
         .and_then(|(_, rest)| attr(rest, "Name"))
         .unwrap_or_default();
-    // The labelled parameters, for the providers that have them. A `<Data Name='BugcheckCode'>`
-    // carries its meaning in the attribute, and the positional list cannot say which is which.
+    // Labelled parameters: the attribute carries the meaning a positional list cannot
     let mut named = HashMap::new();
     for chunk in xml.split("<Data ").skip(1) {
         let Some(gt) = chunk.find('>') else {
@@ -1648,7 +1487,7 @@ fn parse_event(xml: &str) -> Option<Event> {
 }
 
 fn render(handle: EVT_HANDLE) -> Option<String> {
-    // An event's XML is a couple of kilobytes; anything past this is not ours to print.
+    // Event XML is a couple of kilobytes, larger is not ours to print
     let mut buffer = vec![0u8; 64 * 1024];
     let mut used = 0u32;
     let mut properties = 0u32;
@@ -1673,19 +1512,11 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// One query against one channel, capped. The XPath is the caller's: a scan wants everything that
-/// went wrong in three days, while a forensic pass wants a handful of specific providers, and
-/// `reverse` reads newest first — which is how the last thing before the machine died is found
-/// without walking a day of log to get to it.
+/// One capped query on one channel, reverse reads newest first
 pub(crate) fn query_events(channel: &str, xpath: &str, cap: usize, reverse: bool) -> Vec<Event> {
     let channel_w = wide(channel);
     let query_w = wide(xpath);
-    // A tolerant query: one unreadable channel is a missing row, not an empty answer for all of
-    // them. `EvtQuery` refusing the whole set is how a scan reported "no events" about a log it
-    // had never opened.
-    // Newest-first has to be asked for: without a direction flag Windows reads the log oldest
-    // first, and "the last thing before the machine died" then came back as the oldest line it was
-    // allowed to read.
+    // Tolerate errors per channel, and ask for the direction or Windows reads oldest first
     let flags = EvtQueryChannelPath.0
         | EvtQueryTolerateQueryErrors.0
         | if reverse {
@@ -1725,27 +1556,23 @@ pub(crate) fn query_events(channel: &str, xpath: &str, cap: usize, reverse: bool
     out
 }
 
-/// Errors and warnings from one channel, newest first, capped. The query filters by level and by
-/// age inside Windows, so a machine with a busy log is not read event by event.
+/// Errors and warnings from one channel, filtered by level and age inside Windows
 fn channel_events(channel: &str, cap: usize, window_ms: i64) -> Vec<Event> {
     let xpath =
         format!("*[System[(Level<=3) and TimeCreated[timediff(@SystemTime) <= {window_ms}]]]");
     query_events(channel, &xpath, cap, false)
 }
 
-/// One report Windows left behind in its WER archive: the file that names a crash's faulting module
-/// and a bugcheck's code. This is what the event log does not carry — its 1001 says "a bugcheck
-/// happened", the report says *which code, which module, which program*.
+/// One WER report: the faulting module and bugcheck code the event log does not carry
 #[derive(Debug, Clone, Default)]
 struct WerReport {
     event: String,
     fields: HashMap<String, String>,
-    /// Local wall-clock seconds, from the report file itself.
+    /// From the report file's own timestamp
     at: i64,
 }
 
-/// `Sig[3].Name=Fault Module Name` / `Sig[3].Value=nvwgf2umx.dll` — the archive's own key-value
-/// lines, parsed the way Windows writes them: one `key=value` per line, BOM and blanks ignored.
+/// One key=value per line, BOM and blanks ignored
 fn parse_wer(text: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for line in text.lines() {
@@ -1762,9 +1589,7 @@ fn parse_wer(text: &str) -> HashMap<String, String> {
     out
 }
 
-/// The value that belongs to a label. The archive numbers its fields (`Sig[3].Name=Fault Module
-/// Name`, `Sig[3].Value=nvwgf2umx.dll`), so the label is looked up first and its sibling read by
-/// name — matching the label text against a *value* is how this reads `BCCode` as if it were a code.
+/// Value of a label: fields are numbered, so read the sibling Sig[n].Value by name
 fn wer_field(fields: &HashMap<String, String>, needle: &str) -> Option<String> {
     let needle = needle.to_lowercase();
     for (key, label) in fields {
@@ -1782,8 +1607,7 @@ fn wer_field(fields: &HashMap<String, String>, needle: &str) -> Option<String> {
     None
 }
 
-/// Every report in the WER archive newer than `window`, newest first. Reading the archive is a few
-/// hundred small files at most; a machine that crashes often has thousands, so the walk is capped.
+/// WER reports newer than the window, newest first, and the walk is capped
 fn wer_reports(window_secs: i64, now: i64) -> Vec<WerReport> {
     const CAP: usize = 200;
     let mut out = Vec::new();
@@ -1801,8 +1625,7 @@ fn wer_reports(window_secs: i64, now: i64) -> Vec<WerReport> {
             if !meta.is_dir() {
                 continue;
             }
-            // The file's own timestamp is enough to place the crash in time, and unlike the
-            // EventTime field it cannot be a different epoch.
+            // The file's own timestamp, EventTime can be a different epoch
             let at = meta
                 .modified()
                 .ok()
@@ -1827,13 +1650,10 @@ fn wer_reports(window_secs: i64, now: i64) -> Vec<WerReport> {
     out
 }
 
-/// A bugcheck code as Windows writes it: `159` → `0x9f`, already known codes lower-cased so the
-/// language table can carry one row per family.
+/// 159 becomes 0x9f, lower-cased so the language table keeps one row per family
 fn bugcheck_code(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    // WER writes the code in decimal (159 is 0x9F); the event log writes it decimal too, and a
-    // value that already carries `0x` is hex. Reading "159" as hex produced 0x159 — a code that
-    // exists in no table and would have been reported as the wrong bugcheck.
+    // WER and the event log write decimal, a value already carrying 0x is hex
     let value = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
         Some(hex) => u32::from_str_radix(hex, 16).ok()?,
         None => raw.parse::<u32>().ok()?,
@@ -1841,9 +1661,7 @@ fn bugcheck_code(raw: &str) -> Option<String> {
     (value != 0).then(|| format!("0x{value:x}"))
 }
 
-/// What a bugcheck code means to a person, as a token. Only the codes a home machine actually
-/// produces are here; anything else falls back to the code itself, which is still a real answer —
-/// it is the string you type into a search box.
+/// What a bugcheck means as a token, unknown codes fall back to the code itself
 fn bugcheck_cause(code: &str) -> String {
     let known = matches!(
         code,
@@ -1856,25 +1674,18 @@ fn bugcheck_cause(code: &str) -> String {
     }
 }
 
-/// What an event means for the machine's health, or `None` for the thousands of entries that say
-/// nothing about it. This list is the verdict's whole vocabulary, so a noisy provider — DCOM's
-/// 10016, say — needs no filter of its own: it simply is not here.
+/// The verdict's whole vocabulary: anything not listed here is ignored
 fn classify(e: &Event) -> Option<(&'static str, &'static str)> {
     let p = e.provider.trim_start_matches("Microsoft-Windows-");
     Some(match (p, e.id) {
         ("Kernel-Power", 41) => ("restart", "crit"),
-        // 6008 says the same thing about the same shutdown that 41 already reported, and its
-        // parameter is a date string rather than a program — counting both put three critical rows
-        // on the card for two crashes, one of them reading "unexpected restart (23:20:09".
+        // 6008 repeats 41 with a date instead of a program, counting both doubles a crash
         ("WER-SystemErrorReporting", 1001) => ("bugcheck", "crit"),
         ("WHEA-Logger", _) => ("hardware", "crit"),
         ("Application Error", 1000) => ("appCrash", "warn"),
         ("Application Hang", 1002) => ("appHang", "warn"),
         ("Display", 4101) => ("driverReset", "warn"),
-        // A service that failed to start or timed out is not a finding: Windows writes a 7000+7009
-        // pair whenever a background service is not ready at boot (Steam's is a manual service that
-        // starts with the game), and there is nothing a person can do about it. What stays here is
-        // only what is worth acting on.
+        // Service 7000 and 7009 pairs happen at every boot (Steam), nothing to act on
         ("Kernel-Processor-Power", 37) => ("throttle", "warn"),
         ("disk", 7) | ("disk", 51) | ("disk", 153) => ("diskError", "warn"),
         ("Ntfs", 55) | ("Ntfs", 130) => ("diskError", "crit"),
@@ -1882,8 +1693,7 @@ fn classify(e: &Event) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// A parameter as a card can show it: a full path becomes its last segment, and a long value is
-/// cut rather than allowed to push the row out of the window.
+/// A path becomes its last segment and a long value is cut to fit the card
 fn short_subject(raw: &str) -> String {
     let name = raw
         .rsplit(['\\', '/'])
@@ -1904,8 +1714,7 @@ fn check(id: &str, state: &str) -> Check {
     }
 }
 
-/// The sentence that goes under a finding. Every kind has one, because a coloured line with no
-/// explanation is the thing a person cannot act on — the token is translated on the island side.
+/// Sentence under a finding, the token itself is translated on the island side
 fn cause_of(kind: &str) -> String {
     let known = matches!(
         kind,
@@ -1948,17 +1757,14 @@ fn finding(kind: &str, severity: &str, subject: &str, value: &str) -> Finding {
     }
 }
 
-/// 100 minus what the findings cost, floored at 5: the machine still runs, and a percentage that
-/// reads 0 % says "dead" rather than "look at this".
+/// 100 minus what the findings cost, floored at 5 so a bad machine never reads as dead
 fn score(findings: &[Finding]) -> u32 {
     let mut score = 100i32;
     for f in findings {
         score -= match f.severity.as_str() {
             "crit" => 22,
             "warn" => 8,
-            // `past` is a fact about what happened before, not a problem now: the card still lists
-            // it, the score does not carry it. A machine that hung three days ago is not a machine
-            // that is wrong today.
+            // past stays on the card but costs no score, yesterday's hang is not today's
             "past" => 0,
             _ => 2,
         };
@@ -1966,8 +1772,7 @@ fn score(findings: &[Finding]) -> u32 {
     score.clamp(5, 100) as u32
 }
 
-/// Groups the events by what they were about, so forty crashed launches of one program read as
-/// one finding with the number 40 rather than as forty identical lines.
+/// Groups events by kind and subject, so forty crashed launches read as one row
 fn event_findings(events: &[Event], now: i64, reported_boot: Option<i64>) -> Vec<Finding> {
     // (kind, subject) → (count, severity, newest stamp)
     let mut grouped: HashMap<(String, String), (u32, &'static str, i64)> = HashMap::new();
@@ -1982,11 +1787,7 @@ fn event_findings(events: &[Event], now: i64, reported_boot: Option<i64>) -> Vec
         let Some((kind, severity)) = classify(e) else {
             continue;
         };
-        // The subject is whichever program or driver the event was about — Windows puts it in the
-        // first parameter. Anything without one is named after its provider, which is the most a
-        // card can say about it. 41 is the exception: its first parameter is the bugcheck code, and
-        // "unexpected restart (0, 2×)" is what that reads as, so the moment it happened is named
-        // instead.
+        // Event id 41 carries a bugcheck code, so the time is named instead.
         let subject = if e.provider.ends_with("Kernel-Power") && e.id == 41 {
             crate::reminders::format_local(e.at)
         } else {
@@ -2046,12 +1847,11 @@ fn event_findings(events: &[Event], now: i64, reported_boot: Option<i64>) -> Vec
 /// counts as "heavy" sit in one place, above the event log's story.
 fn load_findings(load: &Burst) -> Vec<Finding> {
     let mut out = Vec::new();
-    // The trimmed peak, the same number the card prints: a finding that says 99 % beside a footer
-    // that says 88 % is the kind of contradiction that makes a tool look broken.
+    // The same trimmed peak the card prints, two different numbers look like a broken tool
     let peak = load.cpu_peak();
     if peak >= 95.0 {
         let mut f = finding("cpuHigh", "warn", "", &format!("{:.0}", peak));
-        // Naming the process is the whole difference between "something happened" and an answer.
+        // A name turns something happened into an answer
         if let Some((name, _)) = &load.peak_top {
             f.cause = format!("peak.{name}");
         }
@@ -2068,13 +1868,11 @@ fn load_findings(load: &Burst) -> Vec<Finding> {
     out
 }
 
-/// Everything the scan reports, in one pass. `deep` takes a minute of samples instead of three
-/// seconds — still one pass, still nothing left running afterwards.
+/// Everything a scan reports; deep samples for a minute instead of three seconds
 pub fn scan(deep: bool) -> Report {
     let started = unsafe { GetTickCount64() };
     let at = crate::reminders::now_local();
-    // Deep only, and beside the sampling rather than after it: the scan keeps its minute while the
-    // line is tested, and a quick look is all a one-off scan can honestly promise.
+    // Deep only and beside the sampling, not after it, so the scan keeps its minute
     let link = if deep {
         Some(std::thread::spawn(|| probe_link(45)))
     } else {
@@ -2088,7 +1886,7 @@ pub fn scan(deep: bool) -> Report {
     let mut findings: Vec<Finding> = Vec::new();
     let mut checks: Vec<Check> = Vec::new();
 
-    // ── What the machine is doing right now.
+    // What the machine is doing right now
     findings.extend(load_findings(&load));
     checks.push(check(
         "load",
@@ -2098,16 +1896,13 @@ pub fn scan(deep: bool) -> Report {
             "ok"
         },
     ));
-    // One process holding the machine on its own — measured against the whole machine, because a
-    // single core at 100 % on a modern PC is one thread doing its job, and never a process Windows
-    // runs itself: "msedgewebview2 used 100 %" was the report's own window.
+    // One process holding the machine, measured against all cores and never a Windows one
     if let Some((name, pct)) = &load.hog {
         let share = pct / load.cores as f64;
         let noisy = NOISE.contains(&name.to_lowercase().as_str());
         if !noisy && share >= 25.0 && load.cpu_avg() >= 40.0 {
             let mut f = finding("hog", "warn", name, &format!("{share:.0}"));
-            // Closing a program is the only repair here, and even that asks it to close as its own
-            // quit would, so nothing is lost that the program would not lose anyway.
+            // Asked to close as its own quit would, so nothing is lost it would keep
             f.fixable = true;
             f.action = "closeProcess".to_string();
             f.arg = name.clone();
@@ -2115,25 +1910,20 @@ pub fn scan(deep: bool) -> Report {
         }
     }
 
-    // ── The event log: what already happened, whether or not anyone was watching. A deep scan
-    // looks a week back instead of three days, which is the difference between "nothing today" and
-    // "it happened on Thursday".
+    // The event log: what already happened. Deep looks a week back instead of a day
     let window = if deep {
         EVENT_WINDOW_DEEP_MS
     } else {
         EVENT_WINDOW_MS
     };
-    // Read before the log, because the two describe the same event: a crash report names the boot it
-    // follows, and the 41 written at that boot must not also be counted as "an unexpected restart" —
-    // one freeze, one row.
+    // Read before the log: the crash report names its boot, and that boot's 41 is a repeat
     let crash = crate::crash::record();
     let mut events = channel_events("System", EVENT_CAP, window);
     events.extend(channel_events("Application", EVENT_CAP, window));
     let from_log = event_findings(&events, at, crash.as_ref().map(|c| c.boot_at));
     checks.push(check(
         "events",
-        // A log entry from before yesterday is history: it stays in the list, but a dot that says
-        // "worth a look" next to a machine at 100 % is a warning nobody can act on.
+        // Old log entries stay in the list but carry no dot, nobody can act on them
         if from_log.iter().any(|f| f.severity == "crit") {
             "bad"
         } else if from_log.iter().any(|f| f.severity == "warn") {
@@ -2144,19 +1934,13 @@ pub fn scan(deep: bool) -> Report {
     ));
     findings.extend(from_log);
 
-    // ── The last time the machine went down on its own: read for a cause, not for the event. The
-    // kernel's own 41 parameters, the dump that a bugcheck would have written and did not, a
-    // hardware error, and whatever changed in the minutes before — plus the history, because the
-    // same verdict three times is a pattern rather than an accident.
+    // The last shutdown alone: kernel 41 parameters, missing dump, hardware error, history
     match crash {
         Some(crash) => {
-            // Fresh means "worth holding against the machine now": the same day the freeze happened
-            // it is a problem, the day after it is a fact the report keeps. Without that line the
-            // card sat at 5 % for as long as the log remembered the crash.
+            // Fresh means worth holding against the machine now, a day later it is a fact
             let fresh = at - crash.at <= FRESH_SECS;
             let when = crash.at_text.clone();
-            // A bugcheck already has its own finding from the event log, with the code the WER
-            // report carried; repeating it here would be the same crash counted twice.
+            // A bugcheck already has its finding from the log, this would count it twice
             if crash.verdict != "bugcheck" {
                 let mut f = match crash.verdict.as_str() {
                     "powerMode" => finding(
@@ -2204,7 +1988,7 @@ pub fn scan(deep: bool) -> Report {
         None => checks.push(check("crash", "ok")),
     }
 
-    // ── The machine's own state: room on the disks, what starts with it, what is waiting.
+    // The machine's own state: disks, autostart entries, a pending reboot
     let (disks, low_disk) = crate::pc::disk_health();
     for disk in &low_disk {
         findings.push(finding("diskFull", "warn", disk, ""));
@@ -2216,19 +2000,17 @@ pub fn scan(deep: bool) -> Report {
 
     let (enabled, leftovers) = crate::startup::health_facts();
     for name in leftovers.iter().take(4) {
-        // A leftover entry is the one thing in this scan that can be tidied from here, and the
-        // switch-off is the same write Task Manager makes: the entry stays, it stops starting.
+        // The same write Task Manager makes: the entry stays, it stops starting
         let mut f = finding("startupLeftover", "info", name, "");
         f.fixable = true;
         f.action = "disableStartup".to_string();
         f.arg = name.clone();
         findings.push(f);
     }
-    // How many entries are *on* is a fact about the machine, not a problem with it: it used to sit
-    // in this list looking like one, so "4 things wrong" included a number that was not a thing.
+    // How many entries are on is a fact about the machine, not a finding
     if enabled >= 12 {
         let mut f = finding("startupMany", "info", "", &enabled.to_string());
-        // Never counted as a finding: the note exists to put the leftovers in perspective.
+        // Never counted as a finding, the note puts the leftovers in perspective
         f.kind = "startupVolume".to_string();
         findings.push(f);
     }
@@ -2237,9 +2019,7 @@ pub fn scan(deep: bool) -> Report {
         if leftovers.is_empty() { "ok" } else { "warn" },
     ));
 
-    // ── Deep only: what Windows wrote down about its own crashes. The event log says a crash
-    // happened; the archive says which code and which module — the difference between "it crashed"
-    // and "nvwgf2umx.dll crashed it, three times, since Tuesday".
+    // Deep only: the archive names code and module, the log only says a crash happened
     if deep {
         let reports = wer_reports(window, at);
         let mut seen: HashMap<(String, String), (u32, i64)> = HashMap::new();
@@ -2256,8 +2036,7 @@ pub fn scan(deep: bool) -> Report {
                 slot.0 += 1;
                 slot.1 = slot.1.max(report.at);
             } else if event.contains("appcrash") || event.contains("apphang") {
-                // The faulting module, not the application: the application is the victim, and the
-                // event log already names it. This is the driver or DLL that took it down.
+                // The faulting module, not the application: the app is the victim
                 let module = wer_field(&report.fields, "fault module name")
                     .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("unknown"));
                 if let Some(module) = module {
@@ -2272,8 +2051,7 @@ pub fn scan(deep: bool) -> Report {
                 }
             }
         }
-        // A report from a week ago is history, and a program that fell over once is an exit: only a
-        // repeated one earns a line and a red dot on this check.
+        // Only a repeated crash inside the window earns a red dot
         let found = seen.iter().any(|((kind, _), (count, newest))| {
             at - *newest <= FRESH_SECS && (kind == "bugcheck" || *count >= APP_REPEAT)
         });
@@ -2286,26 +2064,22 @@ pub fn scan(deep: bool) -> Report {
             f.cause = if kind == "bugcheck" {
                 bugcheck_cause(&subject)
             } else {
-                // The module's name is in the finding itself; what a person does not know is what a
-                // "faulting module" is, and that is the sentence.
+                // The module name is already in the finding, the cause explains the term
                 "module".to_string()
             };
             findings.push(f);
         }
-        // Green when nothing is in the archive, red when a crash report is: this is the check that
-        // answers "did anything crash on this machine", so it is the one that must not lie.
+        // This check answers did anything crash, so it must not lie
         checks.push(check("wer", if found { "bad" } else { "ok" }));
     }
 
-    // ── Deep only: a program running out of a temp or downloads folder. Not proof of anything, so
-    // it is a note — but it is the one line in this report that can be about something unsafe.
+    // Deep only: a program running from a temp or downloads folder, a note not proof
     if deep {
         let odd = odd_processes();
         for name in &odd {
             findings.push(finding("oddProcess", "info", name, ""));
         }
-        // Amber only when the check actually found something: a warning colour with nothing behind
-        // it is the dot nobody can act on, which is exactly how this one read.
+        // Amber only when something was found, a colour with nothing behind it is noise
         checks.push(check("origin", if odd.is_empty() { "ok" } else { "warn" }));
     }
 
@@ -2326,9 +2100,7 @@ pub fn scan(deep: bool) -> Report {
         ));
     }
 
-    // A dry run he can look at without waiting for a real crash: `OCZI_HEALTH_SIM=1` adds the three
-    // findings a bad week leaves behind, so the card, the colour and the wording can be checked on
-    // a healthy machine. Nothing else about the scan changes.
+    // OCZI_HEALTH_SIM=1 adds the three findings a bad week leaves, for checking the card
     if std::env::var("OCZI_HEALTH_SIM").is_ok() {
         let mut bug = finding("bugcheck", "crit", "0x9f", "2");
         bug.cause = bugcheck_cause("0x9f");
@@ -2353,8 +2125,7 @@ pub fn scan(deep: bool) -> Report {
         mem_max: load.mem_max,
         cores: load.cores,
         hog: load.hog.clone().map(|(n, _)| n).unwrap_or_default(),
-        // Share of the whole machine, not of one core: "100 % of a core" on sixteen reads as a
-        // machine at its limit, which is the opposite of what it means.
+        // Share of the whole machine, 100 % of a core on sixteen cores misleads
         hog_pct: load
             .hog
             .as_ref()
@@ -2380,7 +2151,7 @@ pub fn scan(deep: bool) -> Report {
     report
 }
 
-/// A restart is waiting once Windows has staged one of these.
+/// A restart is waiting once Windows has staged one of these
 fn pending_reboot() -> bool {
     crate::startup::key_exists(
         "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending",
@@ -2410,8 +2181,7 @@ fn save_last(report: &Report) {
     }
 }
 
-/// Hands a finished scan to the island, so every number on screen follows whatever ran — a scan
-/// started from the report window included, which is how the card and the window stop disagreeing.
+/// Hands a finished scan to the island so the card and the window stop disagreeing
 pub fn show(report: &Report) {
     let Some(app) = crate::app() else {
         return;
@@ -2421,9 +2191,7 @@ pub fn show(report: &Report) {
     }
 }
 
-/// The last verdict as text, for the model's `health_report` tool. It never scans by itself: a tool
-/// call is already a conversation, and a three-second measurement inside one is a stall nobody
-/// asked for — the answer says when the numbers are from, and the model can offer a fresh scan.
+/// The last verdict as text for the model; it never scans, a tool call must not stall
 pub fn describe_last() -> String {
     match last() {
         Some(report) => describe(&report),
@@ -2432,7 +2200,7 @@ pub fn describe_last() -> String {
     }
 }
 
-/// The verdict the hub's stats line shows before anything is scanned again this session.
+/// Last verdict, for the hub's stats line before anything is scanned again
 pub fn last() -> Option<Report> {
     let bytes = std::fs::read(path()).ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -2440,13 +2208,10 @@ pub fn last() -> Option<Report> {
 
 // ── Fixes ─────────────────────────────────────────────────────────────────────
 
-/// The one place that changes the machine, and only for an action the user picked after reading
-/// the finding. Closing a program is the only fix offered so far: it asks the program to close
-/// first, exactly as `kill_process` does, and refuses a name it cannot mean.
+/// The one place that changes the machine, only for an action the user picked
 pub fn fix(action: &str, arg: &str) -> Result<String, String> {
     match action {
-        // The safe "remove": Windows' own switch-off, the one Task Manager flips, so the entry is
-        // still there to be turned back on and nothing on the disk is touched.
+        // Windows' own switch-off, the one Task Manager flips; the entry stays on disk
         "disableStartup" => {
             let name = arg.trim();
             if name.is_empty() {
@@ -2471,8 +2236,7 @@ pub fn fix(action: &str, arg: &str) -> Result<String, String> {
     }
 }
 
-/// The scan as the text the model reads, and as the answer to `oczi.exe --health`. The sentences
-/// are for the model and the window, which translate what they show — see the file header.
+/// The scan as text for the model and for oczi.exe --health
 pub fn describe(report: &Report) -> String {
     let mut out = format!(
         "Zdrowie komputera: {}%\nSkan: {} ({} ms, {} próbek)\n",
@@ -2513,8 +2277,7 @@ mod tests {
 
     #[test]
     fn pings_become_a_median_and_the_spikes_above_it() {
-        // Nine steady pings and one bad one: the median stays the steady value, and the bad packet
-        // is what a person would call a spike.
+        // Nine steady pings and one bad one: the median stays, the bad packet is the spike
         let mut rtts: Vec<(i64, u32, String)> = (0..9)
             .map(|i| (1_000 + i, 20 + i as u32, "cs2.exe".to_string()))
             .collect();
@@ -2523,8 +2286,7 @@ mod tests {
         assert_eq!(min, 20);
         assert_eq!(max, 240);
         assert_eq!(median, 24);
-        // (20+21+…+28 + 240) / 10 = 45.6: the one bad packet is a tenth of the average, which is
-        // the whole reason the median is what the card shows.
+        // One bad packet moves a tenth of the average, which is why the card shows median
         assert!((avg - 45.6).abs() < 0.1, "avg was {avg}");
         assert_eq!(spikes.len(), 1);
         assert_eq!(spikes[0].1, 240);
@@ -2533,7 +2295,7 @@ mod tests {
 
     #[test]
     fn a_slow_line_does_not_call_every_packet_a_spike() {
-        // Mobile internet: 150 ms is normal here, so only something far above it is a spike.
+        // Mobile internet: 150 ms is normal, so only far above it is a spike
         let rtts: Vec<(i64, u32, String)> = (0..8)
             .map(|i| (1_000 + i, 150 + i as u32, String::new()))
             .collect();
@@ -2553,8 +2315,7 @@ mod tests {
 
     #[test]
     fn addresses_round_trip_in_network_order() {
-        // Windows wants the four bytes in order in memory; an address that came back reversed
-        // would ping a machine nobody asked about.
+        // Four bytes in memory order, reversed would ping a machine nobody asked about
         assert_eq!(ipv4("1.1.1.1"), Some(u32::from_ne_bytes([1, 1, 1, 1])));
         assert_eq!(ipv4_text(ipv4("192.168.1.100").unwrap()), "192.168.1.100");
         assert_eq!(ipv4("1.2.3"), None);
@@ -2618,8 +2379,7 @@ mod tests {
         assert!((b.cpu_max - 30.0).abs() < f64::EPSILON);
         assert!((b.mem_avg() - 46.666_666_666_666_668).abs() < 1e-9);
         assert!((b.mem_max - 55.0).abs() < f64::EPSILON);
-        // The hog is whoever averaged the most over the window — 61 % of a core once is 20 % of it
-        // across three samples, which is the number the card shows.
+        // The hog averaged most over the window, not the one high sample
         assert_eq!(b.hog.as_ref().map(|(n, _)| n.as_str()), Some("anticheat"));
         assert!((b.hog.as_ref().unwrap().1 - 20.333_333_333_333_332).abs() < 1e-9);
     }
@@ -2627,8 +2387,7 @@ mod tests {
     #[test]
     fn one_short_spike_does_not_make_a_process_the_hog() {
         let mut b = Burst::default();
-        // A tool that woke up for a quarter of a second and went back to sleep — measured over the
-        // whole scan this is 10 % of a core, which is not a machine being held back by anything.
+        // Awake for a quarter second is 10 % of a core over the scan, not a limit
         for _ in 0..9 {
             fold(&mut b, 4.0, 40.0, Some(("python".to_string(), 0.0)));
         }
@@ -2640,9 +2399,7 @@ mod tests {
     #[test]
     fn a_steady_consumer_beats_a_louder_one_off() {
         let mut b = Burst::default();
-        // Eight samples: one program at 60 % of a core in four of them, another touching 100 % once.
-        // The steady one averaged 30 % over the window and is the answer the report wants; the
-        // single 100 % is 12.5 % of the average and would have won under the old peak rule.
+        // 60 % in four of eight samples averages 30 %, a single 100 % sample does not win
         for step in 0..4 {
             fold(&mut b, 40.0, 40.0, Some(("steady".to_string(), 60.0)));
             let spike = if step == 0 { 100.0 } else { 0.0 };
@@ -2671,7 +2428,7 @@ mod tests {
         assert_eq!(score(&findings), 70);
         findings.push(finding("uptime", "info", "", "20"));
         assert_eq!(score(&findings), 68);
-        // …and it never reads as a dead machine.
+        // Twenty findings still never read as a dead machine
         let many: Vec<Finding> = (0..20)
             .map(|_| finding("hardware", "crit", "WHEA", "1"))
             .collect();
@@ -2697,7 +2454,7 @@ mod tests {
         assert_eq!(event.provider, "Microsoft-Windows-Kernel-Power");
         assert_eq!(classify(&event), Some(("restart", "crit")));
         assert_eq!(data_values(xml), vec!["0".to_string(), "0x0".to_string()]);
-        // The entry a machine grows every day that means nothing.
+        // The entry a machine grows every day that means nothing
         assert_eq!(
             classify(&Event {
                 id: 10016,
@@ -2712,18 +2469,17 @@ mod tests {
 
     #[test]
     fn the_wer_archive_is_read_by_label_with_its_sibling_value() {
-        // A real archive file, cut to the lines this module reads.
+        // A real archive file, cut to the lines this module reads
         let text = "\u{feff}Version=1\r\nEventType=Bugcheck\r\nEventTime=133721446115508226\r\n\
                     Sig[0].Name=BCCode\r\nSig[0].Value=159\r\n\
                     Sig[1].Name=Parameter1\r\nSig[1].Value=0xffffd48f9a2c5120\r\n";
         let fields = parse_wer(text);
-        // The label is a value, its answer is the field beside it: reading "BCCode" as a code is
-        // the mistake this shape exists to prevent.
+        // The label is a value, the code is the field beside it
         assert_eq!(wer_field(&fields, "bccode").as_deref(), Some("159"));
         assert_eq!(bugcheck_code("159").as_deref(), Some("0x9f"));
         assert_eq!(bugcheck_cause("0x9f"), "bugcheck.0x9f");
         assert_eq!(bugcheck_cause("0xdead"), "bugcheck.unknown");
-        // A zero code is not a bugcheck, and neither is nonsense.
+        // A zero code is not a bugcheck, and neither is nonsense
         assert_eq!(bugcheck_code("0"), None);
         assert_eq!(bugcheck_code("zzz"), None);
     }
@@ -2738,7 +2494,7 @@ mod tests {
             wer_field(&fields, "fault module name").as_deref(),
             Some("nvwgf2umx.dll")
         );
-        // The application is the victim, not the culprit, so it is not what gets reported here.
+        // The application is the victim, not the culprit, so it is not reported here
         assert_eq!(
             wer_field(&fields, "application name").as_deref(),
             Some("game.exe")
@@ -2747,8 +2503,7 @@ mod tests {
 
     #[test]
     fn forty_crashes_of_one_program_are_one_finding_named_after_the_program() {
-        // A scan's own clock, and events from a minute ago: fresh enough to be a fault of today,
-        // which is what the "past" rule would otherwise take away.
+        // Events from a minute ago are fresh, which the past rule would otherwise take away
         let now = 1_790_000_000;
         let at = now - 60;
         let crash = |app: &str| Event {
@@ -2768,13 +2523,13 @@ mod tests {
         });
         let findings = event_findings(&events, now, None);
         assert_eq!(findings.len(), 2);
-        // Sorted loudest first, and the critical one is the loud one.
+        // Sorted loudest first, so the critical one leads
         assert_eq!(findings[0].kind, "bugcheck");
         assert_eq!(findings[0].severity, "crit");
         assert_eq!(findings[0].subject, "0x0000009f");
         assert_eq!(findings[1].kind, "appCrash");
         assert_eq!(findings[1].value, "40");
-        // A path on a card is its last segment, not the whole thing.
+        // A path on a card is its last segment
         assert_eq!(findings[1].subject, "game.exe");
     }
 }

@@ -1,5 +1,4 @@
-// The screen-selection overlay — the "eye". All pixels live in Rust (`snip.rs`), which
-// froze the desktop and does the crop; this file only turns a drag into a window rect.
+// selection overlay, pixels stay in Rust, this only maps a drag to a rect
 
 import { invoke } from "@tauri-apps/api/core";
 import { setLang, storedLang, t } from "./core/i18n";
@@ -12,7 +11,7 @@ setLang(storedLang());
 hint.textContent = t("snip.hint");
 
 let origin: { x: number; y: number } | null = null;
-/** Set when the crop was refused: the overlay stops taking selections and says why. */
+/** Set when the crop was refused, the overlay stops taking selections */
 let refusing = false;
 
 interface Rect {
@@ -66,7 +65,7 @@ window.addEventListener("mouseup", (event) => {
   if (!origin) return;
   const rect = rectFrom(event);
   origin = null;
-  // A click is not a selection: it means "never mind".
+  // a click is not a selection, it means never mind
   if (!rect || rect.width < 6 || rect.height < 6) {
     cancel();
     return;
@@ -80,9 +79,7 @@ window.addEventListener("mouseup", (event) => {
   }).catch((err) => refuse(String(err)));
 });
 
-/** The crop did not happen. The overlay stays up for a moment with the reason on it — a person who
- *  just dragged a region has to learn why nothing appeared, and the pins that are already on the
- *  desk are the reason. */
+/** The crop did not happen, hold the reason on screen for a moment */
 function refuse(error: string) {
   refusing = true;
   paint(null);
@@ -98,11 +95,9 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") cancel();
 });
 
-// Right-click also backs out, like every other snipping tool.
 window.addEventListener("contextmenu", (event) => {
   event.preventDefault();
   cancel();
 });
 
-// A new capture must always start from a clean slate.
 paint(null);

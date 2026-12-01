@@ -1,5 +1,4 @@
-// Integration cards in the overview's left card, DOM ports from IslandViewContent.swift.
-// Cal.com is the one simplification: here it is a list of upcoming bookings, not a calendar.
+// integration cards for the overview's left card, ported from IslandViewContent.swift
 
 import { h, svg, clear, dot } from "./dom";
 import { ICONS } from "./icons";
@@ -8,7 +7,7 @@ import { Bridge } from "../core/bridge";
 import { t } from "../core/i18n";
 import { buildMusicCard } from "./music";
 
-/** Same shape as the Swift `timeAgo` computed properties. */
+/** Same shape as the Swift `timeAgo` computed properties */
 export function timeAgo(value: unknown): string {
   const date = typeof value === "number" ? new Date(value) : new Date(String(value));
   const diff = (Date.now() - date.getTime()) / 1000;
@@ -21,14 +20,13 @@ export function timeAgo(value: unknown): string {
 
 function header(color: string, name: string, kind: string, extra?: Node): HTMLElement {
   const row = h("div", { class: "int-head" }, dot(color, 7), h("b", { text: name }));
-  // A card with nothing to say in the kind slot leaves it out rather than
-  // leaving an empty gap beside the name.
+  // no kind slot rather than an empty gap beside the name
   if (kind) row.append(h("span", { text: kind }));
   if (extra) row.append(extra);
   return row;
 }
 
-/** Highlighted first row + plain rows, the layout every list card shares. */
+/** Highlighted first row plus plain rows, the shape every list card shares */
 function listRow(accent: string, first: boolean, ...children: Node[]): HTMLElement {
   const row = h("div", { class: first ? "int-row first" : "int-row" }, dot(accent, 5), ...children);
   if (first) row.style.background = `${accent}14`;
@@ -44,7 +42,6 @@ function arr(id: string, key: string): Record<string, unknown>[] {
   return Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
 }
 
-// ── Not configured / idle ─────────────────────────────────────────────────────
 
 const OPEN_URLS: Record<string, string> = {
   integration_resend: "https://resend.com/emails",
@@ -107,7 +104,6 @@ function idleCard(task: AgentTask, openSettings: () => void): HTMLElement {
   );
 }
 
-// ── Vercel ────────────────────────────────────────────────────────────────────
 
 function vercelCard(onDetail: () => void): HTMLElement {
   const deployments = arr("integration_vercel", "deployments");
@@ -165,7 +161,6 @@ function vercelDetail(onBack: () => void): HTMLElement {
   );
 }
 
-// ── Resend ────────────────────────────────────────────────────────────────────
 
 function resendCard(): HTMLElement {
   const emails = arr("integration_resend", "emails");
@@ -190,7 +185,6 @@ function resendCard(): HTMLElement {
   return h("div", { class: "int-card" }, header("#22C55E", "Resend", "E-maile", extra), rows);
 }
 
-// ── GitHub ────────────────────────────────────────────────────────────────────
 
 function statRow(icon: string, color: string, label: string, value: string): HTMLElement {
   return h(
@@ -220,7 +214,6 @@ function githubCard(): HTMLElement {
   );
 }
 
-// ── Stripe ────────────────────────────────────────────────────────────────────
 
 function stripeCard(): HTMLElement {
   const d = get("integration_stripe");
@@ -254,7 +247,6 @@ function stripeCard(): HTMLElement {
   );
 }
 
-// ── Notion ────────────────────────────────────────────────────────────────────
 
 function notionCard(): HTMLElement {
   const rows = h("div", { class: "int-rows tight" });
@@ -279,7 +271,6 @@ function notionCard(): HTMLElement {
   return h("div", { class: "int-card" }, header("#E8E8E8", "Notion", "Ostatnie"), rows);
 }
 
-// ── Cal.com ───────────────────────────────────────────────────────────────────
 
 function calcomCard(): HTMLElement {
   const bookings = arr("integration_calcom", "bookings")
@@ -306,7 +297,6 @@ function calcomCard(): HTMLElement {
   return h("div", { class: "int-card" }, header("#C9956A", "Cal.com", "Harmonogram"), rows);
 }
 
-// ── n8n ───────────────────────────────────────────────────────────────────────
 
 function n8nCard(task: AgentTask, onDetail: () => void, openSettings: () => void): HTMLElement {
   const hasActivity = task.steps.length > 0 && (task.state === "finished" || task.state === "error");
@@ -363,9 +353,8 @@ function n8nDetail(task: AgentTask, onBack: () => void): HTMLElement {
   );
 }
 
-// ── This PC ───────────────────────────────────────────────────────────────────
 
-/** A 0–100 number read as a colour: quiet with room to spare, red when there is none. */
+/** A 0 to 100 number read as a colour */
 function loadColor(percent: number): string {
   if (percent >= 85) return "#F4505E";
   if (percent >= 60) return "#F5A524";
@@ -391,8 +380,7 @@ function procList(procs: Record<string, unknown>[]): HTMLElement {
   return list;
 }
 
-/** One reading: what it is, how full, and the number itself. The bar carries the
- *  percentage so the value can carry the absolute figure. */
+/** One reading, the bar carries the percentage so the value can carry the figure */
 function gaugeRow(icon: string, label: string, percent: number, value: string): HTMLElement {
   const color = loadColor(percent);
   const fill = h("i", { class: "int-gauge-fill" });
@@ -446,7 +434,6 @@ function pcCard(): HTMLElement {
   return h("div", { class: "int-card" }, header("#4CC2FF", "PC", kind), rows);
 }
 
-// ── Dispatch ──────────────────────────────────────────────────────────────────
 
 export interface IntegrationCardHooks {
   detailOpen: boolean;
@@ -455,7 +442,7 @@ export interface IntegrationCardHooks {
   openSettings(): void;
 }
 
-/** True when this integration has data worth showing instead of the idle card. */
+/** True when this integration has data worth showing instead of the idle card */
 export function hasIntegrationData(id: string): boolean {
   const info = State.integrations[id];
   if (!info || info.error) return false;
@@ -473,10 +460,10 @@ export function hasIntegrationData(id: string): boolean {
     case "integration_calcom":
       return info.loaded;
     case "integration_pc":
-      // Always loaded once the first sample lands, there is nothing to configure.
+      // always loaded once the first sample lands, nothing to configure
       return info.loaded;
     case "integration_music":
-      // Anything the OS reports is worth a card, including "nothing playing".
+      // anything the OS reports is worth a card, including nothing playing
       return info.loaded;
     default:
       return false;
@@ -509,8 +496,7 @@ export function renderIntegrationCard(task: AgentTask, hooks: IntegrationCardHoo
     case "integration_pc":
       return pcCard();
     case "integration_music": {
-      // Inside the overview the card keeps the integration padding, which leaves
-      // room for Oczi on the left; on the home screen it takes the pills' slot.
+      // inside the overview it keeps the integration padding, on home it takes the pills' slot
       return h("div", { class: "int-card" }, buildMusicCard());
     }
     default:

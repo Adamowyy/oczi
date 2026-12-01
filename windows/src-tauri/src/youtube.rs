@@ -1,60 +1,44 @@
-// Playing something on YouTube. A search page is not playback: "put on some music" has to
-// put music on, not a list of links to choose from — so the app finds the video itself and
-// opens it with YouTube's own radio list, and one song does not end in silence.
-//
-// No API key and no account: the results page carries its own JSON (`ytInitialData`), and
-// the video ids are read straight out of it. That is the same keyless fetch the web tools
-// already use, so this costs nothing and needs nothing set up.
+// playing something on YouTube: find the video itself and open it with the radio mix
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const RESULTS: &str = "https://www.youtube.com/results?search_query=";
 
-/// How much of the results page to read. The ids sit in the page's own JSON, more than 800 kB
-/// into a real search — measured, not guessed — so a window smaller than the page finds none
-/// of them and the tool would always answer "nothing found". Bounded by `web::MAX_PAGE_BYTES`,
-/// which is what refuses a page that is too large before it is downloaded.
+/// How much of the results page to read, the ids sit 800 kB in
 const RESULTS_BYTES: usize = 3 * 1024 * 1024;
 
-/// How far into a renderer's own JSON a title may sit. Below this the title belongs to this
-/// result; past it the page has moved on to another shelf, which is not this video's.
+/// How far into a renderer's JSON a title may sit
 const TITLE_WINDOW: usize = 4_000;
 
-/// A video: what to open, and what to call it in the answer.
+/// A video, what to open and what to call it
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
     pub id: String,
     pub title: String,
 }
 
-/// What to play, from whatever the user said: a link, a bare video id, or something to
-/// search for. The first result of a search is what plays — the model tells the user which
-/// one it turned out to be, so a wrong guess is visible instead of silent.
+/// What to play: a link, a bare id, or something to search for
 pub async fn resolve(query: &str) -> Result<Hit, String> {
     let query = query.trim();
     if query.is_empty() {
         return Err("Nie wiem, co puścić — podaj tytuł, wykonawcę albo link.".to_string());
     }
-    // A link or an id is not something to search for: it *is* the video.
+    // a link or an id is the video, not a search
     if let Some(id) = id_in(query) {
         return Ok(Hit {
             id,
             title: query.to_string(),
         });
     }
-    // A link that is not a video — a playlist, a search page, a channel — is refused rather
-    // than handled: searching for the URL itself finds nothing, and *opening* it is what this
-    // tool exists to stop. An invented playlist id opens an empty page, which is precisely the
-    // complaint that produced this tool.
+    // a link that is not a video is refused, searching for the URL finds nothing
     if looks_like_url(query) {
         return Err(
             "To link, nie tytuł — nie odczytam z niego filmu. Podaj tytuł albo wykonawcę, a poszukam i puszczę; link zadziała tylko wtedy, gdy prowadzi do konkretnego filmu."
                 .to_string(),
         );
     }
-    // `hl=en` keeps the page in one language, whatever the machine's is: the ids are the
-    // same either way, and a stable page is what the parser is tested against.
+    // `hl=en` keeps the page in one language, a stable page is what the parser sees
     let url = format!("{RESULTS}{}&hl=en", urlencode(query));
     crate::log::line(format!("youtube search: {query}"));
     let html = crate::web::fetch_html(&url, RESULTS_BYTES).await?;
@@ -70,7 +54,7 @@ pub async fn resolve(query: &str) -> Result<Hit, String> {
     }
 }
 
-/// Resolves and plays: one call, because the two halves are never useful apart.
+/// Resolves and plays, one call, the two halves are never useful apart
 pub async fn play(query: &str) -> Result<Started, String> {
     let hit = resolve(query).await?;
     let now = Instant::now();
@@ -87,24 +71,20 @@ pub async fn play(query: &str) -> Result<Started, String> {
     Ok(Started { hit, opened: true })
 }
 
-/// What `play` did: the video, and whether a tab was actually opened for it.
+/// What `play` did, the video and whether a tab was opened
 pub struct Started {
     pub hit: Hit,
-    /// False when the same video was started a moment ago — the second call is answered
-    /// instead of opening a second identical tab.
+    /// False when the same video started a moment ago
     pub opened: bool,
 }
 
-/// How long the same video counts as already playing. Long enough for a model that calls twice
-/// on one request, and for a routine that fires while the chat asks for the same thing, short
-/// enough that "play that again" half a minute later opens it again.
+/// How long the same video counts as already playing
 const REPEAT_WINDOW: Duration = Duration::from_secs(20);
 
-/// The last video this run started, with when.
+/// The last video this run started, with when
 static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
-/// Whether this video should be started again. Pure, so the rule is testable: the same id
-/// inside the window is not reopened.
+/// Whether this video should start again, pure so the rule is testable
 fn should_open(previous: Option<&(String, Instant)>, id: &str, now: Instant) -> bool {
     match previous {
         Some((prev, at)) => prev != id || now.duration_since(*at) >= REPEAT_WINDOW,
@@ -112,7 +92,7 @@ fn should_open(previous: Option<&(String, Instant)>, id: &str, now: Instant) -> 
     }
 }
 
-/// A link that is not a video: a playlist, a search page, a channel, or a bare host.
+/// A link that is not a video: a playlist, a search page, a channel or a host
 fn looks_like_url(text: &str) -> bool {
     let text = text.trim();
     text.contains("://")
@@ -122,24 +102,20 @@ fn looks_like_url(text: &str) -> bool {
         || text.starts_with("youtu.be")
 }
 
-/// A video that keeps going. `list=RD<id>` is YouTube's own radio mix for that video and
-/// `start_radio=1` starts it as a mix — the difference between one song and an evening.
+/// A video that keeps playing, `list=RD<id>` is YouTube's own radio mix
 pub fn watch_url(id: &str) -> String {
     format!("https://www.youtube.com/watch?v={id}&list=RD{id}&start_radio=1")
 }
 
-// ── Reading the results page ──────────────────────────────────────────────────
 
-/// The results page's own JSON, as (id, title) pairs in YouTube's order. One `videoRenderer`
-/// per result; the first one is what plays.
+/// The page's own JSON as (id, title) pairs, in YouTube's order
 fn hits_in(html: &str) -> Vec<Hit> {
     let mut out = Vec::new();
     for chunk in html.split("\"videoRenderer\":{").skip(1) {
         let Some(id) = id_field(chunk) else {
             continue;
         };
-        // The title has to be close behind the id: further down the chunk the page has moved
-        // on to another shelf, and its title is not this video's.
+        // the title has to sit close behind the id, further down it belongs to another shelf
         let window: String = chunk.chars().take(TITLE_WINDOW).collect();
         let Some(title) = title_in(&window) else {
             continue;
@@ -149,7 +125,7 @@ fn hits_in(html: &str) -> Vec<Hit> {
     out
 }
 
-/// The 11-character id of a video, out of the `"videoId":"…"` every renderer starts with.
+/// The 11-character video id out of the `videoId` field
 fn id_field(chunk: &str) -> Option<String> {
     let rest = chunk.strip_prefix("\"videoId\":\"")?;
     let id: String = rest.chars().take(11).collect();
@@ -174,9 +150,7 @@ fn title_in(window: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
-/// The escapes a JSON string carries, decoded. Only the handful YouTube actually uses: a
-/// quote, a backslash, the newline, and `\uXXXX` — enough that a title is not shown with
-/// its own markup in it.
+/// The escapes a JSON string carries, decoded
 fn unescape(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
@@ -196,8 +170,7 @@ fn unescape(raw: &str) -> String {
                 let hex: String = chars.by_ref().take(4).collect();
                 match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
                     Some(decoded) => out.push(decoded),
-                    // A lone surrogate cannot be a character on its own; the pair it belongs
-                    // to is decoded by the caller's next turn, so dropping it is right.
+                    // a lone surrogate is not a character, the pair is decoded by the caller
                     None => {}
                 }
             }
@@ -208,7 +181,7 @@ fn unescape(raw: &str) -> String {
     out
 }
 
-/// The id out of a link or a bare id: a pasted video is played as it is, never searched for.
+/// The id out of a link or a bare id, a pasted video is never searched for
 fn id_in(text: &str) -> Option<String> {
     if is_video_id(text) {
         return Some(text.to_string());
@@ -224,8 +197,7 @@ fn id_in(text: &str) -> Option<String> {
     None
 }
 
-/// Percent-encoding for a search box, with no dependency: everything but the unreserved
-/// characters is escaped, and a space becomes `+` the way a search form does it.
+/// Percent-encoding for a search box, a space becomes `+`
 fn urlencode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.as_bytes() {
@@ -245,8 +217,7 @@ fn urlencode(text: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Two results, in the shape the real page uses: the id first, the title a field later,
-    /// and one shelf further down whose title is not a result's.
+    /// Two results in the shape the real page uses
     const PAGE: &str = r#"{"videoRenderer":{"videoId":"e84RVBLdGj4","thumbnail":{},"title":{"runs":[{"text":"Kazachska wioska snu"}],"accessibility":{}},"ownerText":{"runs":[{"text":"Kanał"}]}}"videoRenderer":{"videoId":"fq15AEJDFp0","title":{"runs":[{"text":"Abandoned Hangar \u0026 Buran"}],"accessibility":{}}}"shelfRenderer":{"title":{"runs":[{"text":"Ludzie też oglądali"}]}}"#;
 
     #[test]
@@ -255,17 +226,16 @@ mod tests {
         assert_eq!(hits.len(), 2, "{hits:?}");
         assert_eq!(hits[0].id, "e84RVBLdGj4");
         assert_eq!(hits[0].title, "Kazachska wioska snu");
-        // The escapes of a JSON string are decoded, so a title is not shown with its own
-        // markup in it.
+        // the escapes of a JSON string are decoded
         assert_eq!(hits[1].title, "Abandoned Hangar & Buran");
     }
 
     #[test]
     fn a_page_without_results_gives_nothing_rather_than_a_guess() {
         assert!(hits_in("<html><body>no videos here</body></html>").is_empty());
-        // An id with no title behind it is not a result either.
+        // an id with no title behind it is not a result
         assert!(hits_in(r#"{"videoRenderer":{"videoId":"e84RVBLdGj4"}}"#).is_empty());
-        // …and neither is a title that belongs to another shelf, far down the chunk.
+        // nor is the title of another shelf, far down the chunk
         let far = format!(
             r#"{{"videoRenderer":{{"videoId":"e84RVBLdGj4","pad":"{}","title":{{"runs":[{{"text":"Shelf"}}]}}}}"#,
             "x".repeat(TITLE_WINDOW + 10)
@@ -284,7 +254,7 @@ mod tests {
         ] {
             assert_eq!(id_in(text).as_deref(), Some("dQw4w9WgXcQ"), "{text}");
         }
-        // A title is not an id, and neither is a link to something else.
+        // a title is not an id, and neither is a link to something else
         assert_eq!(id_in("urbex history"), None);
         assert_eq!(id_in("https://example.com/watch?v=nope"), None);
         assert_eq!(id_in("https://www.youtube.com/watch?v=tooshort"), None);
@@ -302,13 +272,13 @@ mod tests {
     fn a_query_survives_the_url() {
         assert_eq!(urlencode("lofi do programowania"), "lofi+do+programowania");
         assert_eq!(urlencode("AC/DC & co"), "AC%2FDC+%26+co");
-        // A Polish title is escaped byte by byte, not dropped.
+        // a Polish title is escaped byte by byte, not dropped
         assert_eq!(urlencode("żółć"), "%C5%BC%C3%B3%C5%82%C4%87");
     }
 
     #[test]
     fn a_link_that_is_not_a_video_is_refused_not_opened_and_not_searched_for() {
-        // The report this rule comes from: an invented YT Music playlist, opened twice.
+        // the report behind this rule, an invented playlist opened twice
         for link in [
             "https://music.youtube.com/playlist?list=RDCLAK5uy_lqws4k3lKqQbwGmCwJtGYWj9YN-QFqbfg",
             "https://music.youtube.com/search?q=gaming+music+playlist",
@@ -316,10 +286,10 @@ mod tests {
             "youtube.com",
         ] {
             assert!(looks_like_url(link), "{link} is a link");
-            // No video id in it, so nothing to play…
+            // no video id in it, so nothing to play
             assert_eq!(id_in(link), None, "{link} has no video in it");
         }
-        // …while a title that merely contains a slash is not a link at all.
+        // a title that merely contains a slash is not a link
         for text in ["lofi do programowania", "AC/DC", "urbex history"] {
             assert!(!looks_like_url(text), "{text} is not a link");
         }
@@ -329,14 +299,14 @@ mod tests {
     fn the_same_video_is_not_opened_twice_in_a_row() {
         let now = Instant::now();
         let previous = Some(("dQw4w9WgXcQ".to_string(), now));
-        // A second call for the same video, straight away: answered, not reopened.
+        // a second call for the same video, answered, not reopened
         assert!(!should_open(previous.as_ref(), "dQw4w9WgXcQ", now));
         assert!(!should_open(
             previous.as_ref(),
             "dQw4w9WgXcQ",
             now + Duration::from_secs(5)
         ));
-        // Something else, or the same one after the window: open it.
+        // something else, or the same one after the window, open it
         assert!(should_open(previous.as_ref(), "e84RVBLdGj4", now));
         assert!(should_open(
             previous.as_ref(),

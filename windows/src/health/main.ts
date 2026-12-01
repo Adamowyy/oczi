@@ -1,9 +1,4 @@
-// The health report window: everything one scan found, and the one repair it can offer.
-//
-// A window of its own rather than a bigger card, because the list is what a person works through —
-// the island keeps the score and the three loudest findings, and sends them here for the rest. The
-// scan is still the same one-off pass: pressing a button here runs it, and nothing survives the
-// call except the report on disk.
+// the health report window, one scan at a time, nothing kept but the report on disk
 
 import "../pc/pc.css";
 import { Bridge, onEvent } from "../core/bridge";
@@ -16,8 +11,7 @@ const root = document.getElementById("pc-root")!;
 let report: HealthReport | null = null;
 let busy = false;
 
-/** A finding as one line. The wording is a template per kind, so the report reads in whichever
- *  language the app is in — `subject` is the program or service, `value` its number. */
+/** One finding as a line, `subject` is the program, `value` its number */
 function findingText(f: HealthFinding): string {
   const key = `health.f.${f.kind}` as TextKey;
   return f.subject ? t(key, f.subject, f.value) : t(key, f.value);
@@ -35,8 +29,7 @@ function checkWord(state: string): string {
   return t(`health.check.${state}` as TextKey);
 }
 
-/** One finding, with the repair behind a confirmation the user has to press: nothing is closed
- *  because a scan said so, only because a person read the line and agreed. */
+/** A finding whose repair sits behind a confirmation the user must press */
 function findingRow(f: HealthFinding): HTMLElement {
   const result = h("div", { class: "f-result" });
   const text = h("div", { class: "f-text", text: findingText(f) });
@@ -155,8 +148,7 @@ function paint() {
     ),
   );
 
-  // A deep scan can carry the model's reading of its own findings; it goes above the list, because
-  // that is the paragraph a person reads first.
+  // the model's reading goes above the list, it is read first
   if (report.advice) {
     root.append(
       h(
@@ -195,8 +187,7 @@ function paint() {
   );
 }
 
-/** One scan, on demand. The window stays live while it runs — the work is on a worker thread on
- *  the Rust side — and the button says so rather than looking dead for three seconds. */
+/** One scan on demand, the work runs on a Rust worker thread */
 async function scan(deep: boolean) {
   if (busy) return;
   busy = true;
@@ -217,8 +208,7 @@ async function boot() {
   if (info) setLang(info.settings.language);
   report = await Bridge.healthLast();
   paint();
-  // The window lives on between visits, so re-read the verdict when it is shown again — the island
-  // may have run a scan in the meantime, and a stale window would argue with the card.
+  // later visits re-read the verdict, the island may have scanned meanwhile
   await onEvent("pc-shown", () => {
     void Bridge.healthLast().then((fresh) => {
       report = fresh;

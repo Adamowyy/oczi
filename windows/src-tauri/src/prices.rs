@@ -1,17 +1,4 @@
-// Game prices: a title in, and the numbers from gg.deals come out — the lowest price now (retail
-// and keyshops separately), the historical low, and the page that lists the shops.
-//
-// Two public services, no scraping anywhere:
-//
-// * Steam's own store search resolves the title to an App ID and carries the artwork. It needs no
-//   key and answers JSON (`store.steampowered.com/api/storesearch`).
-// * gg.deals' Prices API does the prices (`api.gg.deals/v1/prices/by-steam-app-id`), and it needs a
-//   key the user generates in their own account — so this module reads one from the Credential
-//   Manager, the same way the other keyed integrations do, and says so plainly when it is missing.
-//
-// The API reports prices in the currency the key was issued for and ignores a currency parameter
-// (four spellings tried, 2026-10-19), so the currency code is shown next to every number instead of
-// being converted: an invented exchange rate would be a worse lie than a PLN number on a USD key.
+// game prices from gg.deals, lowest now, historical low and the page with the shops
 
 use std::time::Duration;
 
@@ -26,38 +13,34 @@ const STEAM_SEARCH: &str = "https://store.steampowered.com/api/storesearch/";
 const GG_PRICES: &str = "https://api.gg.deals/v1/prices/by-steam-app-id/";
 const GG_KEY: &str = "ggdeals-api-key";
 const GG_REGION: &str = "ggdeals-region";
-/// The regions the API accepts. A region is what decides the currency: without one the answer is
-/// always in USD, which is why a Polish account saw dollars until `region=pl` was sent.
+/// Regions the API accepts, a region decides the currency, without one it is USD
 const REGIONS: &[&str] = &[
     "au", "be", "br", "ca", "ch", "de", "dk", "es", "eu", "fi", "fr", "gb", "ie", "it", "nl", "no",
     "pl", "se", "us",
 ];
-/// The artwork's home. A `header.jpg` is 460×215 and exists for every store app.
+/// Steam's artwork, `header.jpg` is 460×215 and exists for every store app
 const STEAM_IMAGE: &str = "https://cdn.cloudflare.steamstatic.com/steam/apps";
 
-/// One game's prices, in the shape the card reads.
+/// One game's prices, in the shape the card reads
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Offer {
     pub title: String,
-    /// The Steam App ID the price was looked up by — worth showing when a search was ambiguous.
+    /// The Steam App ID the lookup used, worth showing when a search was ambiguous
     pub app_id: u64,
     pub image: Option<String>,
     pub currency: String,
-    /// The lowest price right now, whichever of the two sources is cheaper.
+    /// The lowest price right now, whichever source is cheaper
     pub best: Option<String>,
-    /// Which of them that was: `retail` or `keyshops`.
+    /// Which source that was, `retail` or `keyshops`
     pub best_from: Option<String>,
     pub retail: Option<String>,
     pub keyshops: Option<String>,
     pub historical_retail: Option<String>,
     pub historical_keyshops: Option<String>,
-    /// The gg.deals page for this game, where the shops themselves are listed. The API returns no
-    /// shop address, so this is the closest thing to \"buy it here\" it can offer.
+    /// The gg.deals page listing the shops, the API returns no shop address
     pub url: Option<String>,
-    /// Steam's own verdict from the store page, as the store numbers it (1..9, 9 being
-    /// `Overwhelmingly Positive`), with the two counts behind it. The wording is the front end's
-    /// job, so the card can say it in the interface's language.
+    /// Steam's verdict as the store numbers it, 1 to 9, the wording is the front end's
     pub review_score: Option<u32>,
     pub review_positive: Option<u64>,
     pub review_negative: Option<u64>,
@@ -71,9 +54,7 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("HTTP: {e}"))
 }
 
-/// Which region's prices to ask for. The user's own choice wins, then the interface language (a
-/// Polish interface is a Polish user, and Polish prices), and the USA otherwise — the API's default
-/// is USD for everyone, which is exactly the answer a European user did not ask for.
+/// Which region to ask for, the user's choice then the UI language, USA otherwise
 fn region() -> String {
     if let Some(stored) = crate::secrets::get(GG_REGION) {
         let stored = stored.trim().to_lowercase();
@@ -88,7 +69,7 @@ fn region() -> String {
     }
 }
 
-/// Percent-encoding for a query string, no dependency: everything but the unreserved characters.
+/// Percent-encoding for a query string, everything but the unreserved characters
 fn urlencode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.as_bytes() {
@@ -104,9 +85,7 @@ fn urlencode(text: &str) -> String {
     out
 }
 
-/// The first store app a title search returns. Steam's order is relevance, so the first one is the
-/// game the user meant far more often than not — and the card names what it found, so a wrong guess
-/// is visible instead of silent.
+/// The first store app a title search returns, Steam orders by relevance
 fn steam_hit(json: &Value) -> Option<(u64, String)> {
     let items = json.get("items")?.as_array()?;
     for item in items {
@@ -123,7 +102,7 @@ fn steam_hit(json: &Value) -> Option<(u64, String)> {
     None
 }
 
-/// The price block out of the API's answer, keyed by the App ID that was asked for.
+/// The price block out of the answer, keyed by the App ID asked for
 fn gg_prices(json: &Value, app_id: u64) -> Option<Offer> {
     let entry = json.get("data")?.get(app_id.to_string())?.clone();
     if entry.is_null() {
@@ -172,24 +151,21 @@ fn gg_prices(json: &Value, app_id: u64) -> Option<Offer> {
         historical_retail: text("historicalRetail"),
         historical_keyshops: text("historicalKeyshops"),
         url: entry.get("url").and_then(Value::as_str).map(str::to_string),
-        // Steam's verdict comes from the store page, not from this answer.
+        // Steam's verdict comes from the store page, not this answer
         review_score: None,
         review_positive: None,
         review_negative: None,
     })
 }
 
-/// The key as it is really meant: a paste can carry a newline, a non-breaking space or a
-/// zero-width character along, and gg.deals answers `Invalid key.` for a key it cannot match.
-/// The key is a token, so nothing in it is whitespace by design.
+/// The key with stray newlines and zero-width characters stripped
 fn clean_key(raw: &str) -> String {
     raw.chars()
         .filter(|c| !c.is_whitespace() && !c.is_control() && !matches!(c, '\u{feff}' | '\u{200b}'))
         .collect()
 }
 
-/// The sentence the API itself answered with. It is the whole diagnosis: a 400 there reads
-/// "Invalid key.", which tells the user more than the status number ever will.
+/// The sentence the API answered with, the whole diagnosis
 fn api_message(body: &str) -> Option<String> {
     let json: Value = serde_json::from_str(body).ok()?;
     json.get("data")?
@@ -229,7 +205,6 @@ async fn steam_reviews(http: &reqwest::Client, app_id: u64) -> Option<(u32, u64,
 }
 
 /// Steam's wording for each score, for the tool result the model answers from. The card has its own
-/// translations; this is the Polish the model reads.
 fn review_word(score: u32) -> &'static str {
     match score {
         9 => "przytłaczająco pozytywne",
@@ -276,8 +251,7 @@ pub async fn lookup(title: &str) -> Result<Offer, String> {
         .ok_or_else(|| format!("Steam nie zna gry „{title}”."))?;
     log::line(format!("prices search: {title} → {app_id} ({name})"));
 
-    // One more request to the same store, and the card says what people think of the game. A
-    // missing verdict costs the bottom line only, never the prices.
+    // one more request, a missing verdict costs the bottom line only
     let reviews = steam_reviews(&http, app_id).await;
     if let Some((score, positive, negative)) = reviews {
         log::line(format!(
@@ -297,8 +271,7 @@ pub async fn lookup(title: &str) -> Result<Offer, String> {
         .map_err(|e| format!("gg.deals: {e}"))?;
     let code = prices.status();
     if !code.is_success() {
-        // The body carries the reason ("Invalid key.", "Missing required parameters: key"): logging
-        // only the status left a wrong key looking like a broken app.
+        // the body carries the reason, the status alone made a wrong key look broken
         let body = prices.text().await.unwrap_or_default();
         let reason = api_message(&body).unwrap_or_else(|| format!("HTTP {code}"));
         log::line(format!("prices: gg.deals {code} — {reason}"));
@@ -314,7 +287,7 @@ pub async fn lookup(title: &str) -> Result<Offer, String> {
     let json: Value = prices.json().await.map_err(|e| format!("gg.deals: {e}"))?;
     let mut offer = gg_prices(&json, app_id)
         .ok_or_else(|| format!("gg.deals nie ma cen dla „{name}”."))?;
-    // The store's own name is the one the user typed against; the API's title can differ in case.
+    // the store's own name is what the user typed against
     if offer.title.is_empty() {
         offer.title = name;
     }
@@ -331,7 +304,7 @@ pub async fn lookup(title: &str) -> Result<Offer, String> {
     Ok(offer)
 }
 
-/// Hands the card to the island.
+/// Hands the card to the island
 pub fn show(offer: &Offer) {
     let Some(app) = crate::app() else {
         log::line("prices card dropped: no app handle yet");
@@ -342,7 +315,7 @@ pub fn show(offer: &Offer) {
     }
 }
 
-/// The tool result the model answers from, in Polish like every other tool result.
+/// The tool result the model answers from, in Polish
 pub fn describe(offer: &Offer) -> String {
     let money = |value: &Option<String>| {
         value
@@ -385,7 +358,7 @@ pub fn describe(offer: &Offer) -> String {
 mod tests {
     use super::*;
 
-    /// A real answer for Arma 3, cut to the fields this module reads.
+    /// A real answer for Arma 3, cut to the fields this module reads
     const ANSWER: &str = r#"{"success":true,"data":{"107410":{"title":"Arma 3","url":"https://gg.deals/game/arma-3/","prices":{"currentRetail":"10.10","currentKeyshops":"10.45","historicalRetail":"2.99","historicalKeyshops":"3.75","currency":"USD"}}}}"#;
 
     #[test]
@@ -398,7 +371,7 @@ mod tests {
         assert_eq!(offer.best_from.as_deref(), Some("retail"));
         assert_eq!(offer.historical_retail.as_deref(), Some("2.99"));
         assert_eq!(offer.url.as_deref(), Some("https://gg.deals/game/arma-3/"));
-        // The artwork is Steam's own header for that app.
+        // Steam's own header for that app
         assert_eq!(
             offer.image.as_deref(),
             Some("https://cdn.cloudflare.steamstatic.com/steam/apps/107410/header.jpg")
@@ -411,7 +384,7 @@ mod tests {
         "summaryGlobalNoOutliers":{"nReviews":836593,"nReviewsPositive":779529,"eReviewScore":8,"bFilteredReviews":true,"nAgeInDays":0},
         "summaryYourLanguage":{"nReviews":437852,"nReviewsPositive":412785,"eReviewScore":8}}</script>"#;
         assert_eq!(review_block(html), Some((8, 779529, 57064)));
-        // No review data on the page (age gate, a fresh app, a hiccup) is not a verdict.
+        // no review data is not a verdict
         assert_eq!(review_block("<html>nothing here</html>"), None);
         assert_eq!(
             review_block(r#"{"summaryGlobalNoOutliers":{"nReviews":0,"nReviewsPositive":0,"eReviewScore":0}}"#),
@@ -429,7 +402,7 @@ mod tests {
         assert_eq!(offer.best.as_deref(), Some("24.30"));
         assert_eq!(offer.best_from.as_deref(), Some("keyshops"));
         assert_eq!(offer.currency, "PLN");
-        // …and a game the API does not know is not an offer at all.
+        // a game the API does not know is not an offer
         let none: Value =
             serde_json::from_str(r#"{"success":true,"data":{"1":null}}"#).unwrap();
         assert!(gg_prices(&none, 1).is_none());
@@ -451,9 +424,7 @@ mod tests {
         assert_eq!(urlencode("Wiedźmin 3: Dzikie Polowanie"), "Wied%C5%BAmin+3%3A+Dzikie+Polowanie");
     }
 
-    /// A live run against both services with whatever key this machine has stored. Ignored by
-    /// default: it needs the network and someone's personal key.
-    /// Run it by hand: `cargo test --release --lib prices::tests::live -- --ignored --nocapture`
+    /// A live run against both services, ignored by default
     #[test]
     #[ignore]
     fn live_lookup_uses_the_stored_key() {
@@ -465,7 +436,7 @@ mod tests {
 
     #[test]
     fn a_pasted_key_loses_what_a_paste_brings() {
-        // The three characters that turn a correct key into gg.deals' "Invalid key.".
+        // the three characters that turn a correct key into Invalid key
         assert_eq!(clean_key(" abc123 \u{0d}\u{0a}"), "abc123");
         assert_eq!(clean_key("abc\u{00a0}123"), "abc123");
         assert_eq!(clean_key("\u{feff}abc\u{200b}"), "abc");
@@ -474,7 +445,7 @@ mod tests {
 
     #[test]
     fn the_api_own_reason_is_read_out_of_the_body() {
-        // A live answer for a key gg.deals does not accept, copied as it came.
+        // a live answer for a key gg.deals does not accept
         let body = r#"{"success":false,"data":{"name":"Bad Request","message":"Invalid key.","code":400,"status":400}}"#;
         assert_eq!(api_message(body).as_deref(), Some("Invalid key."));
         assert_eq!(api_message("<html>nope</html>"), None);

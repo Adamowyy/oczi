@@ -1,14 +1,4 @@
-// Cleaning: the two piles that grow by themselves, measured before anything is deleted.
-//
-// This module answers one question and does one thing. The question is "how much is sitting in the
-// temp folder and in the Recycle Bin right now" — walked and summed, so the number on the button is
-// a measurement and not an estimate. The thing is emptying both, and then measuring again: what was
-// freed is the difference, and files another program still holds open are counted as skipped rather
-// than reported as gone.
-//
-// Nothing here needs an administrator: the user's own temp folder and that user's Recycle Bin are
-// both theirs to empty. Windows' own temp folder is deliberately left alone — half of it is in use
-// by the system, and deleting it under a running Windows is how a machine ends up worse.
+// Cleaning: measures the temp folder and Recycle Bin, empties them, then measures again
 
 use std::path::{Path, PathBuf};
 
@@ -22,25 +12,22 @@ use crate::log;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sizes {
-    /// The user's `%TEMP%`, summed.
+    /// The user %TEMP%, summed
     pub temp: u64,
-    /// Everything in the Recycle Bin, over all drives.
     pub recycle: u64,
-    /// How many entries the Recycle Bin holds.
     pub recycle_items: u64,
 }
 
-/// The outcome of one sweep: what was freed, and what Windows would not let go.
+/// Outcome of one sweep: what was freed and what Windows would not let go
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Freed {
     pub temp: u64,
     pub recycle: u64,
-    /// Files another program still holds open, left where they are.
+    /// Files another program holds open, left where they are
     pub skipped: u64,
 }
 
-/// The user's own temp folder, as Windows spells it for this account.
 fn temp_dir() -> Option<PathBuf> {
     std::env::var_os("TEMP")
         .or_else(|| std::env::var_os("TMP"))
@@ -48,8 +35,7 @@ fn temp_dir() -> Option<PathBuf> {
         .filter(|path| path.is_dir())
 }
 
-/// Sums everything under `dir`, following one level of nesting through folders. Unreadable entries
-/// count as zero rather than failing the walk: a locked file is not an error, it is a file in use.
+/// Sums one level of nesting under dir; unreadable entries count as zero, not an error
 fn size_of(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -68,8 +54,7 @@ fn size_of(dir: &Path) -> u64 {
     total
 }
 
-/// The Recycle Bin's own accounting, asked of the shell rather than guessed from `$Recycle.Bin`,
-/// which holds one folder per account and one per drive.
+/// Recycle Bin accounting from the shell, not guessed from $Recycle.Bin
 fn recycle() -> (u64, u64) {
     let mut info = SHQUERYRBINFO {
         cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
@@ -84,7 +69,6 @@ fn recycle() -> (u64, u64) {
     (info.i64Size.max(0) as u64, info.i64NumItems.max(0) as u64)
 }
 
-/// What the window shows before anything is clicked.
 pub fn scan() -> Sizes {
     let temp = temp_dir().map(|dir| size_of(&dir)).unwrap_or(0);
     let (recycle, recycle_items) = recycle();
@@ -99,7 +83,7 @@ pub fn scan() -> Sizes {
     }
 }
 
-/// Empties what it can and reports the difference it measured, not the difference it hoped for.
+/// Empties what it can and reports the measured difference, not the hoped one
 fn empty_temp() -> (u64, u64) {
     let Some(dir) = temp_dir() else {
         return (0, 0);
@@ -120,7 +104,7 @@ fn empty_temp() -> (u64, u64) {
             std::fs::remove_file(&path)
         };
         if result.is_err() {
-            // In use by something that is running: leave it, and say how much stayed.
+            // In use by something running: leave it, and count what stayed
             skipped += if meta.is_dir() { 0 } else { meta.len() };
         }
     }
@@ -153,27 +137,22 @@ pub fn run() -> Freed {
     freed
 }
 
-/// Leftovers a driver install, a Windows update, an installer and a dev toolchain leave behind,
-/// measured apart from the two piles above: shader cache is not something a button called "empty
-/// both" may take with it.
+/// Leftovers from drivers, updates, installers and dev tools, measured apart from temp
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Residue {
-    /// NVIDIA's downloaded driver packages and the older package in the driver store, summed.
+    /// Downloaded driver packages plus the older package in the driver store
     pub nvidia: u64,
-    /// The payloads Windows Update has already installed, still sitting in `SoftwareDistribution`.
+    /// Update payloads already installed, still in SoftwareDistribution
     pub update: u64,
-    /// `ProgramData\Package Cache` and `%LOCALAPPDATA%\Package Cache` — the installers kept for a
-    /// repair, which nothing rebuilds.
+    /// Package Cache folders: installers kept for repair, rebuilt by nothing
     pub package_cache: u64,
-    /// Packages in `%SystemRoot%\Installer` that no registered product names any more. Only an
-    /// administrator can read the registry that decides it, so a plain process reads zero here.
+    /// Installer packages no registered product names; unreadable without administrator
     pub msi: u64,
-    /// Cargo's downloaded crates, npm's and uv's caches — re-downloaded on the next build.
+    /// Cargo crates, npm metadata and uv wheels, all re-downloaded on the next build
     pub dev: u64,
 }
 
-/// What one of the residue sweeps actually freed, measured the same way.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResidueFreed {
@@ -182,22 +161,18 @@ pub struct ResidueFreed {
     pub package_cache: u64,
     pub msi: u64,
     pub dev: u64,
-    /// Bytes the sweep could not take — a file held open, or a folder only an administrator may
-    /// empty and no prompt was answered.
+    /// Bytes the sweep could not take: held open, or needing a prompt nobody answered
     pub skipped: u64,
 }
 
 
-/// Where a driver update parks its leftovers: the folders a downloaded and an unpacked installer
-/// leave behind. The shader caches (`DXCache`, `GLCache`, `ComputeCache`) are deliberately not here
-/// — they rebuild during play and are not something a cleanup may take. `Installer2` is what an
-/// uninstall needs and `NGX` is the DLSS model set, so neither is a leftover either.
+/// Driver update leftovers. Shader caches and Installer2 are deliberately excluded
 fn nvidia_dirs() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     if let Some(program) = std::env::var_os("ProgramData") {
         let program = PathBuf::from(program);
         out.push(program.join("NVIDIA Corporation").join("Downloader"));
-        // Every driver update the NVIDIA App downloads and unpacks a fresh copy here.
+        // Every driver update downloads and unpacks a fresh copy here
         out.push(
             program
                 .join("NVIDIA Corporation")
@@ -205,17 +180,13 @@ fn nvidia_dirs() -> Vec<PathBuf> {
                 .join("UpdateFramework"),
         );
     }
-    // Where the installer unpacks a package it was handed by hand.
+    // Where the installer unpacks a package handed to it by hand
     out.push(PathBuf::from("C:\\NVIDIA"));
     out.retain(|path| path.is_dir());
     out
 }
 
-/// Where Windows Update keeps what it has already applied or no longer needs: the payload folder
-/// under `SoftwareDistribution`, the recovery-agent leftovers of the last update, and whatever a
-/// feature upgrade left behind — the old installation and its staging folders. Readable only in part
-/// for a plain process, which is why the number may read low here and the sweep asks for an
-/// administrator.
+/// Update leftovers; partly unreadable without admin, so the number can read low
 fn update_dirs() -> Vec<PathBuf> {
     let root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -235,17 +206,16 @@ fn update_dirs() -> Vec<PathBuf> {
     out
 }
 
-/// A display driver Windows keeps in its driver store.
+/// A display driver package Windows keeps in its driver store
 struct DriverPackage {
-    /// The version the INF carries: four numbers, and the highest is the driver in use.
+    /// Four-number version from the INF; the highest is the driver in use
     version: (u32, u32, u32, u32),
-    /// `oem88.inf` — the name `pnputil` deletes it by.
+    /// The oem*.inf name pnputil deletes it by
     published: String,
-    /// Bytes on disk, summed.
     size: u64,
 }
 
-/// A version out of an INF or out of `pnputil`: `32.0.16.2124`.
+/// A version out of an INF or pnputil, like 32.0.16.2124
 fn parse_version(text: &str) -> Option<(u32, u32, u32, u32)> {
     let mut parts = text
         .trim()
@@ -255,10 +225,7 @@ fn parse_version(text: &str) -> Option<(u32, u32, u32, u32)> {
     Some((next()?, next()?, next()?, next()?))
 }
 
-/// `pnputil /enum-drivers` prints one block per package, separated by blank lines. The block for an
-/// NVIDIA display driver mentions `nvami.inf`; the published name is the `oem*.inf` in it and the
-/// version is the four-number group. Read this way the parse does not depend on the labels Windows
-/// prints, which are translated on a Polish machine.
+/// Parses pnputil blocks by content, not labels, which are translated on a Polish machine
 fn published_names_from(text: &str) -> std::collections::HashMap<(u32, u32, u32, u32), String> {
     let mut out = std::collections::HashMap::new();
     let flat = text.replace('\r', "");
@@ -285,8 +252,7 @@ fn published_names_from(text: &str) -> std::collections::HashMap<(u32, u32, u32,
     out
 }
 
-/// The published names in the driver store, asked of `pnputil` because that is the tool that can
-/// later delete one.
+/// Published driver store names; pnputil is the tool that can delete them
 fn published_names() -> std::collections::HashMap<(u32, u32, u32, u32), String> {
     match crate::debloat::powershell("pnputil /enum-drivers /class Display") {
         Ok(text) => published_names_from(&text),
@@ -297,7 +263,6 @@ fn published_names() -> std::collections::HashMap<(u32, u32, u32, u32), String> 
     }
 }
 
-/// Every NVIDIA display driver package in the store, with its version and size.
 fn nvidia_packages() -> Vec<DriverPackage> {
     let root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -338,8 +303,7 @@ fn nvidia_packages() -> Vec<DriverPackage> {
     out
 }
 
-/// The driver in use is the newest package; every other one is what an update left in the store —
-/// the rollback copy Windows keeps until somebody says it is not needed.
+/// The newest package is in use; the rest are rollback copies an update left
 fn older_packages() -> Vec<DriverPackage> {
     let mut all = nvidia_packages();
     let Some(newest) = all.iter().map(|package| package.version).max() else {
@@ -349,16 +313,14 @@ fn older_packages() -> Vec<DriverPackage> {
     all
 }
 
-/// What the NVIDIA row measures: the older driver packages plus the two folders an installer
-/// downloads and unpacks into.
+/// NVIDIA row: older driver packages plus the two installer folders
 fn nvidia_residue() -> u64 {
     let store: u64 = older_packages().iter().map(|package| package.size).sum();
     let downloads: u64 = nvidia_dirs().iter().map(|dir| size_of(dir)).sum();
     store + downloads
 }
 
-/// `Package Cache`: the installers an MSI-based setup keeps so it can be repaired or changed.
-/// Nothing ever cleans them up, and a removed program leaves its own copy behind.
+/// Package Cache: installers an MSI setup keeps for repair; nothing cleans them
 fn package_cache_dirs() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     if let Some(program) = std::env::var_os("ProgramData") {
@@ -371,8 +333,7 @@ fn package_cache_dirs() -> Vec<PathBuf> {
     out
 }
 
-/// The caches a dev toolchain can rebuild without asking: cargo's downloaded crates (source and
-/// archive alike), npm's metadata, uv's wheels. Nothing is installed here, so nothing breaks.
+/// Caches a dev toolchain can rebuild: cargo crates, npm metadata, uv wheels
 fn dev_dirs() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -392,7 +353,6 @@ fn dev_dirs() -> Vec<PathBuf> {
     out
 }
 
-/// Where Windows keeps one copy of every package an installer has ever run.
 fn msi_store() -> PathBuf {
     std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -400,9 +360,7 @@ fn msi_store() -> PathBuf {
         .join("Installer")
 }
 
-/// Every package a registered product still names, lowercased. Readable without a prompt — the
-/// machine's own hive is — and `None` when nothing came back, because an empty set would make every
-/// file in the store look like an orphan.
+/// Names registered products still use, lowercased; None means nothing came back
 fn msi_reference_set() -> Option<std::collections::HashSet<String>> {
     let script = "$ErrorActionPreference='SilentlyContinue';\
          foreach($root in @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData')){{\
@@ -437,8 +395,7 @@ fn msi_reference_set() -> Option<std::collections::HashSet<String>> {
     Some(set)
 }
 
-/// The packages no product names any more, as (bytes, count). Anything written in the last week is
-/// left out: a setup may be in the middle of installing.
+/// Packages no product names, as (bytes, count); anything from this week is left alone
 fn msi_orphans() -> (u64, u64) {
     let Some(references) = msi_reference_set() else {
         return (0, 0);
@@ -470,8 +427,7 @@ fn msi_orphans() -> (u64, u64) {
     (bytes, count)
 }
 
-/// The part of an elevated script that takes the orphaned packages away. It reads the references
-/// again as an administrator, so a stale window cannot hand it a name it would regret.
+/// Elevated half of the orphan sweep: re-reads the references as administrator
 fn msi_sweep() -> String {
     format!(
         "$refs=New-Object 'System.Collections.Generic.HashSet[string]';\
@@ -536,7 +492,7 @@ fn clear_package_cache() -> Result<ResidueFreed, String> {
     })
 }
 
-/// The elevated half of the `Package Cache` sweep: the folder stays, its contents go.
+/// Elevated Package Cache sweep: the folder stays, its contents go
 fn package_cache_script(dirs: &[&PathBuf]) -> String {
     let mut script = String::from("$ErrorActionPreference='SilentlyContinue';");
     for dir in dirs {
@@ -734,8 +690,7 @@ fn empty_contents(dir: &Path) -> u64 {
     skipped
 }
 
-/// A published name as `pnputil` spells it. A string that came out of a program's output still has
-/// to look like a driver name before it lands in an administrator's script.
+/// A pnputil name checked before it lands in an administrator script
 fn is_published(name: &str) -> bool {
     let Some(number) = name
         .strip_prefix("oem")
@@ -746,8 +701,7 @@ fn is_published(name: &str) -> bool {
     !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
 }
 
-/// The script that takes the older driver packages out of the store: one `pnputil` call per package,
-/// nothing else.
+/// Script that removes older driver packages: one pnputil call per package
 fn driver_script(packages: &[DriverPackage]) -> String {
     let mut script = String::from("$ErrorActionPreference='SilentlyContinue';");
     for package in packages.iter().filter(|p| is_published(&p.published)) {
@@ -759,8 +713,7 @@ fn driver_script(packages: &[DriverPackage]) -> String {
     script
 }
 
-/// The older driver packages and the installer's own folders. The store needs an administrator;
-/// the download folders are the user's and go without a prompt.
+/// Older driver packages and installer folders; only the store needs a prompt
 fn clear_nvidia() -> Result<ResidueFreed, String> {
     let before = nvidia_residue();
     let packages = older_packages();
@@ -785,10 +738,7 @@ fn clear_nvidia() -> Result<ResidueFreed, String> {
     })
 }
 
-/// The script an administrator runs to take the applied update payloads and the leftovers of the
-/// last feature update. The update services are stopped first because Windows holds the payload
-/// files open while they run, and started again afterwards so the next check for updates is not the
-/// thing that breaks.
+/// Elevated update sweep: services stop first because Windows holds the payloads open
 fn update_script(dirs: &[PathBuf]) -> String {
     let mut script = String::from("$ErrorActionPreference='SilentlyContinue'; Stop-Service -Name wuauserv,bits -Force;");
     for dir in dirs {
@@ -801,8 +751,7 @@ fn update_script(dirs: &[PathBuf]) -> String {
     script
 }
 
-/// Empties the update leftovers through one administrator prompt and measures what went. How much it
-/// freed is the difference, not what the script hoped to delete.
+/// Empties update leftovers under one prompt; reports the measured difference
 fn clear_update() -> Result<ResidueFreed, String> {
     let dirs = update_dirs();
     if dirs.is_empty() {
@@ -844,8 +793,7 @@ mod tests {
         assert_eq!(size_of(Path::new("H:\\no\\such\\folder")), 0);
     }
 
-    /// The administrator script gets the update folders and nothing else, and it puts the update
-    /// services back the way it found them.
+    /// The script gets the update folders only and puts the services back as found
     #[test]
     fn the_update_script_stops_the_services_and_names_the_folders() {
         let dirs = [
@@ -856,15 +804,13 @@ mod tests {
         assert!(script.contains("Stop-Service -Name wuauserv,bits -Force"));
         assert!(script.contains("Start-Service -Name wuauserv,bits"));
         assert!(script.contains("'C:\\Windows\\SoftwareDistribution\\Download'"));
-        // The recovery-agent leftover sits in a folder whose name starts with `$`, which PowerShell
-        // would expand outside the single quotes this script uses.
+        // The name starts with $, which PowerShell expands outside single quotes
         assert!(script.contains("'C:\\$WinREAgent'"));
-        // A sweep that names the Recycle Bin here would be the surprise the two buttons exist to
-        // avoid.
+        // Naming the Recycle Bin here is the surprise the two buttons exist to avoid
         assert!(!script.contains("Recycle"));
     }
 
-    /// Emptying keeps the folder: NVIDIA expects `DXCache` to be there and rebuilds what is missing.
+    /// Emptying keeps the folder: NVIDIA rebuilds what is missing
     #[test]
     fn emptying_a_folder_takes_its_contents_and_leaves_it_standing() {
         let dir = std::env::temp_dir().join("oczi-residue-probe");
@@ -879,7 +825,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Two names, two piles: anything else is a mistake in the caller, not something to guess at.
+    /// Two names, two piles; anything else is a caller mistake, not something to guess
     #[test]
     fn an_unknown_residue_is_refused_rather_than_guessed() {
         assert!(residue_run("everything").is_err());
@@ -893,7 +839,7 @@ mod tests {
         }));
     }
 
-    /// Only caches: nothing a toolchain keeps as its own install may end up in the dev sweep.
+    /// Only caches: nothing a toolchain keeps as its own install belongs in the dev sweep
     #[test]
     fn the_dev_sweep_names_caches_and_nothing_installed() {
         for dir in dev_dirs() {
@@ -912,8 +858,7 @@ mod tests {
         }
     }
 
-    /// The orphan sweep names the store it reads, leaves anything written this week alone, and still
-    /// may not touch a shader cache.
+    /// Orphan sweep names its store, skips this week, and never touches a shader cache
     #[test]
     fn the_msi_sweep_stays_inside_the_installer_folder() {
         let script = msi_script();
@@ -922,8 +867,7 @@ mod tests {
         assert!(script.contains("AddDays(-7)"), "a fresh setup is not an orphan");
         assert!(script.contains("PSPath"), "a registry key's Name has no drive in it");
         assert!(!script.contains("DXCache") && !script.contains("GLCache"));
-        // A script whose braces do not balance never parses, and a sweep that never runs reports
-        // nothing while looking like it worked.
+        // Unbalanced braces never parse, and a sweep that never runs looks like it worked
         assert_eq!(
             script.matches('{').count(),
             script.matches('}').count(),
@@ -931,7 +875,6 @@ mod tests {
         );
     }
 
-    /// A name that is not one of the piles is refused rather than guessed at.
     #[test]
     fn only_the_known_piles_have_names() {
         assert!(residue_run("nvidia cache").is_err());
@@ -946,8 +889,7 @@ mod tests {
         assert_eq!(parse_version("10/27/2026"), None);
     }
 
-    /// Only the NVIDIA display blocks of `pnputil` become names — the AMD and spacedesk packages in
-    /// the same list are somebody else's driver.
+    /// Only NVIDIA blocks become names; AMD and spacedesk are somebody else's driver
     #[test]
     fn only_the_nvidia_blocks_become_names() {
         let text = "Published Name:     oem88.inf\n\
@@ -965,8 +907,7 @@ mod tests {
         assert_eq!(names.len(), 1, "a foreign driver became a name");
     }
 
-    /// A name read out of a program's output still has to look like a driver name before it reaches
-    /// an administrator's script.
+    /// A name out of program output still has to look like a driver name
     #[test]
     fn a_published_name_has_to_look_like_one() {
         assert!(is_published("oem88.inf"));
@@ -991,6 +932,5 @@ mod tests {
     }
 }
 
-// The shell entry point takes a HWND and a root path, both null here on purpose: every drive, no
-// window. The import is at the bottom so the module reads top-down.
+// HWND and root path are null on purpose: every drive, no window
 use windows::Win32::UI::Shell::SHEmptyRecycleBinW;

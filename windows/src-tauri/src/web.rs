@@ -1,10 +1,4 @@
-// Live web access for the chat: the app performs the lookups and hands the model
-// text back to answer from. Keyless by default, and only on when the user asks.
-//
-// The keyless path is not one engine: any single free engine starts refusing a
-// machine after a couple of lookups, and the chat then answers that it cannot
-// reach the web. `free_search` walks three of them and skips whichever one has
-// just refused us.
+// Live web access: keyless free engines first, the user's key when set
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -15,15 +9,11 @@ use serde_json::Value;
 use crate::secrets;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
-/// Results handed to the model per search. Enough to cross-check, few enough
-/// that the tool result stays a paragraph rather than a page.
+/// Results per search: enough to cross-check, short enough to stay one paragraph
 const SEARCH_RESULTS: usize = 6;
-/// How much of a result's page body travels with it. Enough for a wiki table or a paragraph
-/// that settles the question, short enough that six results still fit one request.
+/// Body text shipped with each result; enough for a wiki table, six still fit
 const PAGE_IN_SNIPPET: usize = 1200;
-/// Hosts that answer a question about a game by inventing the answer. They rank high for exactly
-/// the queries where being wrong is expensive, and one of them states outright that vanilla B42
-/// has craftable bows — which the game does not.
+/// Answer farms that rank high and invent answers; the wiki and dev blog do not
 const JUNK_HOSTS: [&str; 6] = [
     "facebook.com",
     "vortexgaming.io",
@@ -32,8 +22,7 @@ const JUNK_HOSTS: [&str; 6] = [
     "pinterest.",
     "linkedin.com",
 ];
-/// The player wiki and the developer's own blog. When they are in the results they lead, because
-/// everything else is a summary of them with mistakes added.
+/// The wiki and the developer's own blog lead; the rest are summaries with mistakes
 const CANON_HOSTS: [&str; 2] = ["pzwiki.net", "projectzomboid.com"];
 
 fn tidy(mut hits: Vec<Hit>) -> Vec<Hit> {
@@ -41,12 +30,10 @@ fn tidy(mut hits: Vec<Hit>) -> Vec<Hit> {
     hits.sort_by_key(|hit| !CANON_HOSTS.iter().any(|canon| hit.url.contains(canon)));
     hits
 }
-/// A page is read into at most this much text; the model does not need the
-/// footer, and the body has to stay small enough to send back.
+/// Text kept per page: the footer is noise and the body has to fit one request
 const PAGE_CHARS: usize = 12_000;
-/// Hard ceiling on the bytes pulled off the wire for one page.
+/// Hard cap on bytes read off the wire for one page
 const PAGE_BYTES: usize = 512 * 1024;
-/// A page larger than this is refused before it is downloaded.
 const MAX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                           (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -124,11 +111,7 @@ pub async fn fetch(url: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// A page's own markup, byte for byte, for the callers that have to read the page's own JSON
-/// rather than its text — YouTube's results carry the video ids there and nowhere else, and
-/// they sit far enough into a 1.7 MB page that the text tools' own cap would miss them, so
-/// the cap is the caller's. The guards are the same: http(s) only, public hosts only, and a
-/// page that announces itself as larger than `MAX_PAGE_BYTES` is refused before download.
+/// Raw page markup, the caller sets the size cap.
 pub(crate) async fn fetch_html(url: &str, cap: usize) -> Result<String, String> {
     let url = url.trim();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -172,8 +155,7 @@ pub(crate) async fn fetch_html(url: &str, cap: usize) -> Result<String, String> 
     if !kind.is_empty() && !kind.contains("text/html") && !kind.contains("text/plain") {
         return Err(format!("That is not a text page ({kind})."));
     }
-    // A page that announces itself as huge is refused before it is downloaded:
-    // the cap below would otherwise only trim what was already in memory.
+    // Refuse an oversized page before download; the cap below only trims after
     if let Some(size) = response
         .headers()
         .get("content-length")
@@ -192,8 +174,7 @@ pub(crate) async fn fetch_html(url: &str, cap: usize) -> Result<String, String> 
     Ok(String::from_utf8_lossy(&bytes[..bytes.len().min(cap)]).into_owned())
 }
 
-/// The tool result the model reads: numbered, plain, with the URL spelled out
-/// so it can cite it without inventing one.
+/// Tool result the model reads: numbered, plain, URL spelled out so it can cite it
 pub fn format_hits(hits: &[Hit]) -> String {
     let mut out = String::new();
     for (i, hit) in hits.iter().enumerate() {
@@ -202,11 +183,9 @@ pub fn format_hits(hits: &[Hit]) -> String {
             out.push_str(&format!("   {}\n", hit.snippet));
         }
     }
-    // `String::truncate` panics off a char boundary, and these snippets are
-    // frequently Polish.
+    // truncate panics on a char boundary and these snippets are often Polish
     truncate_chars(&mut out, 6_000);
-    // A backend that only returns headlines (DuckDuckGo, Bing, Brave) leaves the model guessing
-    // from titles, which is how a forum question becomes an answer. Say that the pages are unread.
+    // Headline-only backends leave the model guessing; say the pages are unread
     let body_chars: usize = hits.iter().map(|hit| hit.snippet.chars().count()).sum();
     if !hits.is_empty() && body_chars / hits.len() < 300 {
         out.push_str("These are headlines only. Read at least one page with fetch_url before you answer, and say what you could not read.\n");
@@ -227,36 +206,25 @@ fn truncate_chars(text: &mut String, max: usize) {
 
 // ── Backends ──────────────────────────────────────────────────────────────────
 
-/// What one keyless engine had to say. The distinction is what the chain acts
-/// on: a block lasts minutes and the next engine should be tried at once, while
-/// an ordinary failure is worth one more attempt later.
+/// What one keyless engine said; the chain treats a block differently from a failure
 enum Attempt {
     Hits(Vec<Hit>),
-    /// Answered and parsed, and there was nothing — not worth a cooldown.
+    /// Answered and parsed, nothing found; no cooldown
     Empty,
-    /// The engine refused this address: rate limit, captcha, an empty 202.
+    /// Rate limit, captcha or empty 202
     Blocked(String),
-    /// Anything else: a timeout, a 5xx, a body that would not parse.
+    /// Timeout, 5xx, unparseable body
     Failed(String),
 }
 
-/// The keyless engines, in the order they are tried. No single one survives an
-/// ordinary session — DuckDuckGo starts answering 202 with an empty body after a
-/// couple of lookups from one address, which is how a chat comes to say it can
-/// no longer reach the web. Two more agreeing on the same query is enough for a
-/// lookup to come back.
+/// Keyless engines in try order; no single one survives a whole session
 const FREE_BACKENDS: [&str; 3] = ["duckduckgo", "bing", "brave"];
 
-/// How long an engine that refused this address is skipped. Long enough that
-/// asking again does not deepen the block, short enough that one block does not
-/// cost the session.
+/// How long a refusing engine is skipped: long enough to matter, short enough to forget
 const BLOCK_COOLDOWN: Duration = Duration::from_secs(300);
-/// One failed request is not a verdict about the engine.
 const FAIL_COOLDOWN: Duration = Duration::from_secs(60);
 
-/// `engine → the moment it may be used again`. A block belongs to the machine
-/// and the engine together, so one cell per process is the right scope: the
-/// second search in the same minute is exactly the one that used to fail.
+/// Per-process: a block belongs to this machine and engine together
 fn cool_downs() -> &'static Mutex<HashMap<&'static str, Instant>> {
     static CELL: OnceLock<Mutex<HashMap<&'static str, Instant>>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new(HashMap::new()))
@@ -282,9 +250,7 @@ fn cool_down(engine: &'static str, for_: Duration) {
         .insert(engine, Instant::now() + for_);
 }
 
-/// How long a host that refused a page is left alone. A wiki behind a WAF answers 403 to this
-/// client every single time, and asking it again costs a round while the model learns nothing:
-/// half an hour is long enough to matter inside one conversation.
+/// A WAF answers 403 every time; asking again costs a round and teaches nothing
 const HOST_REFUSAL: Duration = Duration::from_secs(30 * 60);
 
 fn refused_hosts() -> &'static Mutex<HashMap<String, Instant>> {
@@ -351,9 +317,7 @@ async fn free_search(client: &reqwest::Client, query: &str) -> Result<Vec<Hit>, 
     Err("Żadna wyszukiwarka teraz nie odpowiada — powiedz, że spróbujesz za chwilę, albo przeczytaj konkretną stronę przez fetch_url.".to_string())
 }
 
-/// DuckDuckGo's no-JavaScript endpoint. No key, no account, the reason web
-/// access needs no setup at all — and the one that throttles soonest: after a
-/// couple of lookups the same address gets 202 with an empty body.
+/// DDG's no-JS endpoint: no key, no setup, and the one that throttles first
 async fn duckduckgo(client: &reqwest::Client, query: &str) -> Attempt {
     let response = match client
         .post("https://html.duckduckgo.com/html/")
@@ -379,9 +343,7 @@ async fn duckduckgo(client: &reqwest::Client, query: &str) -> Attempt {
     settled(parse_ddg(&html), &html, query)
 }
 
-/// Bing's result page. The markup has been the same for a decade and an app
-/// reading it is not what it fights, which makes it the dependable second
-/// engine.
+/// Bing's result page: markup stable for a decade, so it is the dependable second
 async fn bing(client: &reqwest::Client, query: &str) -> Attempt {
     match search_page(client, "https://www.bing.com/search", query).await {
         Ok(html) => settled(parse_bing(&html), &html, query),
@@ -389,8 +351,7 @@ async fn bing(client: &reqwest::Client, query: &str) -> Attempt {
     }
 }
 
-/// Brave's own result page, read for the markup it renders on the server. The
-/// API wants a key; this page does not.
+/// Brave's server-rendered page; the API wants a key, this page does not
 async fn brave_page(client: &reqwest::Client, query: &str) -> Attempt {
     match search_page(client, "https://search.brave.com/search", query).await {
         Ok(html) => settled(parse_brave(&html), &html, query),
@@ -398,9 +359,7 @@ async fn brave_page(client: &reqwest::Client, query: &str) -> Attempt {
     }
 }
 
-/// One GET against a result page, reduced to what every engine here shares: the
-/// status tells a block from an outage, and the body goes to the parser that
-/// knows that engine's markup.
+/// One GET against a result page; status tells a block from an outage
 async fn search_page(client: &reqwest::Client, url: &str, query: &str) -> Result<String, Attempt> {
     let response = match client
         .get(url)
@@ -412,8 +371,7 @@ async fn search_page(client: &reqwest::Client, url: &str, query: &str) -> Result
         Err(e) => return Err(Attempt::Failed(format!("did not answer: {e}"))),
     };
     let status = response.status();
-    // 403 and 429 are the engines' way of saying "this address, later"; 202 with
-    // an empty body is DuckDuckGo's version of the same thing.
+    // 403 and 429 mean this address, later; DDG says it with an empty 202
     if status == reqwest::StatusCode::FORBIDDEN
         || status == reqwest::StatusCode::TOO_MANY_REQUESTS
         || status == reqwest::StatusCode::ACCEPTED
@@ -430,12 +388,8 @@ async fn search_page(client: &reqwest::Client, url: &str, query: &str) -> Result
     Ok(html)
 }
 
-/// A parse that found nothing means either "no such page on the web" or "this is
-/// the engine's block page". Only the second is worth a cooldown, so the body is
-/// read for the words those pages carry.
-/// Keeps a result set only when it is about the query. Bing answers a client it does not
-/// recognise with a page of unrelated results (a question about a game comes back as Microsoft
-/// Project), and handing that to the model is worse than telling it nothing was found.
+/// An empty parse is no results or a block page; only a block earns a cooldown
+/// Drop results that are not about the query: Bing serves Microsoft Project for a game
 fn settled(hits: Vec<Hit>, html: &str, query: &str) -> Attempt {
     let hits = tidy(hits);
     let words: Vec<String> = query
@@ -446,8 +400,7 @@ fn settled(hits: Vec<Hit>, html: &str, query: &str) -> Attempt {
     let relevant: Vec<Hit> = if words.is_empty() {
         hits
     } else {
-        // One shared word is not enough: a page about Microsoft Project also carries "project".
-        // Two of them, or every word of a one-word query, is what "about the query" looks like.
+        // One shared word is not enough: Microsoft Project also carries project
         let needed = words.len().min(2);
         hits.into_iter()
             .filter(|hit| {
@@ -470,7 +423,7 @@ fn settled(hits: Vec<Hit>, html: &str, query: &str) -> Attempt {
     }
 }
 
-/// Text that only a search engine's own "you are a robot" page carries.
+/// Text only an engine's own robot page carries
 const BLOCK_MARKERS: [&str; 7] = [
     "captcha",
     "unusual traffic",
@@ -610,9 +563,7 @@ fn client() -> Result<reqwest::Client, String> {
 fn parse_ddg(html: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     let mut rest = html;
-    // Walk the anchors and keep the ones DuckDuckGo marks as results. Slicing
-    // to the `class=` attribute instead would cut off the opening `<a`, and the
-    // attribute's position is not the tag's.
+    // Slicing to class= would lose the opening tag, so walk the whole tag
     while let Some(pos) = rest.find("<a") {
         let anchor = &rest[pos..];
         let Some(tag_end) = anchor.find('>') else { break };
@@ -626,8 +577,7 @@ fn parse_ddg(html: &str) -> Vec<Hit> {
         let Some(title_end) = after.find("</a>") else { break };
         let title = one_line(&html_unescape(&strip_tags(&after[..title_end])));
 
-        // The snippet follows the title in the same block; when a result has
-        // none, the next result's title ends the search for it.
+        // Snippet follows the title; the next title ends it when there is none
         let tail = &after[title_end..];
         let stop = tail.find("class=\"result__a\"").unwrap_or(tail.len());
         let snippet = tail[..stop]
@@ -651,8 +601,7 @@ fn parse_ddg(html: &str) -> Vec<Hit> {
     hits
 }
 
-/// `//duckduckgo.com/l/?uddg=https%3A%2F%2F…` is what DDG hands back when it
-/// wraps a link; the real target is the `uddg` parameter.
+// DDG wraps links; the real target is the uddg parameter
 fn clean_ddg_url(href: &str) -> String {
     let href = html_unescape(href);
     let encoded = href
@@ -664,9 +613,7 @@ fn clean_ddg_url(href: &str) -> String {
     }
 }
 
-/// Pulls the results out of Bing's page: one `<li class="b_algo">` per result,
-/// the title in the `<h2>` anchor and the snippet in the first paragraph under
-/// it. The address arrives wrapped in Bing's own redirector.
+/// One result per b_algo block; the address arrives wrapped in Bing's redirector
 fn parse_bing(html: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     for block in blocks(html, "class=\"b_algo") {
@@ -775,9 +722,7 @@ fn parse_brave(html: &str) -> Vec<Hit> {
     hits
 }
 
-/// The chunks of `html` that start at `marker`, each running to the next marker.
-/// A result list is a flat run of identical blocks, so this is all the structure
-/// a parser needs — and it never slices inside a character.
+/// Chunks of `html` starting at `marker`, cut between characters.
 fn blocks<'a>(html: &'a str, marker: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut rest = html;
@@ -896,7 +841,7 @@ impl ReplaceCaseInsensitive for String {
     }
 }
 
-/// The handful of entities a search result or a page body actually contains.
+/// The handful of entities a search result or page body actually contains
 fn html_unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -1099,11 +1044,8 @@ mod tests {
         assert!(hits[1].snippet.is_empty());
     }
 
-    /// The page DuckDuckGo serves once it has had enough: no results, and the
-    /// word that says so. This is the case that has to cool the engine down — an
-    /// empty page without it is a query that simply found nothing.
-    /// DuckDuckGo, Bing and Brave return descriptions, so the model has to be told the pages were
-    /// not read; Tavily returns the body and needs no nudge.
+    /// DuckDuckGo's block page: no results plus the word that says so; it must cool down
+    /// Only headline backends need the nudge; Tavily returns bodies
     #[test]
     fn headlines_alone_ask_for_a_page_read() {
         let hit = |snippet: &str| Hit {
@@ -1117,8 +1059,7 @@ mod tests {
         assert!(!format_hits(&[]).contains("headlines only"));
     }
 
-    /// A Facebook answer farm said outright that vanilla B42 has craftable bows; the wiki and the
-    /// developer's blog say it does not. Order and filtering decide which one the model reads.
+    /// An answer farm claimed craftable bows in vanilla B42; order decides what is read
     #[test]
     fn the_wiki_leads_and_the_answer_farm_is_dropped() {
         let hit = |url: &str| Hit {
@@ -1135,8 +1076,6 @@ mod tests {
         assert!(tidied[0].url.contains("pzwiki.net"));
     }
 
-    /// The store refuses any key it was not told about, and the row only turned yellow, so a
-    /// backend offered in the settings window could not hold a key at all.
     #[test]
     fn every_backend_that_needs_a_key_can_store_one() {
         for provider in PROVIDERS {
@@ -1154,7 +1093,6 @@ mod tests {
         assert!(!host_refused("pzwiki.test"));
         refuse_host("pzwiki.test");
         assert!(host_refused("pzwiki.test"));
-        // Another host is unaffected: only the one that said no is skipped.
         assert!(!host_refused("projectzomboid.test"));
     }
 
@@ -1175,9 +1113,7 @@ mod tests {
         }
     }
 
-    /// Bing serves a page of unrelated results to a client it does not recognise: the answer to
-    /// "project zomboid oven temperature" came back as Microsoft Project. Those must not reach
-    /// the model as sources.
+    /// Bing answers an unknown client with unrelated results: Microsoft Project for a game
     #[test]
     fn results_about_something_else_are_not_results() {
         let hit = |title: &str| Hit {
@@ -1216,9 +1152,7 @@ mod tests {
         assert_eq!(html_unescape("caf&#233; &#x27;x&#x27;"), "café 'x'");
     }
 
-    /// Both of these panicked before: a byte-counted slice landing inside a
-    /// multi-byte character. In release that is `panic = abort`, so a search result
-    /// with the wrong accent in the wrong place closed the app.
+    /// Both of these panicked on a slice inside a character; release is panic = abort
     #[test]
     fn entities_and_escapes_survive_multibyte_neighbours() {
         let text = format!("&{}é", "a".repeat(10)); // byte 12 is inside the é
@@ -1243,8 +1177,7 @@ mod tests {
         assert_eq!(host_of("ftp://example.com"), None);
     }
 
-    /// Opt-in check against the real endpoints, since a fixture cannot catch a
-    /// DDG markup change: `OCZI_LIVE_WEB=1 cargo test --lib live_web -- --nocapture`
+    /// Opt-in against the real endpoints; a fixture cannot catch a markup change
     #[test]
     fn live_web() {
         if std::env::var("OCZI_LIVE_WEB").is_err() {

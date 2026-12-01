@@ -1,4 +1,4 @@
-// Which releases get a card the first time they run, text from the i18n tables.
+// versions that show a card once, text from the i18n tables
 
 import type { TextKey } from "./i18n";
 
@@ -14,7 +14,7 @@ const NEWS: Record<string, TextKey> = {
   "0.5.17": "news.0.5.17",
 };
 
-/** The card's body for a version, or null when there is nothing to say. */
+/** Body for a version, null when there is nothing to say */
 export function newsKey(version: string): TextKey | null {
   return NEWS[version] ?? null;
 }

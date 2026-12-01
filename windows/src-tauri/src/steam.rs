@@ -1,26 +1,15 @@
-// Steam games, for `launch_app`.
-//
-// A game is not a file to run: Steam owns it and starts it. What identifies one is the app id
-// in `appmanifest_<id>.acf`, listed per library in `libraryfolders.vdf`, and `steam://rungameid`
-// is the handle that opens it the way the Steam client does.
-//
-// Everything here is a read, and only a game that is installed is ever offered.
-//
-// `oczi.exe --steam` prints what this finds and stops, so the reader can be checked against
-// the machine instead of being trusted.
+// Steam games for `launch_app`: app id, manifest, steam://rungameid
 
 use std::path::{Path, PathBuf};
 
-/// One installed game, as its manifest describes it.
+/// One installed game, as its manifest describes it
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Game {
     pub appid: String,
     pub name: String,
 }
 
-/// The game matching a name, or nothing. Matching is the same shape as a program's: the exact
-/// name first, then a name that contains what was asked for, then the form without the case
-/// ending a dictated name carries.
+/// The game matching a name, exact first, then contains, then the dictated form
 pub fn installed(what: &str) -> Option<Game> {
     let games = all();
     let needle = what.trim().to_lowercase();
@@ -47,7 +36,6 @@ pub fn installed(what: &str) -> Option<Game> {
     None
 }
 
-/// Every game installed in every Steam library on this machine.
 pub fn all() -> Vec<Game> {
     let Some(root) = steam_root() else {
         return Vec::new();
@@ -60,7 +48,7 @@ pub fn all() -> Vec<Game> {
     games
 }
 
-/// Starts a game through Steam's URL handler, the way clicking Play does.
+/// Starts a game through Steam's URL handler, like clicking Play
 pub fn open(game: &Game) -> Result<String, String> {
     let url = format!("steam://rungameid/{}", game.appid);
     #[cfg(windows)]
@@ -83,8 +71,7 @@ pub fn open(game: &Game) -> Result<String, String> {
     Ok(format!("Started {} ({url}).", game.name))
 }
 
-/// The Steam installation, from the registry — its own record of where it was put, which is
-/// the only reliable one: this machine keeps Steam on a drive of its own, not in Program Files.
+/// Steam's install path from the registry, the only reliable record
 fn steam_root() -> Option<PathBuf> {
     for (hive, key) in [
         ("HKEY_CURRENT_USER", "Software\\Valve\\Steam"),
@@ -102,12 +89,8 @@ fn steam_root() -> Option<PathBuf> {
     None
 }
 
-/// Every library Steam knows about, the installation itself included. `libraryfolders.vdf`
-/// is where a second drive is registered, so a game on `E:` is found without ever walking it.
-///
-/// The same library is listed twice otherwise: the registry says `D:\gry\steam` and the file
-/// says `D:\Gry\Steam`, and a `PathBuf` comparison is case-sensitive even though Windows is
-/// not — which showed up as every game in the main library appearing twice in `--steam`.
+/// Every library Steam knows, `libraryfolders.vdf` lists the other drives
+/// Same folder twice otherwise, the paths differ in case and `PathBuf` compares bytes
 fn libraries(root: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![root.to_path_buf()];
     let text = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf"))
@@ -123,8 +106,7 @@ fn libraries(root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Whether two paths name the same folder on this machine: asked of the filesystem where it
-/// can be, compared case-insensitively where it cannot.
+/// Whether two paths name the same folder, asked of the filesystem where it can
 fn same_dir(a: &Path, b: &Path) -> bool {
     if let (Ok(a), Ok(b)) = (a.canonicalize(), b.canonicalize()) {
         return a == b;
@@ -185,12 +167,11 @@ fn game_from_manifest(text: &str) -> Option<Game> {
     Some(Game { appid, name })
 }
 
-/// The key/value pairs of a Valve key-value file — `libraryfolders.vdf`, `appmanifest_*.acf`.
+/// Key/value pairs of a Valve key-value file.
 ///
 /// The format nests blocks (`"AppState" { … }`), so a quoted string is a key only when the
 /// next thing after it is not `{`; a block's own key is skipped and everything inside it is
-/// read as it comes. One linear scan therefore handles any depth, which is all this needs:
-/// a manifest's fields sit one level down, a library's paths two.
+/// Linear scan, a manifest's fields are one level down, a library's paths two
 fn pairs(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = text;
@@ -198,7 +179,7 @@ fn pairs(text: &str) -> Vec<(String, String)> {
         rest = tail;
         let trimmed = rest.trim_start();
         if trimmed.starts_with('{') {
-            // A block: its key has no value of its own.
+            // a block: its key has no value of its own
             rest = trimmed;
             continue;
         }
@@ -211,7 +192,7 @@ fn pairs(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The next quoted string and what follows it.
+/// The next quoted string and what follows it
 fn next_token(text: &str) -> Option<(String, &str)> {
     let start = text.find('"')? + 1;
     let rest = &text[start..];
@@ -219,8 +200,7 @@ fn next_token(text: &str) -> Option<(String, &str)> {
     Some((rest[..end].to_string(), &rest[end + 1..]))
 }
 
-/// One string value out of the registry, or nothing. Windows-only by nature; anywhere else
-/// this is simply absent, and so is Steam's registry record.
+/// One registry string value, absent off Windows
 #[cfg(windows)]
 fn read_string(hive: &str, sub: &str, name: &str) -> Option<String> {
     use windows::core::PCWSTR;
@@ -287,9 +267,7 @@ fn read_string(_hive: &str, _sub: &str, _name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The exact shape of this machine's own manifests (Dead by Daylight, Project Zomboid,
-    /// Counter-Strike 2), so the reader is tested against the real file and not against a
-    /// guess about the format.
+    /// This machine's own manifests, so the reader is tested against the real format
     const DEAD_BY_DAYLIGHT: &str = "\"AppState\"\n{\n\t\"appid\"\t\t\"381210\"\n\t\"Universe\"\t\t\"1\"\n\t\"name\"\t\t\"Dead by Daylight\"\n\t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"Dead by Daylight\"\n\t\"UserConfig\"\n\t{\n\t\t\"language\"\t\t\"polish\"\n\t}\n}\n";
 
     const LIBRARY_FOLDERS: &str = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\Gry\\\\Steam\"\n\t\t\"apps\"\n\t\t{\n\t\t\t\"381210\"\t\t\"0\"\n\t\t}\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"E:\\\\Gry\\\\Steam\"\n\t}\n}\n";
@@ -303,15 +281,14 @@ mod tests {
 
     #[test]
     fn a_half_installed_game_is_not_offered() {
-        // StateFlags 1026 = update required, not playable.
+        // StateFlags 1026 = update required, not playable
         let partial = DEAD_BY_DAYLIGHT.replace("\"StateFlags\"\t\t\"4\"", "\"StateFlags\"\t\t\"1026\"");
         assert!(game_from_manifest(&partial).is_none());
     }
 
     #[test]
     fn a_nested_block_is_not_mistaken_for_a_value() {
-        // `"UserConfig" { … }` must not swallow the fields that follow it, and the block's
-        // own key must not become a pair.
+        // a block's key must not become a pair, nor swallow the fields after it
         let pairs = pairs(DEAD_BY_DAYLIGHT);
         assert!(pairs.contains(&("name".to_string(), "Dead by Daylight".to_string())));
         assert!(pairs.contains(&("language".to_string(), "polish".to_string())));
@@ -331,8 +308,7 @@ mod tests {
 
     #[test]
     fn the_same_library_twice_is_one_library() {
-        // How it actually comes out on a real machine: the registry says `D:\gry\steam` and
-        // `libraryfolders.vdf` says `D:\Gry\Steam`. Reading both listed every game twice.
+        // on a real machine the two lists differ in case and every game appeared twice
         use std::fs;
         let dir = std::env::temp_dir().join("oczi-steam-test");
         let _ = fs::remove_dir_all(&dir);

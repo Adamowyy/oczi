@@ -1,4 +1,4 @@
-// Entry point: boot the bridge, wire the island, start the greeting.
+// entry point: boot the bridge, wire the island, start the greeting
 
 import "./style.css";
 import { Bridge, IS_TAURI, onEvent, type PricesOffer, type ReminderEvent, type RoutineEvent, type UpdateProgress } from "./core/bridge";
@@ -9,8 +9,7 @@ import { newsKey } from "./core/whats-new";
 import { Island } from "./island/island";
 import { registerIntegrationHandlers, refreshConfigured } from "./island/integrations";
 
-/** How long one reminder may keep the card before the next one that comes due takes it.
- *  A card nobody answers must not hold the ones behind it off the screen for ever. */
+/** How long one reminder may hold the card before the next one takes it */
 const REMINDER_TAKEOVER_MS = 60_000;
 
 async function main() {
@@ -28,14 +27,10 @@ async function main() {
     setLang(State.settings.language);
   }
 
-  // The last verdict ever taken, so the PC pill's stats line is true the moment the app opens —
-  // the scan itself is always one press away and never runs by itself.
+  // the last verdict, so the PC pill's stats line is true the moment the app opens
   State.health = await Bridge.healthLast();
   State.watch = await Bridge.healthLastWatch();
-  // The home view is built a line above, before the boot reply lands. If the
-  // stored choice differs from the one the page was built in, loading it again is
-  // the honest fix. The second half of the test is what keeps a page whose storage
-  // is blocked from reloading itself forever.
+  // the stored language differs from the one the page was built in, so load again
   if (State.settings.language !== builtWith && storedLang() === State.settings.language) {
     location.reload();
     return;
@@ -45,15 +40,12 @@ async function main() {
 
   await onEvent<{ x: number; y: number }>("cursor", ({ x, y }) => island.onCursor(x, y));
 
-  // A fullscreen app on the island's own display: the wake band goes away so a cursor
-  // reaching for the top of that window never pulls Oczi out. Another display's game
-  // does not reach this, and the chords keep working as always.
+  // a fullscreen app on the island's display hides the wake band, the chords still work
   await onEvent<{ on: boolean }>("fullscreen", ({ on }) => island.setFullscreen(on));
-  // The poll pushes only a change, so a game already running when Oczi started never
-  // produced one — ask once.
+  // the poll pushes only a change, so ask once for a game already running
   if (IS_TAURI) island.setFullscreen((await Bridge.islandFullscreen()) === true);
 
-  /** Pause has to reach Rust too, or the pollers keep calling out. */
+  /** Pause has to reach Rust too, or the pollers keep calling out */
   const setPaused = (on: boolean) => {
     if (State.paused === on) return;
     State.paused = on;
@@ -80,23 +72,19 @@ async function main() {
 
   await onEvent<null>("screen-changed", () => void Bridge.reposition());
 
-  // The summon chord, registered by Rust (Alt+R unless the user recorded
-  // another one). Same as clicking the island: show it.
+  // the summon chord, registered by Rust, same as clicking the island
   await onEvent<null>("hotkey", () => {
     setPaused(false);
     island.revealOrOpen();
   });
 
-  // The screenshot chord, registered by Rust (Ctrl+Shift+S by default). Same
-  // as clicking the eye.
+  // the screenshot chord, registered by Rust, same as clicking the eye
   await onEvent<null>("hotkey-snip", () => {
     setPaused(false);
     island.snipStart();
   });
 
-  // The pin chord, registered by Rust (Ctrl+Shift+P). The same overlay as the eye, but the
-  // crop stays on the screen instead of becoming a question — the pin window is its own, so the
-  // island has nothing to draw here.
+  // the pin chord, the same overlay as the eye but the crop stays on screen
   await onEvent<null>("hotkey-pin", () => {
     setPaused(false);
     void Bridge.beginSnip(true).catch((err) =>
@@ -104,15 +92,13 @@ async function main() {
     );
   });
 
-  // A pin asked to be explained: the chat opens with that picture attached, and the pin stays
-  // exactly where it was — it is the reference, not the question.
+  // a pin asked about: the chat opens with that picture, the pin stays where it was
   await onEvent<{ width: number; height: number }>("pin-ask", (info) => {
     setPaused(false);
     island.attachPin(info);
   });
 
-  // A price card, sent either by the Games pill's own lookup or by the model's game_price tool.
-  // Both land here, so the card the chat talks about and the card the pill shows are the same one.
+  // a price card, from the Games pill or from the model's game_price tool
   await onEvent<PricesOffer>("prices", (offer) => {
     State.prices = offer;
     State.pricesError = null;
@@ -121,47 +107,39 @@ async function main() {
     island.alert("prices");
   });
 
-  // A click anywhere else in Windows. The island cannot hear it — it is click-through
-  // whenever the mouse is away — so Rust watches the mouse button and tells us.
+  // a click outside: the island is click-through, so Rust watches the mouse and says
   await onEvent<null>("click-outside", () => island.clickOutside());
 
-  // The installer is coming down. The card is the only sign of it: a download nobody can see is a
-  // download interrupted by starting the app again, and the next launch starts over.
+  // the installer coming down, the card is the only sign of it
   await onEvent<UpdateProgress>("update-progress", (p) => {
-    // `received == 0` with `done` is Rust saying the download failed or was refused: no card.
+    // `received == 0` with `done` means the download failed or was refused
     State.update = p.done && p.received === 0 ? null : p;
     State.notify();
     if (!State.update) {
       if (State.view === "update") island.collapse();
       return;
     }
-    // The card is the only sign an update exists, so it does not fold on a countdown: it sits
-    // there, on top of whatever the user opens next, until "Got it" or "Restart now" is pressed.
-    // A notice that leaves by itself is the notice people miss.
+    // an update card does not fold on a countdown, it waits for Got it or Restart now
     State.isPinned = true;
     island.alert("update");
     if (p.done) island.holdOpen(0);
     void Bridge.log(`update: ${p.version} ${p.received}/${p.total}${p.done ? " ready" : ""}`);
   });
 
-  // The selection overlay answered — with a region, or with nothing (Esc).
+  // the selection overlay answered, with a region or with nothing
   await onEvent<{ width: number; height: number; bytes: number }>("snip-done", (info) =>
     island.snipDone(info),
   );
 
-  // A reminder has come due. Rust kept the time; this side only shows the card,
-  // pinned so it waits to be answered instead of counting down while it is read.
+  // a reminder came due, the card is pinned so it waits instead of counting down
   await onEvent<ReminderEvent>("reminder", (r) => {
-    // One card at a time: a second reminder that lands while the first is up waits
-    // its turn rather than taking the card away…
+    // one card at a time, a second reminder waits its turn
     if (State.reminder && performance.now() - State.reminderShownAt < REMINDER_TAKEOVER_MS) {
       State.queuedReminders.push(r);
       void Bridge.log(`reminder #${r.id} queued (${State.queuedReminders.length})`);
       return;
     }
-    // …but a card nobody answered does not hold the stage for ever: after a minute the
-    // reminder that has just come due takes it, and the old one goes back to the queue. A
-    // card left on screen forever is how the ones behind it were never seen at all.
+    // after a minute the reminder that just came due takes the card, the old one queues
     if (State.reminder) {
       const held = Math.round((performance.now() - State.reminderShownAt) / 1000);
       State.queuedReminders.push(State.reminder);
@@ -176,9 +154,7 @@ async function main() {
     void Bridge.log(`reminder #${r.id} shown view=${State.view} mode=${State.mode}`);
   });
 
-  // A routine has just run — the work is already done by Rust, and this is the report the
-  // user reads. Kept in one slot, like a reminder: a second report waits its turn instead
-  // of taking the card away, and only the card's own button clears it.
+  // a routine has run, its report is kept in one slot like a reminder
   await onEvent<RoutineEvent>("routine", (r) => {
     if (State.routineReport) {
       State.queuedRoutines.push(r);
@@ -187,16 +163,14 @@ async function main() {
     }
     State.routineReport = r;
     State.routineShownAt = performance.now();
-    // Two shapes: the slim strip for the usual report, the taller card when there is something
-    // to explain — see `routineView`. Either way it is a notice, and folds itself away.
+    // the slim strip usually, the taller card when there is something to explain
     const view = routineView(r);
     island.alert(view);
     island.autoFoldIn(view);
     void Bridge.log(`routine #${r.id} report shown ${view} mode=${State.mode}`);
   });
 
-  // A scan that finished anywhere is the number everywhere: the report window runs one too, and
-  // the card used to keep showing the score from the scan before it.
+  // a scan that finished anywhere is the number everywhere
   await onEvent<HealthReport>("health", (r) => {
     State.health = r;
     State.healthBusy = false;
@@ -204,15 +178,13 @@ async function main() {
     if (r.advice) void Bridge.log("health advice arrived");
   });
 
-  // The settings window writes preferences; apply them here without a restart.
+  // settings changed, apply them here without a restart
   await onEvent<Settings>("settings-changed", (s) => {
     const languageChanged = s.language !== State.settings.language;
     State.settings = { ...State.settings, ...s };
     setLang(State.settings.language);
     if (languageChanged) {
-      // Every view bakes its text when it is built, so the honest way to
-      // re-translate the island is to load it again — the settings window does
-      // exactly that for its own widgets.
+      // every view bakes its text at build time, so re-translate by loading again
       location.reload();
       return;
     }
@@ -225,37 +197,31 @@ async function main() {
 
   island.launch();
 
-  /** Once per launch, and never while it sits in the background: is there
-   *  anything to say about this version? The card takes the stage when the
-   *  greeting folds, and the release check rides along in the same pass. */
+  /** Once per launch: is there anything to say about this version */
   async function announce() {
     const version = boot?.version ?? "";
     if (!version) return;
     const seen = State.settings.lastSeenVersion;
     if (seen !== version) void Bridge.markVersionSeen(version);
-    // A fresh install was never updated, so it has nothing to be told about.
+    // a fresh install was never updated, nothing to tell it
     const changed = seen !== "" && seen !== version ? newsKey(version) : null;
     const show = (title: string, body: string, pinned = false) => {
       State.newsMessage = { title, body };
       State.notify();
-      // While the greeting is up, island.ts hands the card over when it folds.
-      // Otherwise open it now — but never over something the user just opened.
+      // hand over when the greeting folds, else open now unless the user just opened something
       if (island.fsm.state === "greeting") return;
       if (State.mode === "expanded" && State.view !== "whatsnew") return;
-      // News about a new version is the one card that must not slip past: it waits on screen
-      // until it is dismissed with its button, while a plain "what's new" may go by.
+      // news about a new version stays until dismissed, a plain what's new may go by
       State.isPinned = pinned;
       island.alert("whatsnew");
       if (pinned) island.holdOpen(0);
     };
-    // What this version has to say goes up before the release check, which is a
-    // call over the network: the greeting folds in well under a second, and a
-    // handover still waiting for an answer hands over nothing.
+    // what this version says goes up before the network check
     if (changed) show(t("news.title", version), t(changed));
     const update = await Bridge.checkUpdate();
     if (!update) return;
     const line = t("news.updateLine", update.version, update.url);
-    // A card already up keeps its title and takes the update line as one more.
+    // a card already up takes the update line as one more
     if (changed) {
       if (!State.newsMessage) return;
       show(State.newsMessage.title, `${State.newsMessage.body}\n${line}`, true);
@@ -265,18 +231,12 @@ async function main() {
   }
   void announce();
 
-  // The listener above is the only thing that can show a reminder, so nothing may
-  // be fired before it is wired — this is the "I am listening" Rust waits for, and
-  // the moment anything missed while Oczi was off is handed over. It comes last on
-  // purpose: the greeting starts a few lines up, and a card shown before that is a
-  // card the greeting paints over.
+  // the handshake comes last, a card shown before it is painted over by the greeting
   await Bridge.remindersReady();
-  // The same handshake for routines: their card is a report of work already done, and
-  // one that was lost to a crash or a shutdown comes back in the reply to this call.
+  // same handshake for routines, a report lost to a crash comes back in the reply
   await Bridge.routinesReady();
 
-  // In a plain browser there is no wake strip behind the cursor: make the whole
-  // page wake the island so the visuals can be checked with `npm run dev`.
+  // in a plain browser the whole page wakes the island, for npm run dev
   if (!IS_TAURI) {
     document.addEventListener("click", () => Sound.resume(), { once: true });
   }

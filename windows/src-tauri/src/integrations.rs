@@ -1,5 +1,4 @@
-// Integration pollers for Stripe, GitHub, Vercel, n8n, Resend, Notion and Cal.com.
-// Nothing polls without a key in the Credential Manager; each emits an `integration` event.
+// pollers for Stripe, GitHub, Vercel, n8n, Resend, Notion and Cal.com, each needs a key
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -15,8 +14,7 @@ use crate::secrets;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What the island receives. `event` is only set when something actually changed,
-/// which is what drives the pill badge and the sound.
+/// What the island receives, `event` only when something actually changed
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct IntegrationUpdate {
@@ -53,9 +51,7 @@ pub fn set_paused(on: bool) {
     PAUSED.store(on, Ordering::Relaxed);
 }
 
-/// True when this integration is switched on and the app is not paused. Pollers
-/// that live outside this module, the media sampler has its own thread, ask
-/// through here rather than reaching into the settings lock themselves.
+/// True when this integration is on and the app is not paused
 pub fn active(app: &AppHandle, id: &str) -> bool {
     !PAUSED.load(Ordering::Relaxed) && enabled(app, id)
 }
@@ -74,9 +70,7 @@ pub fn start(app: AppHandle) {
     spawn(app.clone(), "integration_github", 7, 300, poll_github);
     spawn(app.clone(), "integration_calcom", 8, 300, poll_calcom);
     spawn(app.clone(), "integration_notion", 9, 300, poll_notion);
-    // The machine itself: no key, nothing to reach, so it is the one poller that
-    // is always able to run — but it is also the only one that walks every process for
-    // the numbers it ranks, so it gets its own loop rather than this cadence.
+    // The machine poller walks every process, so it runs on its own cadence.
     spawn_pc(app);
 }
 
@@ -100,8 +94,7 @@ fn spawn_pc(app: AppHandle) {
         let mut waited: u64 = 0;
         loop {
             ticker.tick().await;
-            // A paused app, or the pill switched off, makes no sample at all — and the
-            // count starts over so the first one after a wake is immediate.
+            // No sample while paused; the first one after a wake is immediate.
             if PAUSED.load(Ordering::Relaxed) || !enabled(&app, "integration_pc") {
                 waited = 0;
                 continue;
@@ -169,8 +162,7 @@ struct Seen(Mutex<std::collections::HashMap<&'static str, String>>);
 static SEEN: std::sync::LazyLock<Seen> =
     std::sync::LazyLock::new(|| Seen(Mutex::new(std::collections::HashMap::new())));
 
-/// Returns true the first time a given id is seen (and false on the very first
-/// load, which only fills the card).
+/// The first time this id is seen, false on the first load which only fills the card
 fn is_new(key: &'static str, id: &str) -> bool {
     let mut map = SEEN.0.lock().unwrap();
     match map.insert(key, id.to_string()) {

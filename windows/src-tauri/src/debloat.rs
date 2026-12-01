@@ -1,20 +1,4 @@
-// Debloat: what Windows came with that a person may not want, and taking it away on request.
-//
-// Nothing is removed without being named in a list the user ticked themselves. The module owns
-// three things:
-//
-// * The catalogue: which packages are worth offering, and how safe taking them away is. Only
-//   what is in here is ever *offered*; anything installed and unknown is left alone, because a
-//   list that guesses at a package's purpose is a list that can break a machine.
-// * The enumeration, which asks Windows what is actually installed right now — a package that is
-//   gone is not on the list, and a package that survived a removal says so.
-// * The removal itself, per user, one package at a time, with every attempt written down in
-//   `debloat.json` so the window can show what was taken and when.
-//
-// The machine work goes through `Get-AppxPackage` / `Remove-AppxPackage`: the Appx deployment COM
-// surface is the only other way in, and it is the same call with far more code in front of it. The
-// console is hidden and nothing is written to the disk — this is the app doing the work, not a
-// script left behind.
+// what Windows came with that a person may not want, removed only when ticked
 
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -24,49 +8,42 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::log;
 
-/// How long one Appx call may take. Removing a package is a copy and a registration; ten minutes
-/// is generous, and still short enough that a stuck one does not hold the window for ever.
+/// How long one Appx call may take, generous and still bounded
 const TIMEOUT_HINT_SECS: u64 = 600;
 
-/// One package the window can offer.
+/// One package the window can offer
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppItem {
-    /// The Appx package name — what removal is asked for by, and the id the window sends back.
+    /// The Appx package name, what removal is asked for by
     pub name: String,
-    /// `safe` (a consumer app nothing depends on) or `careful` (a feature somebody may be using).
+    /// `safe` for a consumer app, `careful` for a feature somebody may be using
     pub tier: String,
 }
 
-/// One package that was taken away, kept for the history the window shows.
+/// One package taken away, for the history the window shows
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Removed {
     pub name: String,
-    /// Local wall-clock seconds.
+    /// Local wall-clock seconds
     pub at: i64,
 }
 
-/// The answer to a removal: what really went away and what stayed, because a script that reports
-/// its own success is not evidence.
+/// What really went away, a script reporting its own success is not evidence
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Removal {
     pub removed: Vec<String>,
     pub failed: Vec<String>,
-    /// Seconds the whole thing took.
+    /// Seconds the whole thing took
     pub took: u32,
 }
 
-/// The catalogue: what a fresh Windows install arrives with and a person may not want, and how safe
-/// taking it away is. `safe` means a consumer app — nothing's work breaks when it is gone; `careful`
-/// means a Windows feature or a program somebody may actually use, so it is offered but never ticked
-/// by default. Everything not named here is invisible to the window on purpose.
-///
-/// Game Bar is missing on purpose: it is a package plus a recording switch, so `gamebar::uninstall`
-/// owns it and `tier_of` refuses the name here.
+/// The catalogue, `safe` for a consumer app, `careful` for a Windows feature
+/// Game Bar is absent on purpose, `gamebar::uninstall` owns it and `tier_of` refuses it
 const CATALOGUE: &[(&str, &str)] = &[
-    // ── Store apps and trials Windows ships with. Nothing depends on any of them.
+    // store apps and trials Windows ships with
     ("Microsoft.MicrosoftSolitaireCollection", "safe"),
     ("Microsoft.MicrosoftMahjong", "safe"),
     ("Microsoft.MicrosoftJigsaw", "safe"),
@@ -86,10 +63,10 @@ const CATALOGUE: &[(&str, &str)] = &[
     ("Microsoft.PowerAutomateDesktop", "safe"),
     ("Microsoft.XboxApp", "safe"),
     ("Microsoft.MicrosoftStickyNotes", "safe"),
-    ("Microsoft.549981C3F5F10", "safe"), // Cortana
-    // ── Features somebody may be using, so they are offered unticked.
+    ("Microsoft.549981C3F5F10", "safe"),
+    // features somebody may be using, offered unticked
     ("Microsoft.Copilot", "careful"),
-    ("MicrosoftWindows.Client.WebExperience", "careful"), // Widgets
+    ("MicrosoftWindows.Client.WebExperience", "careful"),
     ("Microsoft.Edge.GameAssist", "careful"),
     ("Microsoft.MicrosoftPCManager", "careful"),
     ("MicrosoftCorporationII.QuickAssist", "careful"),
@@ -101,9 +78,7 @@ const CATALOGUE: &[(&str, &str)] = &[
     ("Microsoft.MicrosoftEdge.Stable", "careful"),
 ];
 
-/// Vendor prefixes, for the families a fresh install carries whole: Bing ships six apps, the
-/// streaming services ship trials, and a machine that has never been cleaned has one of each. A
-/// prefix keeps this list short and still covers what a real machine actually holds.
+/// Vendor prefixes, for the families a fresh install carries whole
 const PREFIXES: &[(&str, &str)] = &[
     ("Microsoft.Bing", "safe"),
     ("Microsoft.WindowsFeedbackHub", "safe"),
@@ -124,9 +99,7 @@ const PREFIXES: &[(&str, &str)] = &[
     ("Microsoft.OneDrive", "careful"),
 ];
 
-/// Which tier a package belongs to, or `None` when this module does not know it well enough to
-/// offer it. Exact names first, then a vendor prefix, then the family of a known package: Windows
-/// sometimes appends a suffix, and a renamed package should not fall out of the catalogue.
+/// Which tier a package belongs to, `None` when this module does not know it
 fn tier_of(name: &str) -> Option<&'static str> {
     if let Some((_, tier)) = CATALOGUE.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
         return Some(tier);
@@ -148,7 +121,7 @@ fn tier_of(name: &str) -> Option<&'static str> {
 /// rights, which is exactly the deal this module makes: what a person can undo themselves.
 ///
 /// `pub(crate)` because the Game Bar module needs the same door: an Appx read and the Store's own
-/// installer both go through PowerShell, and one hidden, no-window runner is the whole of it.
+/// `pub(crate)` for the Game Bar module, one hidden no-window runner serves both
 pub(crate) fn powershell(script: &str) -> Result<String, String> {
     let started = std::time::Instant::now();
     let output = Command::new("powershell.exe")
@@ -178,7 +151,7 @@ pub(crate) fn powershell(script: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-/// The package names installed for this user, as Windows reports them right now.
+/// The package names installed for this user, as Windows reports them now
 fn installed() -> Result<Vec<String>, String> {
     let out = powershell(
         "Get-AppxPackage -User $env:USERNAME | Select-Object -ExpandProperty Name | Sort-Object -Unique",
@@ -191,8 +164,7 @@ fn installed() -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// What the window lists: every installed package the catalogue knows, with its tier. Sorted so
-/// the safe ones come first and the list does not jump around between visits.
+/// What the window lists, catalogue packages with their tier, safe ones first
 pub fn list() -> Result<Vec<AppItem>, String> {
     let names = installed()?;
     let mut items: Vec<AppItem> = names
@@ -214,8 +186,7 @@ pub fn list() -> Result<Vec<AppItem>, String> {
     Ok(items)
 }
 
-/// Takes the named packages away for this user, then asks Windows what is left. The second reading
-/// is the result: a package still installed is reported as failed, whatever the removal said.
+/// Takes the named packages away, then asks Windows what is left
 pub fn remove(names: &[String]) -> Result<Removal, String> {
     let wanted: Vec<&String> = names
         .iter()
@@ -223,7 +194,7 @@ pub fn remove(names: &[String]) -> Result<Removal, String> {
         .filter(|name| tier_of(name).is_some())
         .collect();
     if wanted.is_empty() {
-        // i18n-ok: model/UI-facing text, translated where it is shown.
+        // i18n-ok: model/UI-facing text, translated where it is shown
         return Err("Nic do usunięcia — nie znam żadnej z podanych paczek.".to_string());
     }
     let started = std::time::Instant::now();
@@ -266,8 +237,7 @@ pub fn remove(names: &[String]) -> Result<Removal, String> {
     Ok(removal)
 }
 
-/// A package name is a dotted identifier. Anything else — a switch, an empty string, a path — is
-/// refused rather than handed to a shell, so a bug in the window cannot become a wildcard removal.
+/// Rejects anything but a dotted name, never reaches a shell.
 fn is_plausible_name(name: &str) -> bool {
     let name = name.trim();
     if name.len() < 3 || name.len() > 128 {
@@ -324,18 +294,17 @@ pub(crate) fn record_removed(names: &[String]) {
     record(names);
 }
 
-/// Everything this app has taken away, newest first.
+/// Everything this app has taken away, newest first
 pub fn removed_history() -> Vec<Removed> {
     let mut list = history();
     list.sort_by(|a, b| b.at.cmp(&a.at));
     list
 }
 
-/// The list as text, for `oczi.exe --debloat`: the same reading the window draws, printed, so the
-/// enumeration can be checked against the machine without opening a GUI.
+/// The list as text, for `oczi.exe --debloat`
 pub fn describe(items: &[AppItem]) -> String {
     if items.is_empty() {
-        // i18n-ok: model/terminal-facing text, translated where it is shown.
+        // i18n-ok: model/terminal-facing text, translated where it is shown
         return "Brak paczek do zaoferowania — lista jest już czysta.".to_string();
     }
     let mut out = format!("Paczki do zaoferowania ({}):", items.len());
@@ -353,11 +322,11 @@ mod tests {
     fn the_catalogue_knows_the_apps_it_offers_and_only_those() {
         assert_eq!(tier_of("Microsoft.BingNews"), Some("safe"));
         assert_eq!(tier_of("Microsoft.Copilot"), Some("careful"));
-        // Case never decides whether a package is understood.
+        // case never decides whether a package is understood
         assert_eq!(tier_of("microsoft.copilot"), Some("careful"));
-        // A renamed package stays in the family it belongs to.
+        // a renamed package stays in its family
         assert_eq!(tier_of("Microsoft.SkypeApp_8wekyb3d8bbwe"), Some("safe"));
-        // …but a name that merely starts with the same letters is not the same package.
+        // same letters at the start is not the same package
         assert_eq!(tier_of("Microsoft.BingNewsExtras"), Some("safe"));
         assert_eq!(tier_of("Microsoft.WindowsStore"), None);
         assert_eq!(tier_of("Microsoft.YourPhone"), Some("safe"));
@@ -366,10 +335,7 @@ mod tests {
 
     #[test]
     fn the_package_with_its_own_module_is_never_offered_by_this_list() {
-        // Game Bar is a package *and* two registry switches. Removing it from here would leave
-        // background recording armed, so `tier_of` refuses it and its own card (`gamebar::uninstall`,
-        // capture off first) is the only path — including for a name that reached `remove()` from a
-        // stale window or a chat.
+        // Game Bar is a package and two switches, its own card is the only removal path
         assert_eq!(tier_of(crate::gamebar::PACKAGE), None);
         assert_eq!(tier_of("microsoft.xboxgamingoverlay"), None);
         assert!(remove(&[crate::gamebar::PACKAGE.to_string()]).is_err());

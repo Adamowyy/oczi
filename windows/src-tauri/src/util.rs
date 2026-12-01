@@ -1,9 +1,6 @@
-// Small helpers shared across the Rust modules. They live here rather than
-// inside the chat client so that unrelated callers (Stripe's basic auth, for
-// one) don't have to reach into it for a base64 encoder.
+// small shared helpers, no dependency for a base64 encoder
 
-/// Standard base64 (RFC 4648) with padding. Small enough not to be worth a
-/// dependency.
+/// Standard base64 with padding, not worth a crate
 pub fn base64_for(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -18,8 +15,7 @@ pub fn base64_for(bytes: &[u8]) -> String {
     out
 }
 
-/// Standard base64 back to bytes, `None` on anything that is not base64. The annotated pin comes
-/// back from the page as one of these.
+/// Base64 back to bytes, None when the input is not base64
 pub fn base64_from(text: &str) -> Option<Vec<u8>> {
     fn value(byte: u8) -> Option<u8> {
         match byte {
@@ -64,7 +60,7 @@ pub fn base64_from(text: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// The weekday names Windows' `wDayOfWeek` indexes into.
+/// Weekday names, indexed by Windows wDayOfWeek
 const WEEKDAYS: [&str; 7] = [
     "Sunday",
     "Monday",
@@ -75,8 +71,7 @@ const WEEKDAYS: [&str; 7] = [
     "Saturday",
 ];
 
-/// Today's local date as `YYYY-MM-DD`, plus the weekday, read from Windows so
-/// the user's time zone and DST are already applied.
+/// Today as YYYY-MM-DD plus weekday, from Windows so DST is already applied
 pub fn today() -> String {
     let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     format!(
@@ -88,9 +83,7 @@ pub fn today() -> String {
     )
 }
 
-/// The same clock with the time of day: `Thursday 2026-10-08 14:03`. The model
-/// needs the time, not just the date, before it can turn "in twenty minutes" or
-/// "tomorrow at eight" into a reminder of its own.
+/// Same clock with the time of day, the model needs it for relative times
 pub fn now_line() -> String {
     let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     format!(

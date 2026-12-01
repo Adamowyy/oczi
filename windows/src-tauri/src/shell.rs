@@ -1,5 +1,4 @@
-// Running commands for the chat's terminal tools. Off unless the user enabled
-// it; every command is written to the app log. Long jobs go to `spawn`.
+// Runs commands for the chat terminal tools; off unless the user enabled it
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -9,11 +8,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Output handed back to the model, per stream. More than this is noise.
+/// Output handed back per stream; more than this is noise
 pub const MAX_OUTPUT: usize = 8_000;
 pub const DEFAULT_TIMEOUT: u64 = 30;
-/// The longest a foreground command may run. The user is watching the island while it waits,
-/// so anything slower belongs in `terminal_job`; this cap is what makes that true.
+/// Longest foreground run; slower work belongs in terminal_job
 pub const MAX_TIMEOUT: u64 = 60;
 
 pub struct Output {
@@ -25,7 +23,7 @@ pub struct Output {
 }
 
 impl Output {
-    /// One block of text, the way the model should read it back.
+    /// One block of text, as the model should read it back
     pub fn format(&self) -> String {
         let mut s = String::new();
         match self.code {
@@ -62,15 +60,14 @@ fn clip(text: &str) -> String {
     format!("…(output clipped)\n{tail}")
 }
 
-/// `cmd.exe`, no console window, optional working directory.
+/// cmd.exe, no console window, optional working directory
 fn command_for(cmd: &str, cwd: Option<&str>) -> Result<Command, String> {
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
 
     let mut c = Command::new("cmd");
     c.arg("/C");
-    // Raw arg keeps the command exactly as written: a normal argument gets
-    // quoted for CreateProcess and cmd then rejects quoted paths as bad syntax.
+    // Raw arg keeps the command as written; a normal arg gets quoted and cmd rejects it
     #[cfg(windows)]
     c.raw_arg(cmd);
     #[cfg(not(windows))]
@@ -93,8 +90,7 @@ fn command_for(cmd: &str, cwd: Option<&str>) -> Result<Command, String> {
     Ok(c)
 }
 
-/// Opens a program or file like a double-click. `what` is a path, or a name
-/// looked up on the desktop, the public desktop and the Start menu.
+/// Opens a program or file like a double-click; names are looked up everywhere it could be
 pub fn launch(what: &str) -> Result<String, String> {
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
@@ -108,9 +104,7 @@ pub fn launch(what: &str) -> Result<String, String> {
     } else if let Some(path) = find_app_tolerant(what) {
         path
     } else if let Some(game) = crate::steam::installed(what) {
-        // A game is not a file to run: Steam owns it, and the app id in its own URL is the
-        // only handle on it. Checked before giving up, never by walking the disk — a model
-        // left to search for a game's executable spends minutes on it (see `steam.rs`).
+        // A game is not a file to run: Steam owns it, so find the app id, not the disk
         return crate::steam::open(&game);
     } else {
         return Err(format!(
@@ -140,9 +134,7 @@ pub fn launch(what: &str) -> Result<String, String> {
     Ok(format!("Started {}.", target.display()))
 }
 
-/// Opens an address in the user's default browser. The same route the island's own link
-/// buttons take (`url.dll,FileProtocolHandler`), so a page the model opens and a link the
-/// user clicks on a card behave identically.
+/// Opens an address in the default browser, the same route the island link buttons use
 pub fn open_url(url: &str) -> Result<String, String> {
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
@@ -167,11 +159,7 @@ pub fn open_url(url: &str) -> Result<String, String> {
 
 // ── Closing a program ─────────────────────────────────────────────────────────
 
-/// Windows' own processes, security software, and our own window. A wrong program name is
-/// a failed command; one of these is the shell, the session or the desktop itself, and
-/// closing it takes the taskbar — or Oczi's island — with it. Oczi draws its window with
-/// WebView2, so `msedgewebview2.exe` *is* Oczi and is refused here as well as in the
-/// prompt that tells the model so.
+/// Never close these: the shell, the session, the desktop, security software, Oczi
 const PROTECTED_PROCESSES: &[&str] = &[
     "system",
     "registry",
@@ -201,18 +189,13 @@ const PROTECTED_PROCESSES: &[&str] = &[
     "msedgewebview2",
 ];
 
-/// A process name as `taskkill /IM` wants it: bare, with no wildcard, no switch, no path.
-/// This is the one argument a model gets wrong in the worst way — `*` closes the machine —
-/// so it is normalised and refused here instead of being handed to taskkill.
+/// Normalised to what taskkill /IM takes: bare name, no wildcard, no switch, no path
 pub fn image_name(name: &str) -> Result<String, String> {
     let raw = name.trim().trim_matches('"').trim();
     if raw.is_empty() {
         return Err("No process name given".to_string());
     }
-    // A path is accepted for its file name alone (C:\Program Files\Steam\steam.exe), but
-    // only when it really is one. "steam /F" is not a path, and taking the text after the
-    // slash would turn that mistake into `f.exe` — a close that silently does nothing
-    // instead of saying the name was wrong.
+    // A real path loses its folders; steam /F is not one and must not become f.exe
     let looks_like_path = raw.contains('\\') || raw.contains(':');
     let base = if looks_like_path {
         raw.rsplit(['\\', '/']).next().unwrap_or(raw).trim()
@@ -235,9 +218,7 @@ pub fn image_name(name: &str) -> Result<String, String> {
     Ok(format!("{stem}.exe"))
 }
 
-/// `tasklist`'s CSV, as the pids of one image. "Not running" and "the process list could
-/// not be read" are different answers and only one of them is a success, so the caller
-/// gets an error rather than an empty list when the read itself failed.
+/// Pids of one image from tasklist CSV; a failed read is an error, not an empty list
 fn pids_in(csv: &str, image: &str) -> Vec<u32> {
     let wanted = image.to_ascii_lowercase();
     let mut out = Vec::new();
@@ -274,9 +255,7 @@ fn running_pids(image: &str) -> Result<Vec<u32>, String> {
     Ok(pids_in(&out.stdout, image))
 }
 
-/// Waits for a close request to be answered, up to three seconds. An application needs a
-/// moment to save and go, and reporting "still running" after 10 ms is what makes a model
-/// force the close of something that was closing anyway.
+/// Waits up to three seconds for a close to be answered; 10 ms would force a saving app
 fn wait_until_gone(image: &str) -> Vec<u32> {
     let mut last: Vec<u32> = Vec::new();
     for _ in 0..12 {
@@ -288,17 +267,14 @@ fn wait_until_gone(image: &str) -> Vec<u32> {
                 }
                 last = pids;
             }
-            // An unreadable process list is not an empty one: keep the last answer we
-            // had rather than reporting a close that did not happen.
+            // An unreadable process list is not an empty one; keep the last answer
             Err(_) => {}
         }
     }
     last
 }
 
-/// Closes a program by its process name. It is *asked* to close first — that is what lets
-/// Discord and Steam save their state — and only forced when it did not answer, which is
-/// what the user means by "kill it". Nothing running is a success, not an error.
+/// Asks first, forces only if unanswered; not running counts as success
 pub fn kill_process(name: &str) -> Result<String, String> {
     let image = image_name(name)?;
     let before = running_pids(&image)?;
@@ -312,8 +288,7 @@ pub fn kill_process(name: &str) -> Result<String, String> {
             before.len()
         ));
     }
-    // It did not answer a close request: a game with no window, or a program that is
-    // stuck. Now it is killed, and the answer says so.
+    // Did not answer the close request: kill it and say so
     crate::log::line(format!("taskkill had to force {image}"));
     run(&format!("taskkill /IM {image} /T /F"), None, Some(20))?;
     let left = wait_until_gone(&image);
@@ -335,10 +310,7 @@ fn find_app(name: &str) -> Option<PathBuf> {
     pick_app(&search_dirs(), name)
 }
 
-/// The name as it arrives from the tools, which is not always the name on disk: a dictated one
-/// carries the Polish case ending it was spoken with. The plain name is tried first and the
-/// stripped forms only when nothing matched at all, so a program whose real name ends the same
-/// way is untouched and the only cost of a miss is a second walk.
+/// Polish dictation adds a case ending; try the plain name first, stripped forms after
 fn find_app_tolerant(name: &str) -> Option<PathBuf> {
     if let Some(path) = find_app(name) {
         return Some(path);
@@ -351,14 +323,11 @@ fn find_app_tolerant(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// What a spoken name might be on disk: without the case ending that only the speaker added.
-/// Polish borrows masculine names with `-a` in the accusative, so that is the ending worth
-/// trying; a stem under three letters is not a name and is dropped. `steam` matches the same
-/// way.
+/// Accusative -a is the ending worth stripping; a stem under three letters is not a name
 pub(crate) fn spoken_stems(name: &str) -> Vec<String> {
     let lowered = name.trim().to_lowercase();
     let mut stems = Vec::new();
-    // i18n-ok: Polish case endings — data to match against, not UI copy.
+    // i18n-ok: Polish case endings, data not UI copy.
     for ending in ["a", "ę", "u"] {
         if let Some(stem) = lowered.strip_suffix(ending) {
             if stem.chars().count() >= 3 {
@@ -433,8 +402,7 @@ fn walk(dir: &Path, depth: u8) -> Vec<PathBuf> {
     out
 }
 
-/// Kills the background jobs and clears their logs. Called when the app quits,
-/// so nothing of ours keeps running behind the user's back.
+/// Kills background jobs and clears their logs when the app quits
 pub fn shutdown() {
     let mut registry = JOBS.lock().unwrap();
     if let Some(jobs) = registry.as_mut() {
@@ -448,7 +416,7 @@ pub fn shutdown() {
     clear_logs();
 }
 
-/// Job logs from an earlier run are of no use to anyone. Called at startup.
+/// Logs from an earlier run are of no use; called at startup
 pub fn clear_logs() {
     if let Ok(entries) = fs::read_dir(jobs_dir()) {
         for entry in entries.flatten() {
@@ -518,11 +486,7 @@ fn is_our_shell(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-/// Launchers hand the work to a new process and exit at once — `start "" chrome.exe` is how
-/// the model opens a browser. That new process inherits our pipes, and holds them open for as
-/// long as it runs, so reading until the pipe closes waits for the *browser to be closed*
-/// rather than for the command to finish. Nothing useful can come back from them either, so
-/// they are run with no pipes at all.
+// Launchers hand off to a new process and exit; it inherits our pipes, so run with none
 fn detaches(cmd: &str) -> bool {
     let lower = cmd.trim_start().to_ascii_lowercase();
     lower == "start"
@@ -599,10 +563,7 @@ pub fn run(cmd: &str, cwd: Option<&str>, timeout_s: Option<u64>) -> Result<Outpu
         }
     };
 
-    // Bounded on purpose: a grandchild can hold the pipe open long after the command itself is
-    // gone (a script that starts a daemon, a tool that spawns a helper). Waiting for the pipe
-    // to close in that case means waiting for that program to exit — which is how "open the
-    // browser" left Oczi thinking for ever. Whatever arrived by now is what we report.
+    // Bounded wait: a grandchild can hold the pipe open for ever.
     let drain = |rx: Option<std::sync::mpsc::Receiver<String>>| {
         rx.and_then(|rx| rx.recv_timeout(Duration::from_millis(1000)).ok())
             .unwrap_or_default()
@@ -629,8 +590,7 @@ pub struct Job {
 static JOBS: Mutex<Option<HashMap<u32, Job>>> = Mutex::new(None);
 static NEXT_ID: Mutex<u32> = Mutex::new(1);
 
-/// Where background jobs write. Inside the app's own local folder in production,
-/// a temp folder when the module is compiled on its own for tests.
+/// Where jobs write: the app local folder, or a temp folder in tests
 fn jobs_dir() -> PathBuf {
     let base = std::env::var_os("OCZI_JOBS_DIR")
         .map(PathBuf::from)
@@ -647,13 +607,11 @@ fn log_path(id: u32) -> PathBuf {
     jobs_dir().join(format!("{id}.log"))
 }
 
-/// The pid of a job, written next to its log. It is what makes it possible to
-/// clean up after the app itself was killed instead of quitting.
+/// Pid written next to the log, so a job survives the app being killed
 fn pid_path(id: u32) -> PathBuf {
     jobs_dir().join(format!("{id}.pid"))
 }
 
-/// Starts a command in the background; its output goes to a log file.
 pub fn spawn(cmd: &str, cwd: Option<&str>) -> Result<u32, String> {
     let cmd = cmd.trim();
     if cmd.is_empty() {
@@ -692,7 +650,6 @@ pub fn spawn(cmd: &str, cwd: Option<&str>) -> Result<u32, String> {
     Ok(id)
 }
 
-/// Runs a shell command in a background thread and reports when it ends.
 fn status_of(job: &mut Job) -> String {
     match job.child.try_wait() {
         Ok(Some(status)) => match status.code() {
@@ -722,7 +679,7 @@ pub fn jobs() -> String {
     lines.join("\n")
 }
 
-/// The tail of a job's log, what the model reads to see how it is going.
+/// Tail of a job log, what the model reads to see progress
 pub fn output(id: u32, max: usize) -> Result<String, String> {
     let status = {
         let mut registry = JOBS.lock().unwrap();
@@ -749,7 +706,7 @@ fn clip_tail(text: &str, max: usize) -> String {
     format!("…(earlier output clipped)\n{tail}")
 }
 
-/// Kills a job. False when it had already finished.
+/// Kills a job; false when it had already finished
 pub fn kill(id: u32) -> Result<bool, String> {
     let mut registry = JOBS.lock().unwrap();
     let jobs = registry.as_mut().ok_or_else(|| format!("No job #{id}"))?;
@@ -764,8 +721,7 @@ pub fn kill(id: u32) -> Result<bool, String> {
 mod tests {
     use super::*;
 
-    /// `JOBS` and the job folder are shared by the whole test binary, so the
-    /// tests that touch them take turns.
+    /// JOBS and the job folder are shared by the test binary, so these tests take turns
     static JOBS_TESTS: Mutex<()> = Mutex::new(());
 
     fn jobs_tests() -> std::sync::MutexGuard<'static, ()> {
@@ -922,8 +878,7 @@ mod tests {
         assert_eq!(spoken_stems("Steam"), Vec::<String>::new());
         // Too short to be a name: nothing to look for.
         assert_eq!(spoken_stems("ma"), Vec::<String>::new());
-        // A real name that happens to end the same way is only a *second* candidate, so the
-        // program itself still wins — see `find_app_tolerant`.
+        // A suffix match is only the second candidate, the real name wins.
         assert_eq!(spoken_stems("Opera"), vec!["oper"]);
     }
 
@@ -1021,16 +976,16 @@ mod tests {
         assert_eq!(pids_in(csv, "steam.exe"), vec![1234]);
         assert_eq!(pids_in(csv, "Steam.exe"), vec![1234], "the filter is case-blind");
         assert_eq!(pids_in(csv, "discord.exe"), Vec::<u32>::new());
-        // tasklist says so in words when nothing matches: no process, and no crash.
+        // tasklist says so in words when nothing matches: no process, no crash
         let none = "INFO: No tasks are running which match the specified criteria.\r\n";
         assert_eq!(pids_in(none, "steam.exe"), Vec::<u32>::new());
-        // A row whose pid cannot be read is dropped rather than guessed at.
+        // A row whose pid cannot be read is dropped, not guessed
         assert_eq!(pids_in("\"steam.exe\",\"oops\"\r\n", "steam.exe"), Vec::<u32>::new());
     }
 
     #[test]
     fn only_an_http_address_is_opened() {
-        // Anything else would be a way to run a file or a script through a "link".
+        // Anything else would be a way to run a file or script through a link
         for bad in ["", "   ", "file:///C:/Windows/System32/calc.exe", "javascript:alert(1)", "C:\\x.html"] {
             assert!(open_url(bad).is_err(), "{bad:?} must not be opened");
         }

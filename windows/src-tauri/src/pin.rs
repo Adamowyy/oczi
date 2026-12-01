@@ -1,6 +1,4 @@
-// Pinned crops: regions that stay above other windows and can be dragged anywhere on the desktop,
-// including the other monitor. Pixels stay in Rust; a window is built when a pin needs one — at
-// launch only for the pins a previous run left behind — and thereafter only shown and hidden.
+// Pinned crops: windows that stay above others and can be dragged anywhere, either monitor
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -13,26 +11,21 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::{log, settings, util};
 
-/// How many crops can hang at once. Every pin keeps its window for as long as Oczi runs and only
-/// closing it frees the slot, so a pinned reference stays on the screen for days; a crop that finds
-/// every slot busy replaces the oldest.
+/// Slots for pinned crops; only closing one frees it, and a full set refuses a new crop
 pub const SLOTS: usize = 12;
 
-/// The label of the window that carries pin `index`, and the number back out of it.
+/// Window label for pin index, and the number back out of it
 pub fn label(index: usize) -> String {
     format!("pin{}", index + 1)
 }
 
 pub fn index_of(label: &str) -> Option<usize> {
     let n: usize = label.strip_prefix("pin")?.parse().ok()?;
-    // The number in the label is the slot, and `pin0` and `pin13` are not slots: a label Windows
-    // could hand back is still a label, so it is refused rather than made to fit.
+    // pin0 and pin13 are not slots: a label Windows could hand back is refused, not fitted
     (1..=SLOTS).contains(&n).then(|| n - 1)
 }
 
-/// The window for slot `index`, built the first time a pin needs it and reused afterwards. A slot
-/// with nothing pinned in it costs nothing: each window is a WebView2 renderer, and all twelve used
-/// to be built at every launch whether or not anything was ever pinned.
+/// Window for a slot, built on first use: each is a WebView2 renderer, so none are prebuilt
 fn window(app: &AppHandle, index: usize) -> Result<WebviewWindow, String> {
     let name = label(index);
     if let Some(win) = app.get_webview_window(&name) {
@@ -46,12 +39,11 @@ fn window(app: &AppHandle, index: usize) -> Result<WebviewWindow, String> {
     Ok(win)
 }
 
-/// Builds the windows for the pins a previous run left on the desk, and only for those. Their pages
-/// then ask for the picture themselves (`restore`), which is what puts them back where they were.
+/// Builds windows only for pins a previous run left behind; their pages ask for the picture
 pub fn restore_kept(app: &AppHandle) {
     let kept = kept_list();
     let remembered = kept.len();
-    // A record whose picture is gone is not a pin: forgotten here, because no page will ever ask.
+    // A record whose picture is gone is not a pin; no page will ever ask for it
     let live: Vec<Kept> = kept
         .into_iter()
         .filter(|entry| {
@@ -78,18 +70,17 @@ pub fn restore_kept(app: &AppHandle) {
     }
 }
 
-/// Where pin `index` is written. One file per window, deleted when the pin closes.
+/// Where pin index is written; one file per window, deleted when it closes
 pub fn file(index: usize) -> PathBuf {
     settings::local_dir().join(format!("pin-{}.png", index + 1))
 }
 
-/// The picture with its annotations drawn on, written by the page when it has any. Absent means
-/// the pin is the crop as it was cut.
+/// The picture with annotations drawn on; absent means the pin is the crop as cut
 pub fn marked(index: usize) -> PathBuf {
     settings::local_dir().join(format!("pin-{}-marked.png", index + 1))
 }
 
-/// The file the actions should read: the annotated one when the user has drawn on the pin.
+/// The file the actions read: the annotated one when the user has drawn on it
 pub fn active(index: usize) -> PathBuf {
     let marked = marked(index);
     if marked.exists() {
@@ -99,7 +90,6 @@ pub fn active(index: usize) -> PathBuf {
     }
 }
 
-/// Stores the annotated picture, or clears it when the page has nothing to add.
 pub fn set_marked(index: usize, bytes: Option<Vec<u8>>) -> Result<(), String> {
     let path = marked(index);
     match bytes {
@@ -123,28 +113,22 @@ pub fn set_marked(index: usize, bytes: Option<Vec<u8>>) -> Result<(), String> {
 
 // ── What survives a restart ───────────────────────────────────────────────────
 //
-// The pictures already live on the disk, so a pin that was on the screen when Oczi was last closed
-// is the same file plus where it sat. That is written down here on every move, zoom and toggle, and
-// read back by the page itself when it loads — a pin a person pinned and did not close comes back
-// where they left it, even after a reboot.
+// Pictures already live on disk, so a restart needs only each one place, zoom and fade
 
 /// One pin as a previous run left it.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Kept {
-    /// Zero-based slot, the number `label()` counts from.
     slot: usize,
     x: i32,
     y: i32,
     w: u32,
     h: u32,
-    /// Above everything, or an ordinary window.
     #[serde(default = "floating")]
     topmost: bool,
-    /// How faded the picture was, in percent. Shift and the wheel set it, and a pin that comes back
-    /// solid covers whatever it was pinned beside.
+    /// Fade in percent; a pin that comes back solid covers what it was pinned beside
     #[serde(default = "opaque")]
     opacity: u32,
-    /// How old the crop is, so "the oldest" survives a restart too.
+    /// Age of the crop, so the oldest survives a restart
     #[serde(default)]
     order: u64,
 }
@@ -153,20 +137,18 @@ fn floating() -> bool {
     true
 }
 
-/// No fade at all, which is how a pin starts.
 fn opaque() -> u32 {
     100
 }
 
-/// The least a pin may be faded to: past this the picture cannot be read or grabbed any more.
+/// Least fade allowed: past this the picture cannot be read or grabbed
 pub const MIN_OPACITY: u32 = 15;
 
 fn kept_path() -> PathBuf {
     settings::config_dir().join("pins.json")
 }
 
-/// An unreadable list is treated as an empty one: a pin must never be the reason the app cannot
-/// start, and the bad file is left on the disk untouched.
+/// An unreadable list counts as empty; a bad file must never block startup
 fn kept_list() -> Vec<Kept> {
     match std::fs::read(kept_path()) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
@@ -185,14 +167,12 @@ fn save_kept(list: &[Kept]) {
         std::fs::write(kept_path(), json).map_err(|e| e.to_string())
     };
     if let Err(err) = write() {
-        // A pin that cannot be remembered is still a pin on the screen: the failure is logged and
-        // the window is left alone.
+        // A pin that cannot be saved still hangs; log it and leave the window alone
         log::line(format!("pin  could not write the pin list: {err}"));
     }
 }
 
-/// Writes one window down as it is now. Called after every change to where or how it hangs, so a
-/// restart never has to guess and nothing has to be flushed on the way out.
+/// Writes one window down after every change, so a restart never has to guess
 pub fn remember(index: usize) {
     let slot = match slots().lock() {
         Ok(guard) => guard[index]
@@ -203,7 +183,7 @@ pub fn remember(index: usize) {
     let Some((base_size, base_pos, topmost, opacity, order)) = slot else {
         return;
     };
-    // No picture, no pin: a slot that was closed or reused has nothing worth restoring.
+    // No picture, no pin: a closed or reused slot has nothing to restore
     if !file(index).exists() {
         return;
     }
@@ -225,7 +205,6 @@ pub fn remember(index: usize) {
     save_kept(&list);
 }
 
-/// Takes one window off the list, so a closed pin is not brought back by the next start.
 fn forget(index: usize) {
     let mut list = kept_list();
     let before = list.len();
@@ -235,14 +214,9 @@ fn forget(index: usize) {
     }
 }
 
-/// The picture a previous run left in this slot, shown again where the user had it. The pin page
-/// asks for it when it loads rather than the app pushing it at launch: the page that has to draw
-/// the picture is listening by the time this is answered, which an emit during start-up could not
-/// count on.
+/// The page asks for its picture on load; an emit at startup could arrive before it listens
 pub fn restore(app: &AppHandle, index: usize) -> Option<Restored> {
-    // A crop waiting for this page: the window was built for it a moment ago, so nothing was
-    // listening when the picture was cut. It is already sized and placed, and the page asks for it
-    // here the moment it is alive enough to draw it.
+    // A window built for this crop had no listener yet, so the page pulls the picture here
     if let Ok(mut guard) = slots().lock() {
         if let Some(slot) = guard[index].as_mut() {
             if let Some(pending) = slot.pending.take() {
@@ -254,8 +228,7 @@ pub fn restore(app: &AppHandle, index: usize) -> Option<Restored> {
     let kept = kept_list().into_iter().find(|kept| kept.slot == index)?;
     let path = active(index);
     let Ok(bytes) = std::fs::read(&path) else {
-        // The picture went away with something else: drop the record instead of leaving a slot that
-        // every later crop has to step over.
+        // The picture is gone: drop the record instead of leaving a slot nobody can use
         log::line(format!(
             "pin  {} was remembered but its picture is gone",
             label(index)
@@ -267,8 +240,7 @@ pub fn restore(app: &AppHandle, index: usize) -> Option<Restored> {
         return None;
     };
     let (w, h) = (kept.w.max(1), kept.h.max(1));
-    // A monitor that is no longer there must not take the pin with it: a remembered place outside
-    // the desktop is pulled back to the nearest edge, where it can still be seen and dragged.
+    // A remembered place off the desktop is pulled back to the nearest edge
     let (vx, vy, vw, vh) = crate::snip::desktop_bounds();
     let x = kept.x.clamp(vx, (vx + vw - w as i32).max(vx));
     let y = kept.y.clamp(vy, (vy + vh - h as i32).max(vy));
@@ -293,7 +265,7 @@ pub fn restore(app: &AppHandle, index: usize) -> Option<Restored> {
         "pin  {} back at {x},{y} {w}x{h} at {opacity}%",
         label(index)
     ));
-    // Where it really went, not where it asked to be: a clamped place is the new truth.
+    // Where it really went, not where it asked to be: the clamp is the new truth
     remember(index);
     Some(Restored {
         url: format!("data:image/png;base64,{}", util::base64_for(&bytes)),
@@ -301,15 +273,14 @@ pub fn restore(app: &AppHandle, index: usize) -> Option<Restored> {
     })
 }
 
-/// What the page gets when it asks for the pin it left here: the picture and how faded it was.
+/// What the page gets: the picture and how faded it was
 #[derive(Clone, serde::Serialize)]
 pub struct Restored {
     pub url: String,
     pub opacity: u32,
 }
 
-/// The fade the user picked with Shift and the wheel. Kept here as well as in the page, because
-/// only this side is written to the disk — a pin that comes back solid covers what it was beside.
+/// Fade from Shift and the wheel; only this side is persisted
 pub fn set_opacity(index: usize, percent: u32) -> Result<(), String> {
     let value = percent.clamp(MIN_OPACITY, 100);
     let known = match slots().lock() {
@@ -330,8 +301,7 @@ pub fn set_opacity(index: usize, percent: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Set when a capture is started by the pin chord rather than by the eye, so `finish_snip` knows
-/// which of the two things to do with the crop.
+/// Set when the pin chord started the capture, so finish_snip knows what to do with it
 static PIN_MODE: AtomicBool = AtomicBool::new(false);
 static NEXT_ORDER: AtomicU64 = AtomicU64::new(0);
 
@@ -339,8 +309,7 @@ pub fn start_pin_mode() {
     PIN_MODE.store(true, Ordering::Relaxed);
 }
 
-/// Reads the flag once and clears it: a capture belongs to the mode it was started in, and a flag
-/// left standing would send the next ordinary snip to the pin.
+/// Reads the flag once and clears it, so the next ordinary snip is not sent to the pin
 pub fn take_mode() -> bool {
     PIN_MODE.swap(false, Ordering::Relaxed)
 }
@@ -350,16 +319,13 @@ struct Slot {
     base_size: (u32, u32),
     base_pos: (i32, i32),
     expanded: bool,
-    /// How far the picture sits from the window's corner while a menu has it bigger. Closing the
-    /// menu shrinks the window around this offset, not around the old position.
+    /// Offset while a menu enlarges the window; closing shrinks around it
     expanded_at: (i32, i32),
     topmost: bool,
-    /// The fade the picture was left at, in percent: the page draws it, so this is only what gets
-    /// written down and restored.
+    /// Fade in percent; the page draws it, this only persists and restores
     opacity: u32,
     order: u64,
-    /// The crop this window was built for, waiting for its page to ask for it. Only a window made
-    /// on demand has one: a window that already existed has a page listening to the emit.
+    /// Crop waiting for its page to ask; only a window built on demand has one
     pending: Option<Restored>,
 }
 
@@ -372,8 +338,7 @@ fn slots() -> &'static Mutex<[Option<Slot>; SLOTS]> {
 /// user's own language: every pin is somebody's reference, so the app never drops one to make room.
 pub const PINS_FULL: &str = "pins-full";
 
-/// Takes a window for a new crop, before the crop is written: the file is named after the slot.
-/// Full is an error, not a reason to replace the oldest — what is pinned stays until it is closed.
+/// Full is an error, pinned crops stay until closed.
 pub fn reserve() -> Result<usize, String> {
     let kept = kept_list();
     // A run that starts with pins on the screen numbers its new crops after them, so "the oldest"
@@ -419,8 +384,7 @@ pub fn reserve() -> Result<usize, String> {
 /// desktop origin, which is what a window position takes.
 pub fn show(app: &AppHandle, index: usize, x: i32, y: i32, w: i32, h: i32) -> Result<(), String> {
     let name = label(index);
-    // A slot with no window yet builds one here — the first pin of the session does the building,
-    // and its page is not listening when it is that new, so `restore` hands it the picture instead.
+    // First pin of the session builds its window, restore then sends the picture.
     let built_now = app.get_webview_window(&name).is_none();
     let win = window(app, index)?;
     let bytes = std::fs::read(file(index)).map_err(|e| format!("could not read the pin: {e}"))?;
@@ -484,8 +448,7 @@ pub fn show(app: &AppHandle, index: usize, x: i32, y: i32, w: i32, h: i32) -> Re
     Ok(())
 }
 
-/// Hides one pin and drops its file. Every exit goes through here — and so does the record that a
-/// restart reads: a closed pin is the one thing that must not come back.
+/// Hides one pin, drops its file and the record a restart reads.
 pub fn close(app: &AppHandle, index: usize) {
     if let Some(win) = app.get_webview_window(&label(index)) {
         let _ = win.hide();
@@ -554,8 +517,7 @@ pub fn picture_size(path: &Path) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
-/// Grows or shrinks the pin around its middle, keeping the crop's proportions. The limit applies to
-/// the smallest side, so two independent minimums cannot squeeze the shape.
+/// Zooms around the middle; the limit applies to the smallest side, so the shape holds
 pub fn scale(app: &AppHandle, index: usize, step: i32) -> Result<(), String> {
     const MIN_SIDE: f64 = 60.0;
     const MAX_SIDE: f64 = 3000.0;
@@ -602,9 +564,7 @@ pub fn scale(app: &AppHandle, index: usize, step: i32) -> Result<(), String> {
     Ok(())
 }
 
-/// The menu needs room a small crop does not have, so the window is made bigger for as long as it
-/// is open, towards the side of the monitor with space. Returns the picture's offset inside the
-/// window in CSS pixels, which is what the page draws from.
+/// Grows the window for the menu towards the side with room; returns the offset in CSS px
 pub fn menu(
     app: &AppHandle,
     index: usize,
@@ -627,7 +587,7 @@ pub fn menu(
 
     if !open {
         if expanded {
-            // Shrink back around the offset, not the old position: the pin may have been dragged.
+            // Shrink around the offset, not the old position: the pin may have been dragged
             if let Ok(pos) = win.outer_position() {
                 let moved = PhysicalPosition::new(pos.x + expanded_at.0, pos.y + expanded_at.1);
                 let _ = win.set_size(PhysicalSize::new(base_size.0, base_size.1));
@@ -653,7 +613,7 @@ pub fn menu(
         return Ok((0.0, 0.0));
     }
 
-    // Eight physical pixels of breathing room between the picture and the menu.
+    // Eight physical pixels between the picture and the menu
     const GAP: u32 = 8;
     let want_w = (need_w * scale).round().max(0.0) as u32;
     let want_h = (need_h * scale).round().max(0.0) as u32;
@@ -727,7 +687,6 @@ pub fn set_topmost(app: &AppHandle, index: usize, on: bool) -> Result<(), String
     Ok(())
 }
 
-/// Every pin at once.
 pub fn close_all(app: &AppHandle) {
     let busy: Vec<usize> = match slots().lock() {
         Ok(guard) => guard
@@ -742,7 +701,7 @@ pub fn close_all(app: &AppHandle) {
     }
 }
 
-/// The text the pin shows, through the system's OCR, put on the clipboard and handed back.
+/// OCR through the system, put on the clipboard and handed back
 pub fn copy_text(index: usize) -> Result<String, String> {
     let path = file(index);
     if !path.exists() {
@@ -761,7 +720,7 @@ pub fn copy_text(index: usize) -> Result<String, String> {
     Ok(text)
 }
 
-/// The pin's pixels as an image, for anything that takes a pasted picture.
+/// The pin pixels as an image, for pasting
 pub fn copy_image(index: usize) -> Result<(), String> {
     let path = active(index);
     if !path.exists() {
@@ -772,7 +731,7 @@ pub fn copy_image(index: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Hands the pin's picture to the chat and leaves the pin where it is.
+/// Hands the picture to the chat and leaves the pin where it is
 pub fn ask(app: &AppHandle, snip: &crate::snip::Snip, index: usize) -> Result<(), String> {
     let path = active(index);
     if !path.exists() {
@@ -796,7 +755,7 @@ struct AskPayload {
     height: u32,
 }
 
-/// Windows' own save dialog. `Ok(None)` is the user closing it, which is not a failure.
+/// Windows save dialog; Ok(None) is the user closing it, not a failure
 pub fn save_as(index: usize) -> Result<Option<String>, String> {
     use windows::core::{w, Interface};
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
@@ -813,7 +772,7 @@ pub fn save_as(index: usize) -> Result<Option<String>, String> {
     unsafe {
         let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)
             .map_err(|e| format!("could not open the save dialog: {e}"))?;
-        // The file-name, filter and show methods all live on the parent interface.
+        // The file-name, filter and show methods live on the parent interface
         let ui: IFileDialog = dialog
             .cast::<IFileDialog>()
             .map_err(|e| format!("could not prepare the save dialog: {e}"))?;
@@ -859,8 +818,7 @@ mod tests {
 
     #[test]
     fn the_pin_mode_belongs_to_exactly_one_capture() {
-        // The flag is read once and cleared, which is what makes an abandoned pin harmless: the
-        // capture that follows it must be an ordinary snip, not a second pin.
+        // Read once and cleared, so the next capture is an ordinary snip
         take_mode();
         start_pin_mode();
         assert!(take_mode());
@@ -869,8 +827,7 @@ mod tests {
 
     #[test]
     fn every_slot_has_a_name_and_only_its_own() {
-        // The number in the label is the slot, and every one of them needs a window named exactly
-        // that in the capability list: a slot without one is a pin page that cannot call anything.
+        // Every slot needs a window with this exact label in the capability list
         assert_eq!(SLOTS, 12);
         for index in 0..SLOTS {
             assert_eq!(index_of(&label(index)), Some(index));

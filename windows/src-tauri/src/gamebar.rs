@@ -1,6 +1,4 @@
-// Game Bar and Game DVR: the overlay, and the capture it runs behind a game. Both switches are
-// four registry values that have to agree, two of them machine-wide. `uninstall` is the only
-// removal path, because the package alone leaves the recording armed.
+// Game Bar and Game DVR, four registry values per switch, two of them machine-wide
 
 use std::ffi::OsString;
 use std::os::windows::process::CommandExt;
@@ -16,21 +14,17 @@ use crate::elevate;
 use crate::log;
 use crate::registry;
 
-/// The Appx package behind the Win+G overlay.
+/// The Appx package behind the Win+G overlay
 pub const PACKAGE: &str = "Microsoft.XboxGamingOverlay";
 
-/// What the Microsoft Store knows Game Bar by — the id `winget` installs it with, and the only
-/// honest way back for a package this app has removed: the provisioned copy is Windows' business.
+/// The Store id `winget` installs it with, the way back after a removal
 const STORE_ID: &str = "9NZKPSTSNW4P";
 
-/// How long the elevated write may take to show up. An administrator has to answer a UAC prompt
-/// first, so this waits rather than calling a slow "yes" a failure.
+/// How long the elevated write may take, a UAC prompt comes first
 const ELEVATED_WAIT_MS: u64 = 30_000;
 const ELEVATED_STEP_MS: u64 = 500;
 
-/// One registry value that decides whether capture happens. `machine` marks the two that live in
-/// the machine hive: those need an administrator, and failing to write them is not the same kind
-/// of failure as failing to write a user's own switch.
+/// One registry value behind capture, `machine` marks the two that need an administrator
 struct Switch {
     machine: bool,
     root: HKEY,
@@ -44,7 +38,7 @@ const POLICY_MANAGER: &str =
     "SOFTWARE\\Microsoft\\PolicyManager\\default\\ApplicationManagement\\AllowGameDVR";
 const POLICY_DVR: &str = "SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR";
 
-/// The four values behind one toggle, in the order the .reg files on the desktop wrote them.
+/// The four values behind one toggle, in the .reg order
 const SWITCHES: &[Switch] = &[
     Switch {
         machine: false,
@@ -72,41 +66,35 @@ const SWITCHES: &[Switch] = &[
     },
 ];
 
-/// Game Bar and the capture switches, as Windows has them right now.
+/// Game Bar and the capture switches, as Windows has them right now
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameBar {
-    /// Whether the overlay package is registered for this user.
+    /// Whether the overlay package is registered for this user
     pub installed: bool,
-    /// The version Windows reports, when there is one.
+    /// The version Windows reports, when there is one
     pub version: Option<String>,
-    /// The user's own switches: `true` when Windows would record.
+    /// The user's own switches, `true` when Windows would record
     pub capture: bool,
-    /// The machine-wide policy: `false` when it forbids capture, `None` when nobody ever set it.
+    /// The machine policy, `false` when it forbids capture, `None` when never set
     pub policy: Option<bool>,
-    /// Set when the machine level could not be written without an administrator.
+    /// Set when the machine level needed an administrator
     pub needs_admin: bool,
 }
 
-// ── The registry, one value at a time ─────────────────────────────────────────
-// The four calls themselves live in `registry`, which the tweaks table uses too: one place where a
-// path is opened with the right view is one place a 64-bit mistake cannot be made twice.
 
-/// Reads a DWORD, or `None` when the key or the value is not there. A missing value is not an
-/// error: Windows answers such a question from its own defaults, and so does `capture` below.
+/// A DWORD, `None` when the key or value is missing, which is not an error
 fn read(root: HKEY, path: &str, name: &str, machine: bool) -> Option<u32> {
     registry::read_dword(root, path, name, machine)
 }
 
-/// Writes a DWORD, creating the key when Windows has never had that value. `false` means the write
-/// did not land — which is the whole answer for a machine-level switch under an ordinary account.
+/// Writes a DWORD, `false` means the write did not land
 fn write(switch: &Switch, value: u32) -> bool {
     registry::write_dword(switch.root, switch.path, switch.name, switch.machine, value)
 }
 
-// ── Reading the machine ───────────────────────────────────────────────────────
 
-/// Capture, from the user's two switches only: absent means Windows' default, which is on.
+/// Capture from the user's two switches, absent means Windows' default, which is on
 fn capture() -> bool {
     SWITCHES
         .iter()
@@ -114,15 +102,14 @@ fn capture() -> bool {
         .all(|switch| read(switch.root, switch.path, switch.name, false).unwrap_or(1) != 0)
 }
 
-/// The machine level: the policy when one is set, else the PolicyManager default, else nothing.
+/// The policy when one is set, else the PolicyManager default, else nothing
 fn policy() -> Option<bool> {
     let dvr = read(HKEY_LOCAL_MACHINE, POLICY_DVR, "AllowGameDVR", true);
     let manager = read(HKEY_LOCAL_MACHINE, POLICY_MANAGER, "value", true);
     dvr.or(manager).map(|value| value != 0)
 }
 
-/// The package and the version Windows reports for it, in one PowerShell call. `2>$null` only
-/// silences the "no packages were found" note a missing package earns; the answer is the stdout.
+/// The package and version in one PowerShell call, `2>$null` silences the missing note
 fn package() -> Result<Option<String>, String> {
     let script = format!(
         "$p = Get-AppxPackage -User $env:USERNAME -Name '{PACKAGE}' 2>$null | Select-Object -First 1; \
@@ -136,7 +123,7 @@ fn package() -> Result<Option<String>, String> {
         .map(str::to_string))
 }
 
-/// Everything the window shows, read from Windows: the package, the user switches, the policy.
+/// Everything the window shows, read from Windows
 pub fn status() -> Result<GameBar, String> {
     let version = package()?;
     Ok(GameBar {
@@ -148,10 +135,8 @@ pub fn status() -> Result<GameBar, String> {
     })
 }
 
-// ── Changing it ───────────────────────────────────────────────────────────────
 
-/// Turns capture on or off. Both levels are written; the user's own two must land, and the machine
-/// pair is attempted and reported. The state that comes back is a fresh reading, not the request.
+/// Writes both levels, the user's two must land, the machine pair is attempted
 pub fn set_capture(on: bool) -> Result<GameBar, String> {
     let value = u32::from(on);
     let mut user_written = 0;
@@ -167,7 +152,7 @@ pub fn set_capture(on: bool) -> Result<GameBar, String> {
     }
     let machine_total = SWITCHES.iter().filter(|switch| switch.machine).count();
     if user_written == 0 {
-        // i18n-ok: shown as it is in the Debloat window.
+        // i18n-ok: shown as it is in the Debloat window
         return Err("Nie udało się zapisać przełącznika nagrywania w rejestrze.".to_string());
     }
     log::line(format!(
@@ -178,8 +163,7 @@ pub fn set_capture(on: bool) -> Result<GameBar, String> {
     Ok(state)
 }
 
-/// The elevated script: the machine-level values, and nothing else. Kept apart from the spawning so
-/// what an administrator is asked to run can be read — and tested — as text.
+/// The elevated script as text, so it can be read and tested
 fn policy_script(on: bool) -> String {
     let value = u32::from(on);
     let mut out = String::from("$ErrorActionPreference='Stop';");
@@ -193,11 +177,8 @@ fn policy_script(on: bool) -> String {
     out
 }
 
-/// Asks Windows for the administrator once, for the machine-level pair, and waits for the answer
-/// to appear in the registry. A refused prompt is reported as a refusal: nothing changed.
+/// Asks Windows for the administrator once and waits for the registry to agree
 pub fn policy_elevated(on: bool) -> Result<GameBar, String> {
-    // The quoting, the encoding and the refusal message all live in `elevate`; what is left here is
-    // this module's own question — did the policy actually change?
     elevate::run_elevated(&policy_script(on))?;
     let mut waited = 0;
     while waited < ELEVATED_WAIT_MS {
@@ -209,7 +190,7 @@ pub fn policy_elevated(on: bool) -> Result<GameBar, String> {
     }
     let mut state = status()?;
     if state.policy != Some(on) {
-        // i18n-ok: shown as it is in the Debloat window.
+        // i18n-ok: shown as it is in the Debloat window
         return Err("Poziom maszyny nie zmienił się — sprawdź zgodę administratora.".to_string());
     }
     state.needs_admin = false;
@@ -217,10 +198,8 @@ pub fn policy_elevated(on: bool) -> Result<GameBar, String> {
     Ok(state)
 }
 
-// ── The package ───────────────────────────────────────────────────────────────
 
-/// `winget.exe`, wherever it is: the app-execution alias puts it on PATH for most accounts, and a
-/// machine where the alias is off still has the real file under `WindowsApps`.
+/// `winget.exe` from the app alias, else the real file under `WindowsApps`
 fn winget_exe() -> Vec<OsString> {
     let mut out = vec![OsString::from("winget.exe")];
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -260,9 +239,7 @@ fn winget(args: &[&str]) -> Result<String, String> {
     Err(last)
 }
 
-/// Puts Game Bar back the way the desktop's `reinstall` script did: from the Store, silently, and
-/// then a reading of what Windows really registered. A failure that Windows contradicts is not a
-/// failure — the reading is the answer.
+/// Puts Game Bar back from the Store, then reads what Windows registered
 pub fn install() -> Result<GameBar, String> {
     let started = std::time::Instant::now();
     let failure = winget(&[
@@ -285,17 +262,14 @@ pub fn install() -> Result<GameBar, String> {
         return Ok(state);
     }
     Err(failure.unwrap_or_else(|| {
-        // i18n-ok: shown as it is in the Debloat window.
+        // i18n-ok: shown as it is in the Debloat window
         "Sklep nie zainstalował Game Bar.".to_string()
     }))
 }
 
-/// Recording off first, then the package, then a reading. A refusal from the capture write is
-/// returned; a package Windows still lists afterwards is the failure.
+/// Recording off, then the package, then a reading
 pub fn uninstall() -> Result<GameBar, String> {
     let started = std::time::Instant::now();
-    // The recording goes first: a machine that loses the overlay with DVR still armed is exactly
-    // the half-removal this function exists to prevent.
     set_capture(false)?;
     if let Err(e) = powershell(&remove_script()) {
         log::line(format!("gamebar uninstall reported: {e}"));
@@ -308,20 +282,19 @@ pub fn uninstall() -> Result<GameBar, String> {
         started.elapsed().as_secs()
     ));
     if state.installed {
-        // i18n-ok: shown as it is in the Debloat window.
+        // i18n-ok: shown as it is in the Debloat window
         return Err("Windows nie usunął Game Bar — paczka jest dalej zainstalowana.".to_string());
     }
     crate::debloat::record_removed(&[PACKAGE.to_string()]);
     Ok(state)
 }
 
-/// The removal script as text, so it can be read and tested.
+/// The removal script as text, so it can be read and tested
 fn remove_script() -> String {
     format!("$ErrorActionPreference='SilentlyContinue'; Get-AppxPackage -User $env:USERNAME -Name '{PACKAGE}' | Remove-AppxPackage")
 }
 
-/// The state as text, for `oczi.exe --gamebar`: the same reading the window draws, printed, so the
-/// switches can be checked against the machine without opening a GUI.
+/// The state as text, for `oczi.exe --gamebar`
 pub fn describe(state: &GameBar) -> String {
     let mut out = match &state.version {
         Some(version) => format!("Game Bar: installed ({version})"),
@@ -361,11 +334,11 @@ mod tests {
         assert!(off.contains("AllowGameDVR"));
         assert!(off.contains(POLICY_MANAGER));
         assert!(off.contains(" -Value 0 "));
-        // The user's own switches are written unelevated and must not need an administrator.
+        // the user's own switches are written unelevated
         assert!(!off.contains("AppCaptureEnabled"));
         assert!(!off.contains("GameDVR_Enabled"));
         assert!(policy_script(true).contains(" -Value 1 "));
-        // Nothing an administrator runs may be built from anything but these two keys.
+        // nothing an administrator runs may be built from anything but these two keys
         assert_eq!(off.matches("HKEY_LOCAL_MACHINE").count(), 4);
     }
 
@@ -374,7 +347,7 @@ mod tests {
         let script = remove_script();
         assert!(script.contains(PACKAGE));
         assert!(script.contains("Remove-AppxPackage"));
-        // One package, for this user: no wildcard, no -AllUsers, no second command.
+        // one package, for this user, no wildcard and no -AllUsers
         assert!(!script.contains("*"));
         assert!(!script.contains("-AllUsers"));
         assert_eq!(script.matches("Remove-AppxPackage").count(), 1);
@@ -383,8 +356,7 @@ mod tests {
 
     #[test]
     fn a_missing_value_reads_as_none_rather_than_an_error() {
-        // A key nobody has ever written is not a failure: `capture` then falls back to Windows'
-        // own default, which is what makes a toggle on a fresh machine start from the truth.
+        // a key nobody wrote is not a failure, `capture` falls back to Windows' default
         assert_eq!(
             read(
                 HKEY_CURRENT_USER,

@@ -1,5 +1,4 @@
-// Fails when the translation tables drift apart: a key missing from one language,
-// a key nobody uses, or a `{}` count that does not match English. Run: npm run check:i18n
+// fails when the translation tables drift apart, run: npm run check:i18n
 
 import { build } from "esbuild";
 import { readFileSync, readdirSync, unlinkSync } from "node:fs";
@@ -22,7 +21,7 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 const { table, LANGUAGES, currentLang } = await import(pathToFileURL(BUNDLE).href);
 
-// The home view is built before the boot reply, so the choice must be there at import time.
+// home view builds before the boot reply, so the choice must exist at import time
 remembered = "pl";
 const again = await import(pathToFileURL(BUNDLE).href + "?remembered");
 unlinkSync(BUNDLE);
@@ -31,7 +30,7 @@ const placeholders = (s) => (s.match(/\{\}/g) || []).length;
 const en = table("en");
 const problems = [];
 
-// Guards the two bugs the table check cannot see: home view timing and the remembered choice.
+// catches home view timing and the remembered choice
 if (currentLang() !== "en") problems.push("an empty storage must start in English");
 if (again.currentLang() !== "pl") {
   problems.push("the remembered language is not applied before the first view is built");
@@ -54,8 +53,7 @@ for (const [key, value] of Object.entries(en)) {
   if (!value.trim()) problems.push(`en: "${key}" is empty`);
 }
 
-// Any Polish left in a UI file means a string never went through t(), the way
-// half the island once stayed Polish while English was the default.
+// Polish left in a UI file means a string skipped t()
 const POLISH = new RegExp(
   "[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]|\\b(brak|otw[óo]rz|zobacz|kliknij|zapisz|usu[ńn]|wy[śs]lij|poka[żz]|gotowe|" +
     "b[łl][ąa]d|anuluj|zamknij|dzisiaj|teraz|minut|godzin|sekund|spotka[ńn]|modu[łl]|wersj|strona|stron|" +
@@ -66,8 +64,7 @@ const POLISH = new RegExp(
     "poprzedn|przez|je[żz]eli|kt[óo]r|si[ęe]|powinien|zamiast|prosz[ęe]|u[żz]ytkownik|zapytaj|" +
     "odpowiedz|plik|dzia[łl]a|wracam|chwil[ęe]|spos[óo]b|razie|potrzeb|wymaga|wyspa|zrzut|obszar|ekran|" +
     "przed chwil|wdro[żz]|p[łl]atno[śs][ćc]|przep[łl]yw|gwiazdek|tytu[łl]u|szczeg[óo][łl]y|wczytywanie)\\b|" +
-    // Stems, deliberately without a trailing boundary: "Ustawienia" has to match
-    // "ustaw", and a longer Polish word hides a short one just as well.
+    // stems without a trailing boundary, "Ustawienia" has to match "ustaw"
     "(szuk|wynik|gotowe|zapis|pobierz|ustaw|wklej|kopiuj|wys[łl]ij|odrzu[ćc]|obraz|nazw)",
   "i",
 );
@@ -93,16 +90,8 @@ function rustFiles(dir) {
 }
 
 const ROOT = join(HERE, "..");
-// A module whose Polish is entirely model-facing — tool results, errors the model relays
-// and the log — belongs here rather than behind a marker on every line. `text_tools`
-// parses calls the model wrote out in four languages, `reminders` and `routines` answer
-// the model about a plan, and the cards the user reads are translated on the island.
-// Files whose Polish is model-facing text, log lines or event data rather than UI copy: what the
-// model reads back from a tool is Polish by design (the island translates what it shows), and the
-// health scan's verdict is described in Polish for exactly that reason.
+// files whose Polish is model-facing text, log lines or event data, not UI copy
 const RUST_SKIP = new Set(["text_tools.rs", "reminders.rs", "routines.rs", "youtube.rs", "prices.rs", "health.rs", "debloat.rs", "crash.rs"]);
-// `crash.rs` joins them: its Polish is what the model and the log read while a dump is being
-// opened, and the crash card itself is translated on the island.
 
 function scan(files) {
   for (const file of files) {
@@ -111,9 +100,9 @@ function scan(files) {
     lines.forEach((line, i) => {
       const code = line.trim();
       if (code.startsWith("//") || code.startsWith("*") || code.startsWith("/*")) return;
-      // The HTML entity table maps names to letters like ó, which is not a word.
+      // the HTML entity table maps names to letters like ó, which is not a word
       if (/^"[a-z]+"\s*=>/.test(code)) return;
-      // A line may opt out with `// i18n-ok: why` above it, for strings Rust translates.
+      // a line may opt out with `// i18n-ok: why` above it, for strings Rust translates
       if (code.includes("i18n-ok") || (lines[i - 1] || "").includes("i18n-ok")) return;
       if (POLISH.test(code)) problems.push(`${file.replace(ROOT, "").replace(/\\/g, "/")}:${i + 1} looks Polish: ${code.slice(0, 70)}`);
     });

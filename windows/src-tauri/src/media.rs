@@ -1,4 +1,4 @@
-// Now playing: whatever Windows itself says is playing.
+// now playing, whatever Windows itself reports
 
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -16,20 +16,15 @@ use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use crate::integrations;
 use crate::log;
 
-/// How often the player is read. It answers instantly, so this only has to be
-/// quick enough to catch a track change; nothing here touches the network.
+/// How often the player is read, quick enough to catch a track change
 const EVERY: Duration = Duration::from_secs(2);
-/// The same question with nothing playing and the island folded away: no card is on screen
-/// to show a change, so the WinRT session is asked much less often. A transport button from
-/// the card still lands at once — the thread sleeps on the channel, not on the clock.
+/// The same question when folded with nothing playing, asked far less often
 const EVERY_ASLEEP: Duration = Duration::from_secs(12);
 
-/// Transport buttons, from the card, land here and are applied by the media
-/// thread, the command itself must never block the window's own thread.
+/// Transport buttons, applied by the media thread so the window never blocks
 static ACTIONS: OnceLock<Mutex<Option<Sender<String>>>> = OnceLock::new();
 
-/// Called by the `media_control` command. Returns at once; the media thread
-/// picks the action up, applies it, and samples again straight away.
+/// Called by `media_control`, returns at once, the media thread applies and samples again
 pub fn control(action: &str) {
     if let Some(tx) = ACTIONS.get() {
         if let Some(tx) = tx.lock().unwrap().as_ref() {
@@ -38,21 +33,20 @@ pub fn control(action: &str) {
     }
 }
 
-/// True while the island is folded away with nothing near it (`set_asleep` on the page).
+/// True while the island is folded away with nothing near it
 fn island_asleep(app: &AppHandle) -> bool {
     app.try_state::<crate::Shared>()
         .map(|shared| shared.gate.asleep.load(std::sync::atomic::Ordering::Relaxed))
         .unwrap_or(false)
 }
 
-/// Starts the sampler. Its own thread: WinRT needs an apartment on the thread
-/// that calls it, and this one runs for the life of the app.
+/// Starts the sampler on its own thread, WinRT needs an apartment on the caller
 pub fn start(app: AppHandle) {
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     ACTIONS.get_or_init(|| Mutex::new(Some(tx)));
 
     std::thread::spawn(move || {
-        // MTA: this thread has no message pump, and an STA without one can block.
+        // MTA, this thread has no message pump and an STA without one can block
         if let Err(err) = unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
             log::line(format!("media: WinRT unavailable ({err})"));
             return;
@@ -61,13 +55,11 @@ pub fn start(app: AppHandle) {
         let mut manager: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
         let mut last: Option<String> = None;
         let mut last_title = String::new();
-        // Whether the last look found a player running: with nothing playing there is no
-        // track to change, so a folded island can be asked far less often.
+        // no player means no track change, so a folded island is asked less often
         let mut playing = false;
 
         loop {
-            // Sleeping *on the channel*: a transport button wakes the thread
-            // immediately instead of waiting out the interval.
+            // sleeps on the channel, a transport button wakes it at once
             let wait = if playing || !island_asleep(&app) { EVERY } else { EVERY_ASLEEP };
             let action = match rx.recv_timeout(wait) {
                 Ok(action) => Some(action),
@@ -82,8 +74,7 @@ pub fn start(app: AppHandle) {
                 continue;
             };
 
-            // Nothing to poll while the pill is off in settings: the memory is
-            // dropped so switching it back on reports state at once.
+            // nothing to poll while the pill is off in settings
             if !integrations::active(&app, "integration_music") {
                 last = None;
                 last_title.clear();
@@ -96,9 +87,7 @@ pub fn start(app: AppHandle) {
 
             let data = sample(player);
             playing = data.get("playing").and_then(Value::as_bool).unwrap_or(false);
-            // The position is left out of the key on purpose: it moves every poll,
-            // and the card runs its own clock between updates rather than having the
-            // whole player redrawn twice a second.
+            // position left out of the key on purpose, the card runs its own clock
             let key = [
                 "playing", "status", "title", "artist", "album", "app", "durationSecs",
                 "canPrev", "canNext", "canToggle",
@@ -124,8 +113,7 @@ pub fn start(app: AppHandle) {
                 last_title = title.to_string();
             }
 
-            // Every change, playing or not: a flickering player shows up here as a
-            // row of status changes, which is how the stuck celebration was found.
+            // every change, playing or not, a flickering player shows up as a row of them
             log::line(format!(
                 "media: {} [{}] — {}",
                 data.get("app").and_then(Value::as_str).unwrap_or(""),
@@ -138,13 +126,11 @@ pub fn start(app: AppHandle) {
     });
 }
 
-/// The session manager. Asking for it is the one call that can fail for good, 
-/// no SMTC on the machine at all, so a failure is only logged once.
+/// The session manager, the one call that can fail for good
 fn connect() -> Option<GlobalSystemMediaTransportControlsSessionManager> {
     match GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|op| op.get()) {
         Ok(manager) => {
-            // One line, once: this is the call that proves WinRT came up on this
-            // machine, and the only one that can fail for good.
+            // one line, once, this is what proves WinRT came up
             log::line("media: session manager ready");
             Some(manager)
         }
@@ -155,8 +141,7 @@ fn connect() -> Option<GlobalSystemMediaTransportControlsSessionManager> {
     }
 }
 
-/// The current session, if any player has one. An error here means "no player",
-/// which is the ordinary state of a quiet machine.
+/// The current session, if any, an error means no player
 fn session(player: &GlobalSystemMediaTransportControlsSessionManager) -> Option<GlobalSystemMediaTransportControlsSession> {
     player.GetCurrentSession().ok()
 }
@@ -187,14 +172,12 @@ fn status_of(session: &GlobalSystemMediaTransportControlsSession) -> GlobalSyste
         .unwrap_or(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed)
 }
 
-/// Seconds from a 100-nanosecond TimeSpan.
+/// Seconds from a 100-nanosecond TimeSpan
 fn secs(t: TimeSpan) -> f64 {
     (t.Duration as f64 / 10_000_000.0).max(0.0)
 }
 
-/// Everything the card shows, in one blob. Missing pieces are left out rather
-/// than filled with zeros: a stopped player has no title, and saying so beats
-/// inventing one.
+/// Everything the card shows, missing pieces left out rather than zeroed
 fn sample(player: &GlobalSystemMediaTransportControlsSessionManager) -> Value {
     let Some(session) = session(player) else {
         return json!({ "available": true, "playing": false, "status": "none" });
@@ -241,9 +224,7 @@ fn sample(player: &GlobalSystemMediaTransportControlsSessionManager) -> Value {
     })
 }
 
-/// The OS hands over an app user model id or a process name, `Spotify.exe`, but
-/// also `Music.youtube.com-5929F88E_…!App` for a packaged app. The card needs
-/// something a person recognises.
+/// A name a person recognises, the OS may hand over `Spotify.exe` or a package id
 fn player_name(source: &str) -> String {
     let head = source.split('!').next().unwrap_or(source);
     let head = head.rsplit(['\\', '/']).next().unwrap_or(head);
@@ -271,7 +252,7 @@ fn player_name(source: &str) -> String {
         }
     }
 
-    // "<name>-<hash>" is a package family name: the hash is not something to read.
+    // "<name>-<hash>" is a package family name, the hash is not readable
     let name = match stem.rsplit_once('-') {
         Some((before, tail))
             if tail.len() > 6 && tail.chars().any(|c| c == '_' || c.is_ascii_digit()) =>

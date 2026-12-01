@@ -1,6 +1,4 @@
-// The chat client. Keeps the API key in the Credential Manager and file bytes off IPC; a
-// thinking turn keeps only `content`, never `reasoning_content`. Which vendor answers comes
-// from `providers.rs` — one loop serves both, because both speak the same OpenAI shape.
+// Chat client: key in the Credential Manager, file bytes kept off IPC
 
 use std::sync::Mutex;
 
@@ -11,40 +9,24 @@ use crate::providers::{self, Provider};
 use crate::secrets;
 
 const MAX_TOKENS: u32 = 8192;
-/// A thinking turn spends part of the budget on the reasoning itself, and DeepSeek's own
-/// default there is 64K — the same 8K cap would cut the conclusion off to save room for
-/// the thinking that produced it.
+/// Thinking spends part of the budget on reasoning, DeepSeek's own default there is 64K
 const MAX_TOKENS_THINKING: u32 = 32_768;
-/// DeepSeek samples at 1.0 unless told otherwise: a two-line answer has no room to check a
-/// detail it invented, so the turn asks for focus instead of variety. Ignored in thinking
-/// mode, which is why it is only sent when thinking is off.
+/// 0.3: a two-line answer has no room to invent, and thinking mode ignores it
 const TEMPERATURE: f32 = 0.3;
-/// Text and code files are inlined; anything larger is skipped.
+/// Larger files are named but not inlined
 const MAX_INLINE_TEXT: u64 = 1_000_000;
-/// Images travel as real image blocks, like screenshots do. Above this the file
-/// is named but not attached, a 50 MB raw photo would inflate by 4/3 in base64
-/// and blow through the API's body limit for nothing.
+/// Above this the image is named but not attached, base64 would inflate it by 4/3
 const MAX_INLINE_IMAGE: u64 = 10 * 1024 * 1024;
-/// DeepSeek occasionally serves a response whose body stalls after the headers
-/// (an overloaded backend holds the chunked body open for minutes). Each attempt
-/// is cut off at this point so a fresh connection can be tried instead.
+/// DeepSeek can stall after the headers, so each attempt is cut off and retried
 const ATTEMPT_TIMEOUT_SECS: u64 = 45;
 const MAX_ATTEMPTS: u32 = 3;
-/// How long a whole turn may spend on tool rounds before the tools are taken away and the
-/// model is made to write the answer. Gemini walks its rounds slowly enough that a chat could
-/// sit empty for two minutes and then die on the card's own deadline; the budget is what keeps
-/// a turn inside it.
+/// Time for tool rounds before the tools are taken away, so the turn fits the deadline
 const TURN_BUDGET_SECS: u64 = 40;
-/// The whole turn's ceiling, under the card's own 120 s deadline: a connection that hangs on
-/// every attempt would otherwise be the card's flat "the answer never came" instead of a sentence
-/// that names the connection. The rounds' budget plus one slow final call fit inside it.
+/// The turn's ceiling, under the card's 120 s deadline, so a hang names the connection
 pub const TURN_CEILING_SECS: u64 = 95;
-/// A model that answered "quota spent" stays out of the walk for this long. The free tier's
-/// allowance comes back at midnight Pacific, not in the next round, and every retry of a spent
-/// model costs a second or two of waiting plus a call the day does not have.
+/// A model that said quota spent is skipped this long, the allowance returns at midnight
 const SPENT_FOR_SECS: u64 = 30 * 60;
-/// How many user turns of the conversation travel with a question. Enough to follow "and what
-/// about the other one", few enough that the card's own brevity is not undone by the history.
+/// User turns carried with a question, enough for and the other one
 const MAX_HISTORY_TURNS: usize = 6;
 
 // Model IDs live in `providers.rs`, one allowlist per provider.
@@ -59,9 +41,7 @@ Plain text with line breaks. You may use **bold** for a few key words, `code` fo
 Nothing else: no headings, no tables, no horizontal rules, no quotes, no fenced code blocks, no decorative separators. \
 Never describe what you are about to do or which tools you used — write the answer, not a report of your work.";
 
-/// Appended when the user left web access on. The point of this text is that a
-/// model whose training stopped in 2025 has to reach for the search tool rather
-/// than answer from memory (or, worse, announce that it has no internet).
+/// Makes a model trained before the last patch search instead of answering
 const WEB_PROMPT: &str = "\nToday is {date}. \
 You do have live web access, through the tools web_search and fetch_url — use them instead of your memory. \
 Your own knowledge has a cut-off, so search first for anything that could have changed since then: news, prices, weather, opening hours, schedules, sport results, stock, releases, software versions, people, places, events. \
@@ -77,8 +57,7 @@ A page about a mod is not evidence about the base game: the word vanilla means w
 A search result's title and lead line are a label, not a fact: a headline asking whether bows exist is not evidence that they do. Only the page body counts, and a fact found nowhere in the bodies is a fact you do not have — say so rather than completing it. \
 Finish with at most two sources you actually used, each as a bare URL on its own line.";
 
-/// Appended when the user turned terminal access on. The machine is the user's,
-/// so the text spends most of its length on when not to touch it.
+/// Terminal access on: most of the text is about when not to touch the machine
 const TERMINAL_PROMPT: &str = "\nYou can also run commands on this machine — Windows, cmd.exe — with the terminal tools: run_terminal for anything short, terminal_job for servers, builds and downloads, then terminal_output and terminal_kill for those. \
 To open a program or a file use launch_app — it finds things by name — and keep run_terminal for commands. \
 Never hunt for a program by walking the disk: dir /s, where /r, a loop over drive letters take minutes and leave the window unable to answer while they run. If a name cannot be found, say so in one line instead of searching for it. \
@@ -109,18 +88,13 @@ const PRICES_PROMPT: &str = "\nGame prices come from gg.deals through the game_p
 const SELF_PROMPT: &str = "\nOczi itself is `oczi.exe`, and its window is drawn by Edge WebView2: the `msedgewebview2.exe` processes under it are Oczi's own, not junk — closing one closes Oczi's window. Other `msedgewebview2.exe` processes belong to whatever else uses WebView2, and the parent chain tells them apart. Oczi's data is %APPDATA%\\Oczi and its log %LOCALAPPDATA%\\Oczi\\oczi.log; never suggest deleting either. \
 For anything about autostart — what starts with Windows, what sits there from logon, what can be turned off — call startup_items and answer from what it prints. A registry entry on its own is not a program that starts: it can outlive the program it points at, and a switched-off one runs nothing at all.";
 
-/// Rounds of tool calls allowed in one turn. Terminal work is a chain, look,
-/// look again, act, so this is the budget for a whole task, not one lookup.
-/// Two more rounds run without tools, which is where the answer comes from.
+/// Tool rounds per turn; terminal work is a chain, and two more rounds run without tools
 const MAX_TOOL_ROUNDS: u32 = 6;
 
-/// Everything a turn needs besides the conversation itself.
 pub struct Options<'a> {
     pub model: &'a str,
     pub thinking: bool,
-    /// Which provider answers the chat — `providers::get` turns this into the endpoint,
-    /// the credential entry and the model allowlist. `provider` below is the *search*
-    /// backend and has nothing to do with it.
+    /// Which provider answers the chat; `provider` below is the search backend, unrelated
     pub llm: &'a str,
     /// Offer the web tools for this turn (the user's "Szukanie w sieci" switch).
     pub web: bool,
@@ -132,8 +106,7 @@ pub struct Options<'a> {
     pub language: &'a str,
 }
 
-/// Saying the language out loud is what makes the answers come in it, "respond
-/// in the user's language" was ignored often enough.
+/// Named outright: asking for the user's language was ignored
 fn language_line(language: &str) -> &'static str {
     if language == "pl" {
         "The interface is Polish. Answer in Polish unless the user clearly writes in another language. "
@@ -145,9 +118,7 @@ fn language_line(language: &str) -> &'static str {
 /// The names of the tools offered this turn, so a call the model writes into
 /// the text is only taken when it names a real one.
 fn tool_names(web: bool, terminal: bool) -> Vec<&'static str> {
-    // Reminders and routines first: always offered, whatever the switches say, see
-    // REMINDER_PROMPT and ROUTINE_PROMPT. A routine is planned out of the tools offered
-    // this turn, so the model has to know the tools exist even to say it cannot plan one.
+    // Reminder and routine tools are always offered, whatever the switches say
     let mut names = vec![
         "remind",
         "list_reminders",
@@ -157,12 +128,9 @@ fn tool_names(web: bool, terminal: bool) -> Vec<&'static str> {
         "list_routines",
         "cancel_routine",
         "game_price",
-        // The machine's own verdict: always offered, like the reminder tools, because a question
-        // about "why does it stutter" is the app's oldest use and needs no key or switch.
+        // Always offered, a question about stutter needs no key or switch
         "health_report",
-        // And the one that answers "why did it hang": the same rule, one pass at a time.
         "crash_report",
-        // The same question one level deeper: the dump read by Microsoft's own debugger.
         "analyze_dump",
     ];
     if web {
@@ -176,8 +144,7 @@ fn tool_names(web: bool, terminal: bool) -> Vec<&'static str> {
             "terminal_output",
             "terminal_kill",
         ]);
-        // The tools a routine may be built from, taken from the list `parse_steps` itself
-        // validates against, so the offered tools and the accepted steps cannot drift apart.
+        // The list parse_steps validates against, so offered tools cannot drift from accepted
         for tool in crate::routines::STEP_TOOLS {
             if !names.contains(&tool) {
                 names.push(tool);
@@ -187,8 +154,7 @@ fn tool_names(web: bool, terminal: bool) -> Vec<&'static str> {
     names
 }
 
-/// The tools the model may call. Every one of them is executed in the app, never
-/// by the model, it only decides what is worth doing.
+/// Tools the model may call; every one of them runs in the app
 fn tools(web: bool, terminal: bool) -> Value {
     let mut list: Vec<Value> = vec![
         json!({
@@ -546,41 +512,32 @@ pub(crate) fn system_prompt(web: bool, terminal: bool, language: &str) -> String
         prompt.push_str(&format!("
 Today is {date}."));
     }
-    // The time of day, always: "in twenty minutes" and "tonight at eight" cannot
-    // be turned into a reminder without it, and the reminder tools are always on.
+    // The clock is always sent, a reminder cannot be set without it
     prompt.push_str(&format!("\nIt is now {}.", crate::util::now_line()));
     prompt.push_str(REMINDER_PROMPT);
-    // Routines are always offered for the same reason reminders are, and this text is what
-    // stops the model from promising one it cannot build out of the tools it has.
+    // Always offered, and this text stops a promise of a routine it cannot build
     prompt.push_str(ROUTINE_PROMPT);
     prompt.push_str(SELF_PROMPT);
-    // Always, like the reminder text: a question about the machine has to reach the scan's answer
-    // whether or not the user ever opened the PC pill in this conversation.
+    // Always, so a machine question reaches the scan without opening the pill
     prompt.push_str(HEALTH_PROMPT);
     if terminal {
         prompt.push_str(TERMINAL_PROMPT);
     }
-    // Prices need a key the user adds themselves, but the tools are always offered: without the
-    // key the tool answers with where to put it, which is more useful than the model not knowing
-    // the feature exists.
+    // Offered without a key: the tool then says where to put one
     prompt.push_str(PRICES_PROMPT);
     prompt
 }
 
-/// Runs one tool call the model asked for. Errors come back to the model as the
-/// tool result, so it can try a different query instead of the turn dying.
+/// One tool call; errors go back as the result so the model can try again
 async fn run_tool(name: &str, args: &Value, provider: &str, terminal: bool) -> Result<String, String> {
     match name {
-        // A read of the machine, never a change: the model gets it as the text it
-        // answers from, with the leftovers already named as leftovers.
+        // A read of the machine, never a change
         "startup_items" => Ok(crate::startup::text()),
-        // Prices: the same lookup the pill runs, and the card it sends is what the answer points at.
-        // The tool result carries the numbers so the model can talk about them without the card.
-        // What the last scan found, from the same text the app itself reads back.
+        // What the last scan found, the same text the app reads back
         "health_report" => Ok(crate::health::describe_last()),
-        // The last unclean shutdown, read again in one pass: the same text `--crash` prints.
+        // The same text --crash prints
         "crash_report" => Ok(crate::crash::describe()),
-        // The same crash one level deeper: the dump itself, read by Microsoft's debugger.
+        // The dump itself, read by Microsoft's debugger
         "analyze_dump" => crate::crash::analyze_dump(),
         "game_price" => {
             let title = args
@@ -602,8 +559,7 @@ async fn run_tool(name: &str, args: &Value, provider: &str, terminal: bool) -> R
             let at = crate::reminders::parse_when(when)?;
             let repeat = crate::reminders::parse_repeat(repeat_arg)?;
             let r = crate::reminders::add(text, at, repeat)?;
-            // i18n-ok: the model reads this tool result; the card the user sees is
-            // translated on the island side.
+            // i18n-ok: model-facing; the card the user sees is translated on the island side
             Ok(format!(
                 // i18n-ok: model-facing, as above.
                 "Przypomnienie #{} ustawione: {}{} — {}",
@@ -637,8 +593,7 @@ async fn run_tool(name: &str, args: &Value, provider: &str, terminal: bool) -> R
             }
             let at = crate::reminders::parse_when(when)?;
             let repeat = crate::reminders::parse_repeat(repeat_arg)?;
-            // The steps are checked here, while the model can still fix the plan or say it
-            // cannot do it — never at the hour, when nobody is there to fix anything.
+            // Checked while the model can still fix the plan.
             let steps = crate::routines::parse_steps(args.get("steps"), terminal)?;
             let r = crate::routines::add(label, at, repeat, steps)?;
             let cycle = match r.repeat {
@@ -804,21 +759,13 @@ async fn run_tool(name: &str, args: &Value, provider: &str, terminal: bool) -> R
     }
 }
 
-/// One step of a routine, run by the app with the model out of the loop — the same
-/// executor the chat uses, so a routine cannot do anything the chat could not.
-///
-/// The recorded steps are honoured whatever the switches say *now*: they were planned with
-/// terminal access on and the user agreed to that plan by asking for the routine, and a
-/// later toggle must not turn half of a routine into a silent no-op. Only the step tools
-/// are reachable from here; which ones those are is decided in `routines::parse_steps`
-/// when the plan is set, and the empty provider is never used because no step is a lookup.
+/// Runs one routine step with the model out of the loop, same executor as the chat
 pub(crate) async fn run_step(tool: &str, args: &Value) -> Result<String, String> {
     run_tool(tool, args, "", true).await
 }
 
 #[derive(Default)]
 pub struct Chat {
-    /// Full multi-turn history in the OpenAI shape: { role, content }.
     messages: Mutex<Vec<Value>>,
 }
 
@@ -835,10 +782,7 @@ impl Chat {
         self.messages.lock().unwrap().push(message);
     }
 
-    /// The tail of the conversation: the last few user turns and everything that followed them.
-    /// The session keeps the whole thing, but sending it all makes every answer slower and dearer,
-    /// and after a dozen messages a free Gemini call spends its time re-reading. The cut lands on
-    /// a user message, so a tool call and its result never travel apart.
+    /// Tail of the conversation; the cut lands on a user message so a tool call stays whole
     fn snapshot(&self) -> Vec<Value> {
         let all = self.messages.lock().unwrap().clone();
         let users: Vec<usize> = all
@@ -860,9 +804,7 @@ impl Chat {
 pub enum ChatContext {
     File { name: String, path: String },
     Window { app_name: String, title: String, url: Option<String> },
-    /// A region the user snipped off the screen. Only the name crosses IPC, the
-    /// bytes are read from disk in `lib.rs`, because a 3 MB base64 string has no
-    /// business being serialised twice.
+    /// Only the name crosses IPC, the bytes are read from disk in lib.rs
     Image { name: String },
 }
 
@@ -870,20 +812,13 @@ pub enum ChatContext {
 #[serde(rename_all = "camelCase")]
 pub struct ChatReply {
     pub text: String,
-    /// A code the card turns into a sentence, for something the answer could not do.
+    /// Code the card turns into a sentence
     pub notice: Option<String>,
 }
 
-/// One question, one answer, and no conversation carried in or out.
-///
-/// This is what a deep health scan asks the model about its own findings: the report is already
-/// written, so what is worth a call is the reading of it — which line matters and what to do — in a
-/// couple of sentences. A fresh `Chat` on purpose: the user's conversation must not grow a health
-/// report nobody typed a question for, and the answer must not become context for the next thing
-/// they ask.
+/// One question, one answer, no conversation carried in or out
 pub(crate) async fn advice(report_text: &str) -> Result<String, String> {
-    // No key means no advice; the findings are the report, and a missing key is not an error worth
-    // showing anyone.
+    // No key means no advice, which is not an error worth showing
     let settings = crate::settings::load();
     let provider = providers::get(&settings.provider);
     if secrets::get(provider.key_name).is_none() {
@@ -902,8 +837,7 @@ pub(crate) async fn advice(report_text: &str) -> Result<String, String> {
         &chat,
         Options {
             model: &settings.model,
-            // A reading of a few findings does not need the reasoning pass, and the scan already
-            // made the user wait for the samples.
+            // A reading of a few findings needs no reasoning pass
             thinking: false,
             llm: &settings.provider,
             web: false,
@@ -919,8 +853,7 @@ pub(crate) async fn advice(report_text: &str) -> Result<String, String> {
     Ok(reply.text)
 }
 
-/// Times every Gemini model at both reasoning levels with the app's own body, for
-/// `oczi.exe --chat-latency`. The free tier publishes no latency figure.
+/// Times every Gemini model with the app's own body, for oczi.exe --chat-latency
 pub(crate) async fn latency_probe() {
     let provider = &providers::GEMINI;
     let Some(key) = secrets::get(provider.key_name) else {
@@ -945,8 +878,7 @@ pub(crate) async fn latency_probe() {
                 "reasoning_effort": effort,
             });
             let start = std::time::Instant::now();
-            // The app's own call path, retries and model walk included, so the row proves what a
-            // chat would really get — and `served by` shows when another model answered.
+            // The app's own call path, so the row proves what a chat would really get
             let outcome = match tokio::time::timeout(
                 std::time::Duration::from_secs(ATTEMPT_TIMEOUT_SECS * 4),
                 call_with_retry(&key, &body, provider),
@@ -975,32 +907,25 @@ pub(crate) async fn latency_probe() {
     }
 }
 
-/// Whether the question reads as something to look up rather than something to do.
-///
-/// A model answers a game's mechanics out of a training run that ended before the last major
-/// update, and it sounds exactly as sure when it is wrong. A question-shaped turn therefore
-/// searches once before it is allowed to write an answer.
+/// True when the question reads as something to look up, which earns one search
 fn looks_like_a_lookup(query: &str) -> bool {
     let text = query.trim().to_lowercase();
     if text.is_empty() {
         return false;
     }
-    // A version, a patch or an update is the case where memory is wrong by definition.
+    // A version, a patch or an update is where memory is wrong by definition
     // i18n-ok: words the gate matches, never text anyone reads.
     const CHANGES: [&str; 6] = ["wersj", "build", "patch", "aktualiz", "update", "beta"];
     if CHANGES.iter().any(|word| text.contains(word)) {
         return true;
     }
-    // An instruction names people and apps too, and it must answer at once: "napisz wiadomość do
-    // Marka" is not a lookup.
+    // An instruction names people and apps, and must answer at once
     // i18n-ok: verbs that open an instruction, matched and never shown.
     const ACTIONS: [&str; 10] = ["otwórz ", "ustaw ", "napisz ", "wyślij ", "zagraj ", "włącz ", "wyłącz ", "dodaj ", "zrób ", "przypomnij "];
     if ACTIONS.iter().any(|verb| text.starts_with(verb)) {
         return false;
     }
-    // A question about this machine is answered by this machine: the tools read the disk, the
-    // processes and the settings, and the web knows nothing about them. Asking the search engines
-    // "how much junk is on my computer" cost a round and brought back nothing.
+    // A question about this machine is answered here, the web knows nothing about it
     // i18n-ok: words that point at this computer, matched and never shown.
     const LOCAL: [&str; 18] = ["komputer", "kompie", "komputerze", "laptop", "lapku", "dysk", "dysku", "ram", "cpu", "gpu", "procesor", "proces", "pamię", "bateri", "temperatur", "śmieci", "folder", "plik"];
     if LOCAL.iter().any(|word| text.contains(word)) {
@@ -1018,11 +943,7 @@ fn looks_like_a_lookup(query: &str) -> bool {
     mentions_a_title(query)
 }
 
-/// A title, a product or an acronym, as opposed to any word that happens to start with a capital.
-/// Counting every capitalised word made most sentences a lookup, so the net was searched before
-/// almost every answer; what stays is the shape a name actually has in a sentence: a shouty token
-/// (GTA, PZ, CPU), a token with a number in it (Windows 11, 0.5.22), or two capitalised words in
-/// a row (Project Zomboid, Grand Theft Auto).
+/// Shouty token, a number, or two capitals in a row; every capital made all a lookup
 fn mentions_a_title(query: &str) -> bool {
     let words: Vec<&str> = query.split_whitespace().collect();
     let shouty_or_numbered = words.iter().skip(1).any(|word| {
@@ -1042,9 +963,7 @@ fn starts_upper(word: &str) -> bool {
     word.chars().next().is_some_and(char::is_uppercase)
 }
 
-/// The sampling knobs every request carries. Three bodies are built here — the turn, the
-/// forced final answer and the latency probe — and a turn must not sample differently
-/// depending on which one asked for it.
+/// The sampling knobs every request carries, so all three bodies sample alike
 fn tune(body: &mut Value, provider: &Provider, thinking: bool) {
     body["max_tokens"] = json!(if thinking { MAX_TOKENS_THINKING } else { MAX_TOKENS });
     if !thinking {
@@ -1053,8 +972,7 @@ fn tune(body: &mut Value, provider: &Provider, thinking: bool) {
     providers::apply_reasoning(body, provider, thinking);
 }
 
-/// One chat turn. With web or terminal access on this is a small agent loop:
-/// the model asks, the app performs the lookup, the result returns as a message.
+/// One chat turn; with web or terminal on it is a small agent loop
 pub async fn send(
     chat: &Chat,
     options: Options<'_>,
@@ -1371,21 +1289,16 @@ fn last_resort(output: Option<&str>) -> String {
 
 struct CallError {
     retryable: bool,
-    /// The provider answered "this model has no capacity right now" (503) or "this model's
-    /// allowance is spent" (429) — a different model is worth a try, the same one is not.
+    /// Capacity (503) or quota (429) errors: another model may work.
     capacity: bool,
-    /// The size of a daily allowance the 429 named, when it named one.
+    /// Daily allowance the 429 named, when it named one
     spent: Option<u32>,
-    /// The request never got an HTTP answer: connect or read failed. Gemini's over-quota models do
-    /// this instead of a 429 as soon as the body carries tools — the connection is accepted and then
-    /// nothing comes back — so the walk treats it as the model's problem, not the network's.
+    /// No HTTP answer at all; Gemini's over-quota models do this with tools in the body
     transport: bool,
     message: String,
 }
 
-/// The sentence after every model refused: a spent day, or a provider that is merely busy. What
-/// travels to the card is a code, because the sentences live in the front end's dictionary — the
-/// repo keeps its Polish out of Rust — and the log keeps the specifics for the file.
+/// After every refusal the card gets a code, the sentences live in the front end
 fn no_model_left(provider: &Provider, spent: Option<u32>) -> String {
     let other = providers::PROVIDERS
         .iter()
@@ -1405,9 +1318,7 @@ fn no_model_left(provider: &Provider, spent: Option<u32>) -> String {
 }
 
 
-/// Models that answered "quota spent" or stalled a moment ago, with the moment. Process-wide
-/// because the reason does not change between two questions: the free tier's allowance returns at
-/// midnight Pacific, and a model that just timed out is not the one to wait 45 s for again.
+/// Models that just refused or stalled; process-wide because the reason does not change
 static UNAVAILABLE: std::sync::Mutex<Vec<(String, std::time::Instant)>> =
     std::sync::Mutex::new(Vec::new());
 
@@ -1432,8 +1343,7 @@ fn mark_unavailable(model: &str) {
     list.push((model.to_string(), std::time::Instant::now()));
 }
 
-/// The model to start this call on: the one asked for, unless it is one that just refused, in
-/// which case the first of the provider's table that is still worth a call.
+/// The model asked for, unless it just refused, then the first still worth a call
 fn starting_model(provider: &Provider, wanted: &str) -> String {
     if !unavailable_recently(wanted) {
         return wanted.to_string();
@@ -1447,15 +1357,12 @@ fn starting_model(provider: &Provider, wanted: &str) -> String {
         .to_string()
 }
 
-/// Up to `MAX_ATTEMPTS` tries, and never two of them on the same model when the model itself is the
-/// problem: a 503/429 or a stall moves the walk on, and a model that just refused is skipped for
-/// the next half hour instead of being asked again on every round.
+/// Up to MAX_ATTEMPTS, moving to another model on 503 or 429 rather than asking twice
 async fn call_with_retry(key: &str, body: &Value, provider: &Provider) -> Result<Value, String> {
     let mut body = body.clone();
     let mut last = String::new();
     let attempts = MAX_ATTEMPTS.max(provider.models.len() as u32);
-    // Models this call has spent an attempt on, seeded with the ones that refused a moment ago:
-    // a round must not walk back into a name whose allowance is already gone.
+    // Seeded with the ones that just refused, a round must not walk back into them
     let mut tried: Vec<String> = provider
         .models
         .iter()
@@ -1506,8 +1413,7 @@ async fn call_with_retry(key: &str, body: &Value, provider: &Provider) -> Result
                             body["model"] = json!(next);
                             switched = true;
                         }
-                        // Nothing left to try: the sleep and the attempts after it buy nothing,
-                        // so the sentence comes here, once, instead of six seconds of nothing.
+                        // Nothing left to try, so the sentence comes now not six seconds later
                         None => return Err(no_model_left(provider, spent)),
                     }
                 }
@@ -1515,8 +1421,7 @@ async fn call_with_retry(key: &str, body: &Value, provider: &Provider) -> Result
             Err(_) => {
                 last = format!("no answer within {ATTEMPT_TIMEOUT_SECS}s");
                 crate::log::line(format!("chat  attempt {attempt} stalled: {last}"));
-                // The same name again means the same wait: a model that sits on an answer for
-                // 45 s is not made faster by asking twice, so the walk moves on instead.
+                // The same name means the same 45 s wait, so the walk moves on
                 mark_unavailable(&current);
                 match providers::next_untried(provider, &tried) {
                     Some(next) => {
@@ -1524,14 +1429,12 @@ async fn call_with_retry(key: &str, body: &Value, provider: &Provider) -> Result
                         body["model"] = json!(next);
                         switched = true;
                     }
-                    // The last name in the table stalled too: another attempt is another forty-five
-                    // seconds of nothing, so the sentence comes now.
+                    // The last name stalled too, another attempt is another 45 s of nothing
                     None => return Err(no_model_left(provider, spent)),
                 }
             }
         }
-        // A switch is the retry: sleeping on top of it would add seconds to a wait the user is
-        // already paying for, and the fresh model gets a fresh connection anyway.
+        // A switch is the retry, sleeping on top of it only adds to the wait
         if attempt < attempts && !switched {
             tokio::time::sleep(std::time::Duration::from_secs(attempt as u64 * 2)).await;
         }
@@ -1545,11 +1448,7 @@ async fn call_with_retry(key: &str, body: &Value, provider: &Provider) -> Result
     Err("oczi:noanswer".to_string())
 }
 
-/// The HTTP client for one attempt. The connect has a deadline of its own, because a route that is
-/// advertised but dead swallows the whole attempt: this machine's IPv6 to Google answers nothing
-/// while its IPv4 answers in 30 ms, and a resolver that hands back AAAA first made every turn sit
-/// there for forty-five seconds. When the endpoint's name has an IPv4 address the client is pointed
-/// at it; a name with only IPv6 keeps the system resolver, so nothing here needs IPv6 to exist.
+/// Connect has its own deadline: a dead IPv6 route to Google swallowed whole attempts
 async fn client_for(provider: &Provider) -> Result<reqwest::Client, CallError> {
     let host = provider
         .endpoint
@@ -1579,10 +1478,7 @@ async fn call_once(key: &str, body: &Value, provider: &Provider) -> Result<Value
     let client = client_for(provider).await?;
 
     let (status, text) = post_once(&client, key, provider, body).await?;
-    // Gemini answers 400 for a reasoning level a model will not take instead of ignoring it,
-    // and `minimal` is exactly the value a Lite model may refuse. One step down to `low` keeps
-    // the cheapest level as the default without leaving a chat that cannot work at all on a
-    // model where it is refused — and the ladder is invisible to the user, who cannot set it.
+    // Gemini answers 400 for a reasoning level it will not take, so step down to low
     let (status, text) = if refused_effort(status, body) {
         crate::log::line(format!(
             "chat  {} refused reasoning_effort=minimal ({}), retrying at low",
@@ -1597,13 +1493,11 @@ async fn call_once(key: &str, body: &Value, provider: &Provider) -> Result<Value
     };
 
     if !status.is_success() {
-        // Surface the API's own message, which is what makes a bad key obvious. Gemini wraps
-        // its error object in a one-element array, so this goes through the provider table's
-        // reader instead of a JSON pointer that only understands the OpenAI shape.
+        // Gemini wraps its error in a one-element array, so the provider table reads it
         let detail = providers::error_detail(&text)
             .unwrap_or_else(|| text.chars().take(200).collect());
         crate::log::line(format!("chat  {} API {status}: {detail}", provider.label));
-        // A spent allowance belongs to that model, not to the provider, so the caller walks on.
+        // A spent allowance belongs to that model, so the caller walks on
         let spent = if status.as_u16() == 429 {
             providers::daily_quota_spent(&text)
         } else {
@@ -1633,8 +1527,7 @@ async fn call_once(key: &str, body: &Value, provider: &Provider) -> Result<Value
     })
 }
 
-/// The transport half of `call_once`: one request, one response body, split out so a refused
-/// reasoning level is retried without building a second client or writing the hop logs twice.
+/// One request and body, split out so a refused effort retries without a second client
 async fn post_once(
     client: &reqwest::Client,
     key: &str,
@@ -1676,7 +1569,6 @@ async fn post_once(
     Ok((status, text))
 }
 
-/// Whether this failure is a model refusing the cheapest reasoning level.
 fn refused_effort(status: reqwest::StatusCode, body: &Value) -> bool {
     status.as_u16() == 400
         && body
@@ -1686,9 +1578,7 @@ fn refused_effort(status: reqwest::StatusCode, body: &Value) -> bool {
             .unwrap_or(false)
 }
 
-/// A dropped image rides the first turn as a real image block, the same way a
-/// screenshot does, so the model can actually see the photo. Everything else
-/// falls back to `file_context`: text inlined, binaries named but not attached.
+/// A dropped image rides as a real image block, everything else falls back to the text
 fn file_opener(name: &str, path: &str) -> Value {
     if let Some(mime) = image_mime(name) {
         match std::fs::read(path) {
@@ -1787,7 +1677,7 @@ mod tests {
         assert_eq!(thinking["max_tokens"], json!(MAX_TOKENS_THINKING));
         assert_eq!(thinking["thinking"]["type"], json!("enabled"));
 
-        // Gemini takes the same knobs and still answers at its cheapest level.
+        // Gemini takes the same knobs at its cheapest level
         let mut gemini = json!({});
         tune(&mut gemini, &providers::GEMINI, false);
         assert_eq!(gemini["temperature"], json!(TEMPERATURE));
@@ -1801,9 +1691,9 @@ mod tests {
         assert!(!unavailable_recently(second));
         mark_unavailable(second);
         assert!(unavailable_recently(second));
-        // The walk starts past it instead of paying for the same refusal twice.
+        // The walk starts past it rather than paying for the same refusal twice
         assert_eq!(starting_model(provider, second), first);
-        // A name that has not refused is used exactly as asked.
+        // A name that has not refused is used as asked
         assert_eq!(starting_model(provider, first), first);
     }
 
@@ -1823,10 +1713,10 @@ mod tests {
         }
         let sent = chat.snapshot();
         assert_eq!(sent.len(), MAX_HISTORY_TURNS * 2);
-        // The cut lands on a user message, so the newest turns arrive whole.
+        // The cut lands on a user message, so the newest turns arrive whole
         assert_eq!(sent[0]["content"], json!("q2"));
         assert_eq!(sent[sent.len() - 1]["role"], json!("assistant"));
-        // A short conversation travels complete.
+        // A short conversation travels complete
         let short = Chat::default();
         short.push(json!({ "role": "user", "content": "hi" }));
         assert_eq!(short.snapshot().len(), 1);

@@ -1,4 +1,4 @@
-// What a pin hands over: its pixels, or text read out of them.
+// a pin hands over pixels, or text read out of them
 
 use std::path::Path;
 
@@ -11,8 +11,7 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 
-/// Puts text on the clipboard. The block is the clipboard's once handed over, so it is never freed
-/// here; closing the clipboard has to happen on every path.
+/// The block belongs to the clipboard once handed over, never free it here
 pub fn set_text(text: &str) -> Result<(), String> {
     let mut utf16: Vec<u16> = text.encode_utf16().collect();
     utf16.push(0);
@@ -35,7 +34,7 @@ pub fn set_text(text: &str) -> Result<(), String> {
     }
 }
 
-/// Puts the pin's picture on the clipboard as a DIB, the format a paste target expects.
+/// The pin as a DIB, the format a paste target expects
 pub fn set_image(path: &Path) -> Result<(), String> {
     let dib = dib_bits(path)?;
     unsafe {
@@ -64,8 +63,7 @@ unsafe fn copy_into(block: HGLOBAL, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// A `BITMAPINFOHEADER` and 32-bit BGRA rows, bottom-up. `snip.rs` writes RGBA, so the channels
-/// are swapped and the rows walked backwards.
+/// BITMAPINFOHEADER plus 32-bit BGRA rows bottom-up, snip writes RGBA
 fn dib_bits(path: &Path) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("could not read the pin: {e}"))?;
     let decoder = png::Decoder::new(file);
@@ -83,17 +81,17 @@ fn dib_bits(path: &Path) -> Result<Vec<u8>, String> {
     let stride = (w * 4) as usize;
 
     let mut out = Vec::with_capacity(40 + stride * h as usize);
-    out.extend_from_slice(&40u32.to_le_bytes()); // biSize
-    out.extend_from_slice(&w.to_le_bytes()); // biWidth
-    out.extend_from_slice(&h.to_le_bytes()); // biHeight, positive = bottom-up
-    out.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
-    out.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
-    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-    out.extend_from_slice(&(stride * h as usize).to_le_bytes() as &[u8]); // biSizeImage
-    out.extend_from_slice(&2835i32.to_le_bytes()); // biXPelsPerMeter
-    out.extend_from_slice(&2835i32.to_le_bytes()); // biYPelsPerMeter
-    out.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
-    out.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&w.to_le_bytes());
+    out.extend_from_slice(&h.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(stride * h as usize).to_le_bytes() as &[u8]);
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
 
     for row in (0..h).rev() {
         let start = (row as usize) * stride;

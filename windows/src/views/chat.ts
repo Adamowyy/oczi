@@ -1,5 +1,4 @@
-// Chat view, DOM port of PromptView / ChatBubble / TypingDotsView from
-// IslandViewContent.swift.
+// chat view, ported from PromptView / ChatBubble / TypingDotsView
 
 import { h, svg, clear } from "./dom";
 import { ICONS } from "./icons";
@@ -11,14 +10,10 @@ import type { ViewActions, ViewHost } from "./views";
 
 let nextId = 1;
 
-/** A turn that never comes back would leave the island thinking for ever: the dots kept
- *  going and the card could not be used again. Longer than any answer worth waiting for, and
- *  long enough not to cut a slow one short. */
+/** Longer than any answer worth waiting for, so a hung turn cannot lock the card */
 const TURN_DEADLINE_MS = 120_000;
 
-/** What a failed turn says. The backend sends a code for the cases it knows instead of a sentence,
- *  so the card can say it in its own language — the repo keeps its Polish out of Rust, and an
- *  English apology in a Polish card reads like a crash. */
+/** The backend sends a code, so the card can say it in its own language */
 const BACKEND_ERRORS: Record<string, TextKey> = {
   "oczi:quota": "chat.errQuota",
   "oczi:busy": "chat.errBusy",
@@ -32,7 +27,7 @@ function errorText(err: unknown): string {
   return key ? t(key) : raw;
 }
 
-/** Race a request against a deadline, so nothing that hangs can hold the chat. */
+/** Race a request against a deadline */
 function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = window.setTimeout(() => reject(new Error(t("chat.timeout"))), ms);
@@ -49,11 +44,10 @@ function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-/** A conversation left alone for an hour has expired and is dropped on both sides. */
+/** A conversation left alone for an hour expires on both sides */
 const SESSION_TTL_MS = 60 * 60 * 1000;
 
-/** What an empty chat shows above its bar, one line at a time, so it says what
- *  Oczi can do instead of sitting there blank. */
+/** What an empty chat shows above its bar, one line at a time */
 const HINTS: TextKey[] = [
   "hint.reminder",
   "hint.page",
@@ -62,10 +56,10 @@ const HINTS: TextKey[] = [
   "hint.terminal",
 ];
 
-/** How long one hint stays up before the next takes its place. */
+/** How long one hint stays up */
 const HINT_SWAP_MS = 4000;
 
-/** The little bit of structure the card renders: bold, inline code and lists. */
+/** The little structure the card renders: bold, inline code and lists */
 const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s<>()\[\]]+)/g;
 const BULLET = /^\s*[-*•+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,2})[.)]\s+(.*)$/;
@@ -75,7 +69,7 @@ const HEADING = /^\s{0,3}#{1,6}\s+(.*)$/;
 const RULE = /^\s{0,3}(?:[-*_]\s*){3,}$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 const FENCE = /^\s{0,3}```/;
-/** A markdown table row: `| a | b |`, with the leading and trailing pipe optional. */
+/** A table row `| a | b |`, the outer pipes optional */
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 const TABLE_SEP = /^\s*\|?[\s:|-]+\|[\s:|-]*$/;
 
@@ -91,7 +85,7 @@ function inlineParts(text: string): DocumentFragment {
     } else if (raw.startsWith("`")) {
       frag.append(h("code", { text: raw.slice(1, -1) }));
     } else {
-      // Trailing punctuation belongs to the sentence, not to the address.
+      // trailing punctuation belongs to the sentence
       const url = raw.replace(/[.,;:!?)\]]+$/, "");
       const link = h("a", { class: "reply-link", text: url });
       link.href = url;
@@ -117,8 +111,7 @@ function replyBody(content: string): HTMLElement {
     const raw = lines[i];
     let line = raw;
 
-    // ``` … ```, the model sends fenced blocks even though it was told not to.
-    // They become one monospace block instead of a wall of stray backticks.
+    // fenced blocks become one monospace block
     if (FENCE.test(line)) {
       const body: string[] = [];
       i++;
@@ -130,8 +123,7 @@ function replyBody(content: string): HTMLElement {
       continue;
     }
 
-    // A run of table rows: the card cannot show columns, so every row becomes one
-    // line of `cell, cell`. The `|---|` separator row carries no meaning.
+    // a run of table rows becomes one line of `cell, cell`, the separator carries nothing
     if (TABLE_ROW.test(line) && !TABLE_SEP.test(line)) {
       const rows: string[] = [];
       while (i < lines.length && TABLE_ROW.test(lines[i])) {
@@ -158,12 +150,12 @@ function replyBody(content: string): HTMLElement {
 
     i++;
 
-    // A horizontal rule is decoration the card has no room for.
+    // a horizontal rule is decoration the card has no room for
     if (RULE.test(line)) continue;
-    // A block quote is just emphasis, dropped with its marker.
+    // a block quote is just emphasis, dropped with its marker
     const quote = QUOTE.exec(line);
     if (quote) line = quote[1];
-    // A heading loses its hashes and reads as a bold line.
+    // a heading loses its hashes and reads as bold
     const heading = HEADING.exec(line);
     if (heading) {
       const row = h("div", { class: "reply-row reply-head" });
@@ -209,8 +201,7 @@ export function typingDots(): HTMLElement {
   );
 }
 
-/** The coloured chip showing what the question is about (a dropped file or a screenshot), with a
- *  × that puts it away again — a picture taken by mistake must not ride along with the question. */
+/** Chip for the waiting file or screenshot, with a × that puts it away */
 function contextChip(label: string, onRemove: () => void): HTMLElement {
   const chip = h("div", { class: "chip" }, h("i", { class: "chip-dot" }), h("span", { text: label }));
   const remove = h(
@@ -228,8 +219,7 @@ function contextChip(label: string, onRemove: () => void): HTMLElement {
   return chip;
 }
 
-/** Drops the attachment waiting for the next question: the picture's file goes with it, a dropped
- *  file is only forgotten — that one is the user's own document. */
+/** Drops the waiting attachment, the picture's file goes, a dropped file is forgotten */
 function dropAttachment() {
   if (State.snip) {
     State.snip = null;
@@ -256,8 +246,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     svg(ICONS.eye, 13),
   );
   snip.addEventListener("click", () => actions.snip());
-  // A fresh conversation: the old one goes away on both sides of the IPC, so the model
-  // stops seeing it either. Labelled, because a bare plus reads as "add a file".
+  // a fresh conversation drops it on both sides, a bare plus reads as add a file
   const fresh = h(
     "button",
     { class: "new-chat-btn", title: t("chat.newTip") },
@@ -265,7 +254,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     h("span", { text: t("chat.new") }),
   );
   const bar = h("div", { class: "chat-bar" }, fresh, snip, input, send);
-  /** The rotating suggestions, in the empty space above the bar. */
+  /** The rotating suggestions in the empty space */
   const hints = h("div", { class: "chat-hints" });
 
   const el = h(
@@ -281,7 +270,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
 
   let sending = false;
   let renderedCount = -1;
-  /** Which hint is up in the empty field, and since when. */
+  /** Which hint is up, and since when */
   let hint = 0;
   let hintAt = 0;
 
@@ -298,8 +287,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     input.value = "";
     sending = true;
     Sound.play("send");
-    // The mouse is nowhere near the island, it was just used to type, so the usual
-    // countdown would fold it away mid-answer. Hold it open for the whole round trip.
+    // the pointer is away but the user just typed, so hold the island open
     actions.holdOpen(0);
 
     State.chatHistory.push({ id: nextId++, role: "user", content: query });
@@ -322,7 +310,6 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
         role: "assistant",
         content: noticeKey ? `${reply.text}\n\n${t(noticeKey)}` : reply.text,
       });
-      // The picture is in the conversation now, so the chip has done its job.
       State.snip = null;
       State.stateOverride = null;
       Sound.play("finish");
@@ -333,10 +320,9 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       Sound.play("error");
     } finally {
       sending = false;
-      // Re-enable before focusing: the browser blurs a disabled input, and focus()
-      // on a still-disabled field silently does nothing.
+      // re-enable before focusing, the browser blurs a disabled input
       input.disabled = false;
-      // Hold open until the user closes it, so a long answer can be read through.
+      // hold open until the user closes it
       actions.holdOpen(0);
       State.notify();
       onHeightChange();
@@ -409,8 +395,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       }
       hints.style.display = emptyChat ? "" : "none";
       input.disabled = sending;
-      // Nothing to clear yet, so the button keeps out of the bar and takes its
-      // space with it.
+      // nothing to clear yet, so the button keeps out of the bar
       const hasSession =
         State.chatHistory.length > 0 || State.snip != null || State.droppedFile != null;
       fresh.style.display = hasSession ? "" : "none";

@@ -1,6 +1,4 @@
-// This PC, the machine Oczi runs on, read straight from Windows. No key, no
-// request, nothing leaves the computer: the one integration that works out of
-// the box. Numbers only, so the card can show them without anything to load.
+// this PC read straight from Windows, no key, no request, nothing leaves the machine
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -19,27 +17,24 @@ use windows::Win32::System::SystemInformation::{
 };
 use windows::Win32::System::Threading::{GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
-/// `GetDriveTypeW` answers this for a fixed (internal) disk. Win32 only names it
-/// in the C headers, so the number is spelled out here.
+/// `GetDriveTypeW` for a fixed disk, spelled out since Win32 names it only in C headers
 const DRIVE_FIXED: u32 = 3;
 
-/// The two totals the previous CPU sample ended on. Windows only ever hands out
-/// running totals, so the load is the difference between two calls, the first
-/// one has nothing to subtract from and reports nothing.
+/// Running totals the previous sample ended on, load is the difference between two calls
 static LAST_CPU: Mutex<Option<(u64, u64)>> = Mutex::new(None);
 
 fn ticks(t: FILETIME) -> u64 {
     ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64
 }
 
-/// 0–100 over the span since the last sample, or `None` on the very first one.
+/// 0 to 100 since the last sample, `None` on the very first one
 fn cpu_percent() -> Option<f64> {
     let mut idle = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
     unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
 
-    // Kernel time already contains the idle time, so the total is kernel + user.
+    // kernel time already contains idle, so the total is kernel + user
     let total = ticks(kernel) + ticks(user);
     let idle = ticks(idle);
 
@@ -55,7 +50,7 @@ fn cpu_percent() -> Option<f64> {
     percent.is_finite().then(|| percent.clamp(0.0, 100.0))
 }
 
-/// (total, used) physical memory in bytes.
+/// (total, used) physical memory in bytes
 fn memory() -> Option<(u64, u64)> {
     let mut status = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -65,8 +60,7 @@ fn memory() -> Option<(u64, u64)> {
     Some((status.ullTotalPhys, status.ullTotalPhys.saturating_sub(status.ullAvailPhys)))
 }
 
-/// Every fixed disk, with its free room. Removable drives, network shares and a
-/// card reader would be noise on a card three rows tall, so they are skipped.
+/// Every fixed disk with its free room, removable and network drives are skipped
 fn disks() -> Vec<Value> {
     let mut out = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
@@ -100,8 +94,7 @@ fn disks() -> Vec<Value> {
     out
 }
 
-/// (percent, on mains), both `None` on a machine without a battery, which
-/// Windows reports as 255 rather than by failing the call.
+/// (percent, on mains), both `None` without a battery, which Windows reports as 255
 fn battery() -> (Option<u8>, Option<bool>) {
     let mut status = SYSTEM_POWER_STATUS::default();
     if unsafe { GetSystemPowerStatus(&mut status) }.is_err() {
@@ -117,7 +110,7 @@ fn battery() -> (Option<u8>, Option<bool>) {
 }
 
 const IGNORED: &[&str] = &[
-    // The shell and its hosts.
+    // the shell and its hosts
     "explorer",
     "shellexperiencehost",
     "startmenuexperiencehost",
@@ -139,7 +132,7 @@ const IGNORED: &[&str] = &[
     "backgroundtaskhost",
     "phoneexperiencehost",
     "crossdeviceresourcetask",
-    // Windows' own services, session hosts and update machinery.
+    // Windows services, session hosts and update machinery
     "svchost",
     "services",
     "lsass",
@@ -162,13 +155,11 @@ const IGNORED: &[&str] = &[
     "usoclient",
     "tiworker",
     "trustedinstaller",
-    // Defender, which sits near the top on most machines and can do nothing about
-    // being there.
+    // Defender, near the top on most machines and not there by choice
     "msmpeng",
     "nissrv",
     "smartscreen",
-    // NVIDIA's driver helpers. They run on a large share of machines, sit in this
-    // list every time, and nobody closes them on purpose.
+    // NVIDIA driver helpers, present on most machines and never closed on purpose
     "nvcontainer",
     "nvdisplay.container",
     "nvidia app",
@@ -178,7 +169,7 @@ const IGNORED: &[&str] = &[
     "nvtelemetrycontainer",
     "nvprofileupdater64",
     "nvsmartmaxapp",
-    // A browser's WebView2 helpers.
+    // a browser's WebView2 helpers
     "msedgewebview2",
 ];
 
@@ -225,8 +216,7 @@ fn top_processes() -> Vec<Value> {
     let _ = unsafe { CloseHandle(snapshot) };
 
     let mut rows: Vec<(String, u64)> = totals.into_iter().filter(|(_, bytes)| *bytes > 0).collect();
-    // Sorting by name too keeps the order steady when two processes sit on the same
-    // figure, which a redraw every five seconds would otherwise shuffle.
+    // name breaks ties, a five second redraw would otherwise shuffle the order
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     rows.truncate(3);
     rows.into_iter()
@@ -239,9 +229,7 @@ fn top_processes() -> Vec<Value> {
         .collect()
 }
 
-/// What the health scan wants from the disks: how many fixed drives there are, and the letters of
-/// the ones that are nearly full. The card shows every drive; the scan only needs the worry, so
-/// the threshold is high enough that a normal machine reports nothing at all.
+/// Fixed drive count and the letters of the nearly full ones, for the health scan
 pub(crate) fn disk_health() -> (usize, Vec<String>) {
     let all = disks();
     let low = all
@@ -252,7 +240,7 @@ pub(crate) fn disk_health() -> (usize, Vec<String>) {
     (all.len(), low)
 }
 
-/// One sample of the machine, as the card's data blob.
+/// One sample of the machine, the card's data blob
 pub fn sample() -> Value {
     let mut info = SYSTEM_INFO::default();
     unsafe { GetSystemInfo(&mut info) };

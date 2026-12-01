@@ -1,4 +1,4 @@
-// The now-playing card, one pill for whatever Windows says is playing.
+// now-playing card, one pill for whatever Windows reports
 
 import { h, svg, dot } from "./dom";
 import { ICONS } from "./icons";
@@ -12,18 +12,17 @@ function data(): Record<string, unknown> {
   return (State.integrations[ID]?.data ?? {}) as Record<string, unknown>;
 }
 
-/** The pill is switched on in settings, nothing polls this otherwise. */
+/** Only polled when settings switch the pill on */
 export function musicEnabled(): boolean {
   return State.settings.activeIntegrations.includes(ID);
 }
 
-/** Something is playing right now. */
+/** Something is playing right now */
 export function musicPlaying(): boolean {
   return musicEnabled() && data().playing === true;
 }
 
-/** Everything the card draws except the position: this is what decides when the
- *  card is rebuilt, so a moving position never rebuilds it. */
+/** Everything drawn except the position, so the clock never rebuilds the card */
 export function musicKey(): string {
   const d = data();
   return [d.playing, d.status, d.title, d.artist, d.app, d.durationSecs, d.canPrev, d.canNext, d.canToggle].join("|");
@@ -35,11 +34,10 @@ function fmt(secs: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-// ── The running clock ─────────────────────────────────────────────────────────
 
 interface Live {
   el: HTMLElement;
-  /** `performance.now()` when the sample behind this card arrived. */
+  /** performance.now() when this card's sample arrived */
   at: number;
   position: number;
   duration: number;
@@ -62,8 +60,7 @@ function paint(entry: Live, position: number) {
   }
 }
 
-/** Advances every card on screen half a second at a time, and stops itself when
- *  the last one goes away, the overlay is hidden most of the day. */
+/** Advances every card twice a second, stops when the last one goes */
 function pump() {
   const now = performance.now();
   for (const entry of [...live]) {
@@ -80,7 +77,6 @@ function pump() {
   }
 }
 
-// ── The card ──────────────────────────────────────────────────────────────────
 
 export function buildMusicCard(): HTMLElement {
   const d = data();
@@ -102,8 +98,7 @@ export function buildMusicCard(): HTMLElement {
       { class: "music-btn", title: label, onclick: () => void Bridge.mediaControl(action) },
       svg(icon, 11),
     ) as HTMLButtonElement;
-    // Disabled rather than hidden: the row keeps its shape, and a player that
-    // cannot skip says so instead of pretending the button is not there.
+    // disabled not hidden, the row keeps its shape and the player says it cannot skip
     el.disabled = !enabled;
     return el;
   };
@@ -121,8 +116,7 @@ export function buildMusicCard(): HTMLElement {
   ) as HTMLButtonElement;
   toggle.disabled = d.canToggle !== true;
 
-  // One fact per line: the track on its own, then where it comes from and who it
-  // is by. Sharing a line is what cut both of them off.
+  // one fact per line, sharing one is what cut both off
   const meta = h("div", { class: "music-meta" });
   if (app) meta.append(h("span", { class: "music-app", text: app }));
   if (app && artist) meta.append(h("span", { class: "music-sep", text: "·" }));

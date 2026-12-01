@@ -1,13 +1,4 @@
-// Routines: things Oczi does by itself at a time the user named.
-//
-// A routine is a stored *intent*: a short list of tool calls the model composed when
-// it was asked ("in 10 minutes open YouTube and search for urbex history"), plus the
-// app's own clock. There is no catalogue of known routines and no script, no scheduled
-// task and no file left anywhere: the model plans the steps out of the tools it has at
-// that moment, this module keeps them and runs exactly those when the moment arrives.
-// That is what makes an arbitrary request work — "open my music for programming in an
-// hour" is only a plan the model can express, and a plan it cannot express is refused
-// while the user is still talking rather than at the hour it should have happened.
+// Routines: tool calls the model planned, stored with a time and run by this module
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,21 +10,16 @@ use tauri::{AppHandle, Emitter};
 
 use crate::reminders as rem;
 
-/// How long the scheduler may sleep between looks. A routine due sooner cuts the
-/// sleep short, so this is an upper bound, not a delay.
+/// Upper bound on the scheduler sleep; a due routine cuts it short
 const TICK: Duration = Duration::from_secs(20);
 
-/// A routine that came due while Oczi was off is *not* replayed — opening a page or
-/// launching a game three hours late is a surprise, not a promise kept. It is reported
-/// as missed instead. Anything inside this window still runs: a routine due at 20:00
-/// and an app that starts at 20:00:40 are the same thing to the user.
+/// Later than this is reported as missed, never replayed; a late launch still runs it
 const MISSED_GRACE_SECS: i64 = 120;
 
-/// A routine is a short sequence. More belongs in the chat, as work the model does now.
+/// A routine is a short sequence; more belongs in the chat
 const MAX_STEPS: usize = 4;
 
-/// The tools a step may be: the machine actions, and nothing else. A lookup is not a
-/// routine — searching the web at 20:00 and doing nothing with the result means nothing.
+/// Only machine actions; a lookup alone would do nothing the user can see
 pub const STEP_TOOLS: [&str; 5] = [
     "launch_app",
     "open_url",
@@ -44,16 +30,14 @@ pub const STEP_TOOLS: [&str; 5] = [
 
 // ── What a routine is ─────────────────────────────────────────────────────────
 
-/// One tool call, as the model planned it. `args` is passed to the tool untouched.
+/// One tool call as the model planned it; args are passed untouched
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Step {
     pub tool: String,
     pub args: Value,
 }
 
-/// What one step did, in the shape the card needs: the tool, the *name* it acted on and
-/// whether it worked. The island translates the verb and prints the name after it, so
-/// nothing here may be a sentence in any language.
+/// What one step did: the tool, the name it acted on and whether it worked
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
@@ -62,15 +46,13 @@ pub struct Outcome {
     pub ok: bool,
 }
 
-/// The result of a run, kept until the user has seen it. A report nobody read is handed
-/// over again on the next launch, which is why it lives in the file and not in the event.
+/// Result of a run, kept in the file until the user has seen it
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub outcomes: Vec<Outcome>,
-    /// Seconds past its time when the run started, for the log and the card.
     pub late_seconds: i64,
-    /// It never ran: it came due while Oczi was off, or a previous run was interrupted.
+    /// It never ran: due while Oczi was off, or a run was interrupted
     pub missed: bool,
 }
 
@@ -78,29 +60,23 @@ pub struct Report {
 #[serde(rename_all = "camelCase")]
 pub struct Routine {
     pub id: u64,
-    /// A short name the model wrote in the user's language, shown as the card's title.
+    /// Short name the model wrote, shown as the card title
     pub label: String,
-    /// Local wall-clock seconds when it is next due.
     pub at: i64,
     pub created: i64,
-    /// Absent for a one-off. A repeating routine runs again at the same clock time,
-    /// and only its report is answered.
+    /// Absent for a one-off; a repeating routine runs at the same clock time again
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<rem::Repeat>,
     pub steps: Vec<Step>,
-    /// The moment the current run was due. Kept separately because a repeating routine's
-    /// `at` has already moved to the next occurrence by the time anything is reported.
+    /// Due time of this run; a repeating routine at already points past it
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<i64>,
-    /// It is being run right now. Persisted *before* the first step, so a crash or a kill
-    /// in the middle of a run cannot make the same routine run twice on the next launch.
+    /// Persisted before the first step, so a crash cannot run the same routine twice
     #[serde(default)]
     pub running: bool,
-    /// The last result, while nobody has clicked OK on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<Report>,
-    /// That report has been put on screen at least once, for the model's own reading of
-    /// the list. A report that was never shown is shown by `ready()` instead.
+    /// The report has been on screen at least once; ready() shows one that was not
     #[serde(default)]
     pub shown: bool,
 }
@@ -111,8 +87,7 @@ fn path() -> PathBuf {
     crate::settings::config_dir().join("routines.json")
 }
 
-/// An unreadable file is treated as an empty one: a routine must never be the reason
-/// the app cannot start, and the bad file is left on the disk untouched.
+/// An unreadable file counts as empty; a bad file must never block startup
 fn load() -> Vec<Routine> {
     match std::fs::read(path()) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
@@ -130,7 +105,6 @@ fn save(list: &[Routine]) -> Result<(), String> {
     std::fs::write(path(), json).map_err(|e| e.to_string())
 }
 
-/// Everything scheduled, soonest first.
 pub fn all() -> Vec<Routine> {
     let mut list = load();
     list.sort_by_key(|r| r.at);
@@ -154,7 +128,7 @@ pub fn add(
     let id = list.iter().map(|r| r.id).max().unwrap_or(0) + 1;
     let routine = Routine {
         id,
-        // The card's title: long text is clipped rather than helpful.
+        // Card title: long text gets clipped
         label: label.chars().take(120).collect(),
         at,
         created: rem::now_local(),
@@ -170,7 +144,7 @@ pub fn add(
     Ok(routine)
 }
 
-/// Takes a routine off the list for good. This is the model's `cancel_routine`.
+/// Takes a routine off the list; the model cancel_routine
 pub fn remove(id: u64) -> Result<bool, String> {
     let mut list = load();
     let before = list.len();
@@ -182,8 +156,7 @@ pub fn remove(id: u64) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The report has been read. A one-off is finished and leaves the list; a repeating one
-/// keeps its place and loses only the report — its next occurrence is already set.
+/// Report read: a one-off leaves, a repeating one keeps its place and next time
 pub fn answered(id: u64) -> Result<bool, String> {
     let mut list = load();
     let Some(pos) = list.iter().position(|r| r.id == id) else {
@@ -200,8 +173,7 @@ pub fn answered(id: u64) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The list as the model reads it back: what is set, what the steps are, and how the
-/// last run went — a routine that opened nothing is a question the user will ask.
+/// The list as the model reads it: what is set, the steps and the last run
 pub fn describe() -> String {
     let list = all();
     if list.is_empty() {
@@ -233,9 +205,7 @@ pub fn describe() -> String {
 
 // ── Reading a plan ────────────────────────────────────────────────────────────
 
-/// The `steps` the model sent, checked before anything is stored. A plan that cannot run
-/// is refused here, while the model can still fix it or say so — never at the moment the
-/// user is waiting for it to happen.
+/// Validates planned steps before storing: refuse while the model can still fix it
 pub fn parse_steps(raw: Option<&Value>, terminal: bool) -> Result<Vec<Step>, String> {
     let Some(raw) = raw else {
         return Err("Brak kroków — podaj „steps”.".to_string());
@@ -250,9 +220,7 @@ pub fn parse_steps(raw: Option<&Value>, terminal: bool) -> Result<Vec<Step>, Str
             "Maksymalnie {MAX_STEPS} kroki w jednej rutynie — więcej zrób w rozmowie teraz."
         ));
     }
-    // Every step is a machine action, so with terminal access off there is nothing this
-    // could be made of. Saying it as an error is what makes the model tell the user
-    // instead of promising a routine that can never run.
+    // With terminal access off there is no machine action this plan could be made of
     if !terminal {
         return Err(
             "Dostęp do terminala jest wyłączony w ustawieniach, więc nie mogę zaplanować żadnego kroku — powiedz użytkownikowi, żeby go włączył."
@@ -265,8 +233,7 @@ pub fn parse_steps(raw: Option<&Value>, terminal: bool) -> Result<Vec<Step>, Str
     Ok(steps)
 }
 
-/// One step, against the tool it names. The arguments are the ones that tool documents,
-/// so a plan the model wrote half-heartedly is caught here and not at the hour.
+/// Checks one step against the tool it names, so a bad plan fails here, not at the hour
 fn check_step(step: &Step) -> Result<(), String> {
     if !STEP_TOOLS.contains(&step.tool.as_str()) {
         return Err(format!(
@@ -312,8 +279,7 @@ fn check_step(step: &Step) -> Result<(), String> {
             }
         }
         "kill_process" => {
-            // The same check the tool itself makes, so a name that would be refused at
-            // the hour is refused while the user is still talking.
+            // Same check the tool makes, so a name refused at the hour is refused now
             crate::shell::image_name(&field("name"))?;
         }
         _ => {}
@@ -321,9 +287,7 @@ fn check_step(step: &Step) -> Result<(), String> {
     Ok(())
 }
 
-/// What a step acted on, short enough for one line of the card: a program, a host, the
-/// first words of a command, a process. The card prints it after a translated verb, so
-/// this has to be a name and never a sentence.
+/// What a step acted on, short enough for one card line: a program, host or process
 fn short_arg(tool: &str, args: &Value) -> String {
     let text = match tool {
         "launch_app" => args
@@ -332,15 +296,14 @@ fn short_arg(tool: &str, args: &Value) -> String {
             .and_then(Value::as_str)
             .unwrap_or(""),
         "open_url" => args.get("url").and_then(Value::as_str).unwrap_or(""),
-        // What was asked for, not what it turned out to be: the title is only known once the
-        // search is done, and this is read before the step runs.
+        // The query, not the resolved title: the title is only known after the step runs
         "play_video" => args.get("query").and_then(Value::as_str).unwrap_or(""),
         "run_terminal" => args.get("command").and_then(Value::as_str).unwrap_or(""),
         "kill_process" => args.get("name").and_then(Value::as_str).unwrap_or(""),
         _ => "",
     };
     let text = text.trim();
-    // An address is a query string nobody reads on a card: the host is the name.
+    // On a card an address is unreadable; the host is the name
     let text = if tool == "open_url" {
         host_of(text)
     } else {
@@ -361,13 +324,12 @@ fn host_of(url: &str) -> String {
 
 // ── Firing ────────────────────────────────────────────────────────────────────
 
-/// The card Rust hands to the island when a routine has run.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Fired {
     id: u64,
     label: String,
-    /// The time it was due, formatted: the card does no calendar arithmetic.
+    /// Due time, formatted: the card does no calendar arithmetic
     at_text: String,
     late_seconds: i64,
     missed: bool,
@@ -381,7 +343,6 @@ static LISTENING: AtomicBool = AtomicBool::new(false);
 /// What the clock says about one routine.
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
-    /// Due, and close enough to its time to run.
     Run,
     /// Due long ago, or interrupted by a crash: reported, never replayed.
     Missed,
@@ -389,8 +350,7 @@ enum Decision {
 }
 
 fn decide(r: &Routine, now: i64) -> Decision {
-    // Already run, and its report is still waiting to be read. Without this a one-off
-    // would run again on every pass, because its `at` stays in the past while it waits.
+    // Without this a one-off would run on every pass while its report waits
     if r.report.is_some() {
         return Decision::NotYet;
     }
@@ -406,7 +366,6 @@ fn decide(r: &Routine, now: i64) -> Decision {
     Decision::Run
 }
 
-/// Seconds until the next routine is due, if there is one.
 fn next_in(now: i64) -> Option<i64> {
     all()
         .into_iter()
@@ -415,15 +374,7 @@ fn next_in(now: i64) -> Option<i64> {
         .min()
 }
 
-/// What happens to the reports already in the file at the start of a run. Pure, so the rule is
-/// testable without an app: returns whether the list changed.
-///
-/// A report the user never answered is handed over again **only if it never reached the
-/// screen** — a crash or a kill between writing it and showing it. One that *was* shown has
-/// been read or put away, like a notification the user folded, and must not come back on every
-/// launch: that is how an old routine ends up looking like Oczi remembering something nobody
-/// asked for. A one-off is then finished for good and leaves the list; a repeating one keeps
-/// its place and loses only the report.
+/// Re-hand only reports that never reached the screen; a shown one was folded, not lost
 fn settle_reports(list: &mut Vec<Routine>, log: &mut dyn FnMut(String)) -> bool {
     let before = list.len();
     list.retain(|r| !(r.report.is_some() && r.shown && r.repeat.is_none()));
@@ -443,15 +394,13 @@ fn settle_reports(list: &mut Vec<Routine>, log: &mut dyn FnMut(String)) -> bool 
     changed
 }
 
-/// The island has its listener wired: hand it every report that never reached the screen — a
-/// run interrupted by a crash, or a card lost to a restart — and let the loop start looking.
+/// Hands the island every report that never reached the screen, then the loop starts
 pub fn ready(app: &AppHandle) {
     LISTENING.store(true, Ordering::Relaxed);
     let now = rem::now_local();
     let mut list = load();
     let mut changed = false;
-    // A run a crash interrupted is decided here: never replayed, because half of it may
-    // already have happened.
+    // A run a crash interrupted is reported, never replayed: half of it may have happened
     for r in list.iter_mut() {
         if r.running {
             r.running = false;
@@ -478,14 +427,11 @@ pub fn ready(app: &AppHandle) {
     }
 }
 
-/// Watches the file and runs whatever is due. Started from `lib.rs` next to the other
-/// pollers. The steps themselves run whether or not the island is listening — the work is
-/// the promise — while the card waits for the listener: see `show`.
+/// Polls the file and runs what is due; started from lib.rs. Steps run without a listener
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             let wait = match next_in(rem::now_local()) {
-                // Due now, or already: look again in a second.
                 Some(0) => 1,
                 Some(secs) => secs.min(TICK.as_secs() as i64),
                 None => TICK.as_secs() as i64,
@@ -514,8 +460,6 @@ fn fire(app: &AppHandle) {
                 });
                 r.due = Some(r.at);
                 r.shown = false;
-                // A repeating routine keeps its place: the next occurrence is tomorrow,
-                // not a moment that has already gone.
                 if let Some(repeat) = r.repeat {
                     r.at = rem::next_after(r.at, repeat, now);
                 }
@@ -548,8 +492,7 @@ fn fire(app: &AppHandle) {
     }
 }
 
-/// Runs a routine on the spot, without waiting for its time. The card reports it like any
-/// other run, so nothing happens silently.
+/// Runs a routine now; the card reports it like any other run
 pub fn run_now(app: &AppHandle, id: u64) -> Result<(), String> {
     let mut list = load();
     let Some(pos) = list.iter().position(|r| r.id == id) else {
@@ -569,8 +512,7 @@ pub fn run_now(app: &AppHandle, id: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// The steps, off the runtime's own threads: opening a program and running a command is
-/// real work that would otherwise hold a worker for as long as the command takes.
+/// Steps run off the runtime threads: a command can take as long as it takes
 fn execute(app: AppHandle, r: Routine, due: i64, now: i64) {
     crate::log::line(format!(
         "routine {} running: {} ({} steps, due {}, {}s late)",
@@ -604,10 +546,7 @@ fn execute(app: AppHandle, r: Routine, due: i64, now: i64) {
     });
 }
 
-/// One step after another; a step that fails does not stop the rest, because a routine
-/// that opened two of three things is a result the user wants to hear about. Every step
-/// is honoured whatever the switches say *now*: it was planned with them on and the user
-/// agreed to the plan by asking for it.
+/// A failing step does not stop the rest; switches are honoured as they were at plan time
 fn run_steps(steps: Vec<Step>) -> Vec<Outcome> {
     let mut out = Vec::new();
     for step in steps {
@@ -626,12 +565,11 @@ fn run_steps(steps: Vec<Step>) -> Vec<Outcome> {
     out
 }
 
-/// Writes the report into the file and puts it on screen. The file first: a card that
-/// cannot be shown is still there on the next launch.
+/// Writes the report first, then shows it: a card that cannot show is still on disk
 fn finish(app: &AppHandle, id: u64, report: Report) {
     let mut list = load();
     let Some(rec) = list.iter_mut().find(|r| r.id == id) else {
-        // Cancelled while it was running. The work happened; there is nobody to tell.
+        // Cancelled while it ran: the work happened, nobody to tell
         crate::log::line(format!("routine {id} finished but is no longer on the list"));
         return;
     };
@@ -645,9 +583,7 @@ fn finish(app: &AppHandle, id: u64, report: Report) {
     show(app, &routine);
 }
 
-/// Puts a report on the island, if the island can hear it. A report that cannot be shown
-/// stays unread in the file and is handed over by `ready()` on the next launch — the one
-/// failure nobody would ever notice otherwise.
+/// Shows a report if the island is listening; otherwise ready() hands it over next launch
 fn show(app: &AppHandle, r: &Routine) {
     let Some(rep) = &r.report else {
         return;
@@ -722,8 +658,7 @@ mod tests {
 
     #[test]
     fn a_step_the_app_cannot_run_is_turned_down_while_the_user_is_still_there() {
-        // A tool that is not a machine action: a routine that only looks something up
-        // would do nothing the user could see.
+        // A lookup is not a routine: nothing the user could see
         let bad = plan(vec![step("web_search", json!({ "query": "urbex" }))]);
         let err = parse_steps(Some(&bad), true).unwrap_err();
         assert!(err.contains("web_search"), "{err}");
@@ -822,8 +757,7 @@ mod tests {
         // Ten minutes late: Oczi was off, and opening a page now is a surprise.
         assert_eq!(decide(&base, 1_600), Decision::Missed);
 
-        // A report nobody has read holds the routine where it is: a one-off's `at` stays
-        // in the past while it waits, and it must not run again on the next pass.
+        // An unread report holds the routine: a one-off at stays past while it waits
         let waiting = Routine {
             report: Some(Report {
                 outcomes: Vec::new(),
@@ -846,8 +780,7 @@ mod tests {
     fn a_repeating_routine_keeps_its_place_after_it_has_run() {
         let daily = rem::Repeat::Daily;
         let base = 20_000i64;
-        // The next occurrence is a day later, at the same clock time — the same rule the
-        // reminders use, which is why it is called rather than written again here.
+        // Same next-occurrence rule as reminders, hence the call
         assert_eq!(rem::next_after(base, daily, base), base + 86_400);
         assert!(rem::next_after(base, daily, base + 3 * 86_400) > base + 3 * 86_400);
     }
@@ -877,28 +810,24 @@ mod tests {
             shown,
         };
 
-        // A one-off whose report reached the card and was put away is finished: off the list,
-        // so it cannot look like a routine remembered from a previous session.
+        // Report shown and put away: a one-off is finished and leaves the list
         let mut list = vec![base(1, None, true)];
         assert!(settle_reports(&mut list, &mut |_| {}));
         assert!(list.is_empty());
 
-        // One whose report never reached the screen (a crash between the two, or a shutdown
-        // before the island listened) is kept, so its card still gets shown.
+        // Report never reached the screen: keep it so its card still gets shown
         let mut list = vec![base(2, None, false)];
         assert!(!settle_reports(&mut list, &mut |_| {}));
         assert_eq!(list.len(), 1);
         assert!(list[0].report.is_some());
 
-        // A repeating routine keeps its place and loses only the report: its next occurrence
-        // is what matters, and the old result is news that has been read.
+        // A repeating routine keeps its place; only the read report goes
         let mut list = vec![base(3, Some(rem::Repeat::Daily), true)];
         assert!(settle_reports(&mut list, &mut |_| {}));
         assert_eq!(list.len(), 1);
         assert!(list[0].report.is_none());
         assert_eq!(list[0].repeat, Some(rem::Repeat::Daily));
 
-        // A routine with no report at all is not touched, and nothing is written back.
         let mut list = vec![Routine {
             report: None,
             shown: false,

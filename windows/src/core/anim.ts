@@ -1,5 +1,4 @@
-// Easing + spring helpers. Ease.* mirrors BotEngine.swift's `enum Ease`.
-// Spring mirrors SwiftUI `.spring(response:dampingFraction:)` so motion matches the macOS app.
+// easing and spring helpers, matched to the macOS app's curves
 
 export const Ease = {
   out: (t: number) => 1 - Math.pow(1 - t, 3),
@@ -19,12 +18,11 @@ export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 export const seg = (t: number, a: number, b: number) => clamp((t - a) / (b - a), 0, 1);
 
-/** cubic-bezier(x1,y1,x2,y2) — used for the 340 ms close curve (.45,0,.2,1). */
+/** CSS cubic-bezier easing, x in 0..1 */
 export function cubicBezier(x1: number, y1: number, x2: number, y2: number): EaseFn {
   const cx = (t: number) => ((1 - t) ** 2 * 3 * t * x1) + (3 * (1 - t) * t * t * x2) + t ** 3;
   const cy = (t: number) => ((1 - t) ** 2 * 3 * t * y1) + (3 * (1 - t) * t * t * y2) + t ** 3;
   return (x) => {
-    // Newton-ish bisection on x — 12 iterations is plenty at 60 fps.
     let lo = 0;
     let hi = 1;
     let t = x;
@@ -40,8 +38,7 @@ export function cubicBezier(x1: number, y1: number, x2: number, y2: number): Eas
 
 export const closeCurve = cubicBezier(0.45, 0, 0.2, 1);
 
-/** SwiftUI-equivalent spring: ω₀ = 2π / response, ζ = dampingFraction.
- *  Sub-stepped per frame so a dropped frame never destabilises it. */
+/** SwiftUI spring equivalent, sub-stepped so a dropped frame stays stable */
 export class Spring {
   value: number;
   target: number;
@@ -72,8 +69,7 @@ export class Spring {
   }
 
   step(dt: number) {
-    // A spring only integrates forwards: stepped backwards it gains energy instead of
-    // losing it. A non-step is ignored, a long one is cut to a tenth of a second.
+    // integrate forwards only, a long step is cut to 0.1 s
     if (!Number.isFinite(dt) || dt <= 0) return;
     dt = Math.min(dt, 0.1);
     const steps = Math.max(1, Math.ceil(dt / (1 / 240)));
@@ -88,7 +84,7 @@ export class Spring {
   }
 }
 
-/** openSpring when growing, closeEase 340 ms when shrinking — same as IslandContainer. */
+/** Spring when growing, closeCurve when shrinking, as IslandContainer */
 export class Tracked {
   private spring: Spring;
   private curveFrom = 0;
@@ -114,14 +110,13 @@ export class Tracked {
     this.mode = "idle";
   }
 
-  /** Spring to `v` (open / grow). */
   springTo(v: number, response = 0.5, damping = 0.72) {
     this.spring.configure(response, damping);
     this.spring.target = v;
     this.mode = "spring";
   }
 
-  /** Timed curve to `v` (close / shrink), no overshoot. */
+  /** Timed curve to `v`, no overshoot */
   curveTowards(v: number, durationMs = 340, now = performance.now()) {
     this.curveFrom = this.spring.value;
     this.curveTo = v;

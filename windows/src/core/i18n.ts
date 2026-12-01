@@ -197,7 +197,7 @@ const EN = {
   "health.fixDisable": "Switch off",
   "health.repairAsk": "Try to fix what the health scan found: {}. Tell me first what you are going to do, and ask before changing anything.",
   "health.repair": "Try to fix it",
-  // What a crash likely means — the second line under a finding, naming the culprit.
+  // Second line under a finding, naming the culprit.
   "health.cause.bugcheck.0x9f": "a driver did not come back from sleep or shutdown",
   "health.cause.bugcheck.0x124": "hardware error — CPU, RAM or motherboard",
   "health.cause.bugcheck.0x101": "a CPU core stopped responding — overheating or an unstable clock",
@@ -258,8 +258,7 @@ const EN = {
   "debloat.tabClean": "Cleanup",
   "debloat.back": "Back",
   "watch.keepWorking": "You can keep working, the watch ends by itself.",
-  // Game Bar and Game DVR: the overlay and the capture behind it. One card, two levels — the
-  // user's own switches and the machine policy that needs an administrator.
+  // Game Bar and Game DVR: overlay and capture, switches and policy.
   "debloat.games": "Gaming",
   "debloat.gamesHint": "The overlay Windows puts over a game, and the recording it keeps behind one.",
   "game.bar": "Xbox Game Bar",
@@ -770,7 +769,7 @@ const PL: Record<TextKey, string> = {
   "health.fixDisable": "Wyłącz",
   "health.repairAsk": "Spróbuj naprawić to, co znalazł skan zdrowia: {}. Najpierw powiedz, co zamierzasz zrobić, i pytaj przed każdą zmianą.",
   "health.repair": "Spróbuj naprawić",
-  // Co prawdopodobnie znaczy awaria — druga linia pod znaleziskiem, wskazująca winowajcę.
+  // Druga linia pod znaleziskiem, wskazuje winowajcę.
   "health.cause.bugcheck.0x9f": "sterownik nie wrócił ze snu albo zamykania",
   "health.cause.bugcheck.0x124": "błąd sprzętu — CPU, RAM albo płyta",
   "health.cause.bugcheck.0x101": "rdzeń procesora przestał odpowiadać — przegrzewanie albo niestabilne taktowanie",
@@ -831,8 +830,7 @@ const PL: Record<TextKey, string> = {
   "debloat.tabClean": "Sprzątanie",
   "debloat.back": "Wstecz",
   "watch.keepWorking": "Możesz normalnie pracować, obserwacja kończy się sama.",
-  // Game Bar i Game DVR: nakładka i nagrywanie za nią. Jedna karta, dwa poziomy — własne
-  // przełączniki i polityka maszyny, która wymaga administratora.
+  // Game Bar i Game DVR: nakładka i nagrywanie, przełączniki i polityka.
   "debloat.games": "Gry",
   "debloat.gamesHint": "Nakładka, którą Windows kładzie na grę, i nagrywanie, które prowadzi za nią.",
   "game.bar": "Xbox Game Bar",

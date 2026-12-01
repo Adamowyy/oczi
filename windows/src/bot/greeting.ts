@@ -1,15 +1,10 @@
-// The launch greeting: the island grows, the character pops in, four mini bars
-// appear. Laid out in the same 640×150 reference space as before.
+// the launch greeting: island grows, the character pops in, four mini bars appear
 
 import { Sound } from "../core/sound";
 import { COMPACT_W, NOTCH_H, NOTCH_W } from "../core/layout";
 import { OCZI } from "./skin";
 
-// ── Timing ────────────────────────────────────────────────────────────────────
-// A splash, not a film: the card rushes out, Oczi hops once and waves, and the island
-// is on the main screen in about a second and a third. The beats are the ones from
-// greeting-v2.html, pulled tight — the long hold in the middle of that timeline was
-// what made the launch feel like it had stalled.
+// a splash, not a film, the island is on the main screen in about a second and a third
 
 const T = {
   grow: 0.3,
@@ -38,7 +33,6 @@ const T = {
 
 export const GREETING_END = T.end;
 
-// ── Geometry (640×150) ────────────────────────────────────────────────────────
 
 const C0 = { x: 320, y: 90 };
 const HB = 58;
@@ -51,7 +45,6 @@ const CARD_R = 20;
 const SMALL_W = COMPACT_W;
 const SMALL_H = NOTCH_H;
 
-// ── Easing ────────────────────────────────────────────────────────────────────
 
 const E = {
   out: (t: number) => 1 - Math.pow(1 - t, 3),
@@ -68,7 +61,6 @@ const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const seg = (t: number, a: number, b: number) => clamp((t - a) / (b - a), 0, 1);
 
-// ── Pose ──────────────────────────────────────────────────────────────────────
 
 type EyeType = "dot" | "happy" | "content";
 
@@ -78,7 +70,7 @@ interface Pose {
   lookX: number; lookY: number;
   badge: number; tint: number; halo: number; minis: number; fx: number;
   header: number; card: number;
-  /** The waving hand: how far up it is (0 = not there) and its swing. */
+  /** The waving hand, how far up it is (0 = not there) and its swing */
   waveAmp: number; waveAngle: number;
   iw: number; ih: number;
 }
@@ -126,8 +118,7 @@ function greetPose(t: number): Pose {
   };
   const open = Math.min(blink(0.58), blink(T.blink2));
 
-  // The hand: up with the hop, three quick swings, down before the card folds. The swing is
-  // scaled by how far the hand is up, so it never twitches on its way in or out.
+  // the swing is scaled by how far the hand is up, so it never twitches
   const waveAmp = seg(t, T.wave0, T.wave0 + 0.06) * (1 - seg(t, T.wave1 - 0.1, T.wave1));
   const waveAngle = Math.sin((t - T.wave0) * Math.PI * 2 * 3.2) * 0.8 * waveAmp;
 
@@ -206,7 +197,7 @@ function pose(t: number, tc: number): Pose {
   return p;
 }
 
-// ── Particles (seeded LCG, seed = 7, identical sequence to the Swift version) ──
+// particles from a seeded LCG, seed 7, the same sequence as the Swift version
 
 interface RingDot { a: number; j: number; s: number; al: number }
 interface Ring { t0: number; dots: RingDot[] }
@@ -238,7 +229,6 @@ const PARTICLES = (() => {
   return { rings, streaks };
 })();
 
-// ── Drawing ───────────────────────────────────────────────────────────────────
 
 function rr(x: CanvasRenderingContext2D, X: number, Y: number, W: number, H: number, R: number) {
   const r = Math.max(0, Math.min(R, W / 2, H / 2));
@@ -251,7 +241,7 @@ function rr(x: CanvasRenderingContext2D, X: number, Y: number, W: number, H: num
   x.closePath();
 }
 
-/** The skin's outline, stretched to hw × hh so the layout maths stays as it was. */
+/** The skin's outline, stretched to hw × hh */
 function bodyPath(hw: number, hh: number): Path2D {
   const [BX, BY] = OCZI.extents(0);
   const steps = 96;
@@ -283,7 +273,7 @@ function skinFill(
   x.restore();
 }
 
-/** Four-point star, for the shards. */
+/** Four-point star, for the shards */
 function star4(x: CanvasRenderingContext2D, ro: number, ri: number) {
   x.beginPath();
   for (let i = 0; i < 10; i++) {
@@ -294,7 +284,7 @@ function star4(x: CanvasRenderingContext2D, ro: number, ri: number) {
   x.closePath();
 }
 
-/** Oczi's shards, in place of a wave. */
+/** Oczi's shards, in place of a wave */
 function drawShards(x: CanvasRenderingContext2D, hh: number, p: Pose) {
   const t = performance.now() / 1000;
   const R = hh / OCZI.extents(0)[1];
@@ -312,14 +302,11 @@ function drawShards(x: CanvasRenderingContext2D, hh: number, p: Pose) {
   }
 }
 
-/** A big, simple paw that waves beside the body: one round shape with three little fingers,
- *  held clear of the silhouette so it never reads as a bump on the body. Pivoted at the wrist
- *  so the swing looks like a wave, with a soft shadow lifting it off the card. */
+/** A paw held clear of the silhouette, pivoted at the wrist so it waves */
 function drawHand(x: CanvasRenderingContext2D, hh: number, p: Pose) {
   if (p.waveAmp <= 0.01) return;
   const R = hh / OCZI.extents(0)[1];
   const hw = hh * ASP;
-  // Over half the body tall, and a finger's width away from it.
   const gap = R * 0.26;
   const px = hw + gap + R * 0.34;
   const py = -hh * 0.2;
@@ -336,7 +323,6 @@ function drawHand(x: CanvasRenderingContext2D, hh: number, p: Pose) {
   g.addColorStop(1, css(OCZI.bottom));
   x.fillStyle = g;
 
-  // One round paw with three small fingers on top — nothing to read, nothing to get wrong.
   x.beginPath();
   x.arc(0, -R * 0.38, R * 0.38, 0, Math.PI * 2);
   x.fill();
@@ -357,7 +343,7 @@ function drawOczi(x: CanvasRenderingContext2D, p: Pose) {
   const hw = hh * ASP;
   if (hh <= 0.4) return;
 
-  // Soft accent aura, two passes.
+  // soft accent aura, two passes
   if (p.halo > 0) {
     for (const [R, alpha] of [[hw * 2.6, 0.18], [hw * 4.2, 0.07]] as const) {
       const g = x.createRadialGradient(p.x, p.y, 0, p.x, p.y, R);
@@ -391,7 +377,6 @@ function drawOczi(x: CanvasRenderingContext2D, p: Pose) {
     x.restore();
   }
 
-  // Eyes, sized and spaced by the skin.
   x.save();
   x.clip(body);
   x.fillStyle = OCZI.ink;
@@ -427,10 +412,9 @@ function drawOczi(x: CanvasRenderingContext2D, p: Pose) {
   }
   x.restore();
 
-  // Waving hand, in the body's own transformed space so the hop and tilt carry it along.
+  // waving hand in the body's transformed space, so the hop and tilt carry it
   drawHand(x, hh, p);
 
-  // Activity badge
   if (p.badge > 0.01) {
     const br = hh * 0.3;
     x.save();
@@ -503,17 +487,14 @@ function drawMinis(x: CanvasRenderingContext2D, alpha: number) {
   });
 }
 
-// ── Controller ────────────────────────────────────────────────────────────────
 
-/** Runs the greeting animation on its own canvas. `onComplete` fires once at
- *  T.end, or right after the collapse when interrupted. */
+/** Runs the greeting on its own canvas, `onComplete` fires at T.end or on interrupt */
 export class Greeting {
   private startMs = 0;
   private tc = Number.POSITIVE_INFINITY;
   private fired = false;
   private timers: number[] = [];
-  /** The deadline that survives an interrupt: a greeting whose timers were cancelled and
-   *  whose canvas stopped being drawn still has to end, or the splash becomes the screen. */
+  /** Survives an interrupt, a greeting whose timers were cancelled still has to end */
   private deadline: number | null = null;
 
   onComplete: (() => void) | null = null;
@@ -531,12 +512,12 @@ export class Greeting {
     this.deadline = window.setTimeout(() => this.fire(), (T.end + 0.6) * 1000);
   }
 
-  /** Mouse entered the island during the greeting — hold it open. */
+  /** Mouse entered during the greeting, hold it open */
   hover() {
     if (this.tc >= T.autoLeave) this.tc = Number.POSITIVE_INFINITY;
   }
 
-  /** Mouse left — collapse from now. */
+  /** Mouse left, collapse from now */
   interrupt() {
     const t = (performance.now() - this.startMs) / 1000;
     if (!Number.isFinite(this.tc) || this.tc > t) this.tc = t;
@@ -569,9 +550,7 @@ export class Greeting {
 
   draw(x: CanvasRenderingContext2D) {
     const t = this.elapsed;
-    // The animation ending is what ends the greeting, whether or not the hover countdown is
-    // still running: an interrupted greeting has its timers cancelled, and waiting for a
-    // countdown that no longer exists left it on screen for good.
+    // the animation ending is what ends the greeting, not the hover countdown
     if (!this.fired && t >= T.end) this.fire();
 
     const p = pose(t, this.tc);

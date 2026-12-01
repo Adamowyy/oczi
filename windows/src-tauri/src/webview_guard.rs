@@ -1,5 +1,4 @@
-// Watches the WebView2 processes Oczi owns: a crash inside the runtime is logged
-// and the app restarted, since one environment serves every window (lib.rs).
+// watches the WebView2 processes, a runtime crash is logged and the app restarted
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,9 +30,7 @@ use windows_core_062::{Interface, PWSTR};
 
 use crate::{island, log, settings};
 
-/// The island is the window the user is looking at; the other windows share its
-/// environment and go blank together with it. They attach themselves as they are built —
-/// one of them is built only when it is first opened, see lib.rs.
+/// The island's environment serves every window, so one crash blanks them all
 const WATCHED: [&'static str; 1] = [island::WINDOW_LABEL];
 
 /// How often the app may restart itself before it stops trying, and over how
@@ -55,11 +52,7 @@ pub fn watch(app: &AppHandle) {
 }
 
 /// Turns off the webview's own right-click menu ("Print", "Reload", "Inspect"). Oczi draws
-/// cards, not pages in a browser, and a stray right click used to drop a Print/Reload menu
-/// over the thing being read. WebView2 keeps this per webview even though every window shares
-/// one environment, so every window this app builds has to pass through here. No "already
-/// done" flag: the call is cheap, and a webview still booting when the first attempt runs
-/// would otherwise keep the menu for the whole session.
+/// cards, not pages in a browser, and WebView2 keeps this per webview
 pub(crate) fn quiet_context_menu(app: &AppHandle, label: &str) {
     let Some(window) = app.get_webview_window(label) else {
         log::line(format!("webview  {label}: no window, right-click menu untouched"));
@@ -92,8 +85,7 @@ pub(crate) fn quiet_context_menu(app: &AppHandle, label: &str) {
     }
 }
 
-/// A window that is built again must not register a second handler: the old one dies with the
-/// webview it was attached to, and nothing here would ever release it.
+/// A window built again must not register a second handler
 fn claimed(label: &'static str) -> bool {
     static SEEN: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
     let mut seen = SEEN
@@ -120,7 +112,7 @@ pub(crate) fn attach(app: &AppHandle, label: &'static str) {
     let name = label.to_string();
     // A second, owned copy: the handler's closure moves `name`, the log lines above it need one.
     let in_closure = name.clone();
-    // Runs on the main thread, inside the COM apartment the webview was created in.
+    // runs on the main thread, inside the webview's COM apartment
     let result = window.with_webview(move |platform| {
         let controller = platform.controller();
         let core = match unsafe { controller.CoreWebView2() } {
@@ -146,8 +138,7 @@ pub(crate) fn attach(app: &AppHandle, label: &'static str) {
 
         let mut token = 0i64;
         match unsafe { core.add_ProcessFailed(&handler, &mut token) } {
-            // The runtime holds only a COM reference, so leak ours: it must live as
-            // long as the webview does.
+            // the runtime holds only a COM reference, so leak ours
             Ok(()) => std::mem::forget(handler),
             Err(err) => log::line(format!("webview  {in_closure}: not watched — {err}")),
         }
@@ -157,9 +148,7 @@ pub(crate) fn attach(app: &AppHandle, label: &'static str) {
     }
 }
 
-/// The version of the WebView2 runtime serving this app: worth a log line,
-/// because a crash on a runtime that arrived minutes earlier is a different
-/// story from a crash on one that has been in place for months.
+/// The WebView2 version serving the app, worth a log line
 fn runtime_version(platform: &PlatformWebview) -> String {
     let environment = platform.environment();
     let mut version = PWSTR::null();
@@ -169,15 +158,12 @@ fn runtime_version(platform: &PlatformWebview) -> String {
     }
 }
 
-/// One ProcessFailed notification: record it, then decide whether the island can
-/// carry on as it is.
+/// One ProcessFailed notification, recorded before deciding
 fn failed(app: &AppHandle, label: &str, args: &ICoreWebView2ProcessFailedEventArgs) {
     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
     let _ = unsafe { args.ProcessFailedKind(&mut kind) };
 
-    // The reason and the exit code arrived with the second revision of the args
-    // interface, the failed module's name with the third; on a runtime too old
-    // for them the cast fails and the line simply carries less.
+    // the reason and exit code need args revision 2, the module name 3
     let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
     let mut exit_code = 0i32;
     let mut module = String::new();
@@ -209,8 +195,7 @@ fn failed(app: &AppHandle, label: &str, args: &ICoreWebView2ProcessFailedEventAr
     recover(app);
 }
 
-/// Failures the runtime repairs on its own (worker processes it restarts without
-/// disturbing the page); everything else leaves a dead or error-page window.
+/// Failures the runtime repairs on its own, the rest leave a dead window
 fn webview2_recovers(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> bool {
     matches!(
         kind,
@@ -222,7 +207,7 @@ fn webview2_recovers(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> bool {
     )
 }
 
-/// Start Oczi again, unless it has already been tried too often.
+/// Starts Oczi again, unless it has been tried too often
 fn recover(app: &AppHandle) {
     if RESTARTING.swap(true, Ordering::SeqCst) {
         return;
@@ -232,8 +217,7 @@ fn recover(app: &AppHandle) {
             "webview  not restarting: {LOOP_LIMIT} failures in {} minutes",
             LOOP_WINDOW_SECS / 60
         ));
-        // The one window that could still show a message is the dead one, so the
-        // only place left to say this is the tray tooltip.
+        // the dead window cannot show a message, so the tray tooltip says it
         if let Some(tray) = app.tray_by_id("oczi") {
             let _ = tray.set_tooltip(Some("Oczi — WebView2 keeps failing, see oczi.log"));
         }
@@ -242,15 +226,13 @@ fn recover(app: &AppHandle) {
     record_restart();
     log::line("webview  restarting Oczi — a WebView2 environment cannot be rebuilt in place");
 
-    // The single-instance plugin holds a named mutex; release it first, or the
-    // restarted copy would hand over its argv and exit instead of coming up.
+    // release the single-instance mutex first, or the new copy hands over argv and exits
     tauri_plugin_single_instance::destroy(app);
     let env = app.env();
     tauri::process::restart(&env);
 }
 
-/// Restarts are counted in a file rather than in memory: they throw away the
-/// process that would have been holding the count.
+/// Restarts are counted in a file, they outlive the process that counts them
 fn restart_log_path() -> PathBuf {
     settings::local_dir().join("webview-restarts")
 }
@@ -293,7 +275,7 @@ fn record_restart() {
     }
 }
 
-/// What the runtime calls each failure kind, so the log reads as a sentence.
+/// What the runtime calls each failure kind, so the log reads as a sentence
 fn kind_name(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> &'static str {
     use COREWEBVIEW2_PROCESS_FAILED_KIND as Kind;
     const KINDS: &[(Kind, &str)] = &[

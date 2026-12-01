@@ -1,5 +1,4 @@
-// Region screenshots taken by the app itself. The Windows snipping tool never puts
-// its snip on the clipboard here, so we freeze the desktop with GDI and crop ourselves.
+// region screenshots, GDI freezes the desktop since the snipping tool hands nothing over
 
 use std::os::raw::c_void;
 use std::path::{Path, PathBuf};
@@ -18,15 +17,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::{settings, util};
 
-/// A frozen desktop: BGRA, top-down, `w * h` pixels.
+/// A frozen desktop: BGRA, top-down, `w * h` pixels
 pub struct Frame {
     pub w: i32,
     pub h: i32,
     pub px: Vec<u8>,
 }
 
-/// What the island is told about a capture. Dimensions only, the pixels never cross
-/// IPC: they go to disk and the chat reads them from there.
+/// What the island hears about a capture, dimensions only, the pixels go to disk
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnipInfo {
@@ -36,7 +34,7 @@ pub struct SnipInfo {
 }
 
 impl SnipInfo {
-    /// Nothing captured (the user pressed Esc). The front end reads `width == 0`.
+    /// Nothing captured, the front end reads `width == 0`
     pub const CANCELLED: SnipInfo = SnipInfo {
         width: 0,
         height: 0,
@@ -44,8 +42,7 @@ impl SnipInfo {
     };
 }
 
-/// The frozen desktop (while the overlay is up) and the last saved PNG (until the
-/// next question picks it up).
+/// The frozen desktop while the overlay is up, and the last PNG until it is asked for
 #[derive(Default)]
 pub struct Snip {
     frame: Mutex<Option<Frame>>,
@@ -53,14 +50,11 @@ pub struct Snip {
 }
 
 impl Snip {
-    /// Hands the saved screenshot to the chat, once.
     pub fn take(&self) -> Option<PathBuf> {
         self.pending.lock().ok().and_then(|mut p| p.take())
     }
 
-    /// The user changed their mind about the picture waiting for the next question. The slot is
-    /// always cleared; the file goes too, unless it is a pin's own crop — the pin window still
-    /// draws that one from disk. Answers whether a picture was waiting at all.
+    /// Clears the waiting picture, the file too unless it is a pin's own crop
     pub fn drop_pending(&self) -> bool {
         let Some(path) = self.pending.lock().ok().and_then(|mut p| p.take()) else {
             return false;
@@ -75,17 +69,14 @@ impl Snip {
         true
     }
 
-    /// Hands a picture that was written somewhere else to the chat, as the one image the next
-    /// question carries. A pin asks about its own crop without going back through the overlay,
-    /// so this is the way its picture reaches the same slot the eye's does.
+    /// Hands a picture written elsewhere to the chat, a pin asks about its own crop this way
     pub fn park(&self, path: PathBuf) {
         if let Ok(mut slot) = self.pending.lock() {
             *slot = Some(path);
         }
     }
 
-    /// Drops a frozen frame that will never be used, so a cancelled capture does not
-    /// keep a full-screen bitmap in memory.
+    /// Drops a frozen frame that will never be used
     pub fn discard_frame(&self) {
         if let Ok(mut slot) = self.frame.lock() {
             *slot = None;
@@ -93,7 +84,7 @@ impl Snip {
     }
 }
 
-/// Physical bounds of the whole virtual desktop, in the coordinates BitBlt wants.
+/// Physical bounds of the whole virtual desktop, in BitBlt coordinates
 pub fn desktop_bounds() -> (i32, i32, i32, i32) {
     unsafe {
         (
@@ -105,7 +96,7 @@ pub fn desktop_bounds() -> (i32, i32, i32, i32) {
     }
 }
 
-/// Copies the desktop into memory, ready to be cropped.
+/// Copies the desktop into memory, ready to be cropped
 pub fn grab(owner: &Snip) -> Result<(), String> {
     let (vx, vy, w, h) = desktop_bounds();
     if w <= 0 || h <= 0 {
@@ -121,15 +112,14 @@ pub fn grab(owner: &Snip) -> Result<(), String> {
         let mem = CreateCompatibleDC(Some(screen));
         let bmp = CreateCompatibleBitmap(screen, w, h);
         let old = SelectObject(mem, HGDIOBJ(bmp.0));
-        // The whole virtual desktop, not just the primary monitor.
+        // the whole virtual desktop, not just the primary monitor
         let copied = BitBlt(mem, 0, 0, w, h, Some(screen), vx, vy, SRCCOPY);
 
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: w,
-                // Negative height asks for top-down rows, which is the order the crop
-                // walks them in.
+                // negative height asks for top-down rows, the order the crop walks
                 biHeight: -h,
                 biPlanes: 1,
                 biBitCount: 32,
@@ -165,8 +155,7 @@ pub fn grab(owner: &Snip) -> Result<(), String> {
     Ok(())
 }
 
-/// Crops the frozen frame and writes it out as a PNG. The rectangle is in physical
-/// pixels relative to the desktop origin, which is the space the overlay reports in.
+/// Crops the frozen frame to a PNG, the rect in physical pixels from the origin
 pub fn finish(owner: &Snip, x: i32, y: i32, w: i32, h: i32) -> Result<SnipInfo, String> {
     let (info, path) = crop_into(owner, x, y, w, h, "snip.png")?;
     if let Ok(mut slot) = owner.pending.lock() {
@@ -175,9 +164,7 @@ pub fn finish(owner: &Snip, x: i32, y: i32, w: i32, h: i32) -> Result<SnipInfo, 
     Ok(info)
 }
 
-/// The same crop, written to the pin's own file and handed back instead of being kept for the
-/// chat: a pinned region is not a question, so it must never become the image the next turn
-/// attaches.
+/// The pin's own crop, written to its file and returned, never the next turn's image
 pub fn finish_pin(
     owner: &Snip,
     x: i32,
@@ -207,7 +194,7 @@ fn crop_into(
     if w < 4 || h < 4 {
         return Err("that selection was too small".into());
     }
-    // Clamp: a drag can end outside the frame.
+    // a drag can end outside the frame
     let x = x.clamp(0, frame.w - 1);
     let y = y.clamp(0, frame.h - 1);
     let w = w.min(frame.w - x);
@@ -218,7 +205,7 @@ fn crop_into(
         let start = (((y + row) as usize) * (frame.w as usize) + x as usize) * 4;
         let src = &frame.px[start..start + (w as usize) * 4];
         for pixel in src.chunks_exact(4) {
-            // GDI hands back BGRA; PNG wants RGBA.
+            // GDI gives BGRA, PNG wants RGBA
             rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
         }
     }
@@ -255,7 +242,7 @@ fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// The image as a data URL, for the chat request body.
+/// The image as a data URL, for the chat request body
 pub fn data_url(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("could not read the screenshot: {e}"))?;
     Ok(format!("data:image/png;base64,{}", util::base64_for(&bytes)))

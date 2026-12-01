@@ -1,5 +1,4 @@
-// One pinned crop: draws the picture Rust hands over, lets it be marked up, and asks Rust for the
-// moves.
+// one pinned crop, draws what Rust hands over, marks it up, asks Rust for the moves
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -18,17 +17,17 @@ const toolsToggle = document.getElementById("pin-tools-toggle") as HTMLButtonEle
 const ink = document.getElementById("pin-ink") as HTMLCanvasElement;
 const textInput = document.getElementById("pin-text-input") as HTMLInputElement;
 
-/** Which window this is: every command is about one pin. */
+/** Which window this is, every command is about one pin */
 const windowLabel = getCurrentWindow().label;
 
 setLang(storedLang());
 
-/** One line into the app log, so a window that shows nothing says where it stopped. */
+/** One line into the app log */
 function note(message: string) {
   void invoke("log_line", { message: `pin  ${message}` }).catch(() => {});
 }
 
-/** Feedback inside the pin: the text goes to a clipboard nobody is watching. */
+/** Feedback inside the pin, the text goes to a clipboard nobody is watching */
 let toastTimer: number | null = null;
 function flash(message: string) {
   toast.textContent = message;
@@ -39,7 +38,7 @@ function flash(message: string) {
 
 let onTop = true;
 
-/** Above everything, or an ordinary window. */
+/** Above everything, or an ordinary window */
 function showKeep() {
   keep.classList.toggle("off", !onTop);
   keep.title = t(onTop ? "pin.keepOn" : "pin.keepOff");
@@ -50,8 +49,7 @@ function showTools(open: boolean) {
   tools.hidden = !open;
   toolsToggle.classList.toggle("on", open);
   note(`tools ${open}`);
-  // No palette, no tool: a pin with a hidden panel that still draws over the picture is a pin that
-  // cannot be dragged.
+  // no palette and no tool while the panel is hidden, or the pin cannot be dragged
   if (!open && tool !== "move") setTool("move");
 }
 
@@ -73,7 +71,6 @@ function label(): void {
   (tools.querySelector('[data-action="clear"]') as HTMLElement).title = t("pin.clearDrawing");
 }
 
-// ── Marking the picture up ───────────────────────────────────────────────────
 
 type Stroke = {
   kind: "stroke";
@@ -96,8 +93,7 @@ let penning: Stroke | null = null;
 let tool: "move" | "pen" | "text" = "move";
 let inkColor = "#f4505e";
 
-/** Pen and letter sizes follow the picture, so the same gesture looks the same on a big crop and a
- *  thumbnail. */
+/** Pen and letter sizes follow the picture, so a big crop and a thumbnail look alike */
 function penWidth(): number {
   return Math.max(2, Math.round(ink.width / 240));
 }
@@ -105,7 +101,7 @@ function textSize(): number {
   return Math.max(13, Math.round(ink.width / 38));
 }
 
-/** A pointer in window coordinates as a point on the picture. */
+/** A pointer in window coordinates as a point on the picture */
 function toPicture(event: PointerEvent): [number, number] {
   const box = ink.getBoundingClientRect();
   const x = ((event.clientX - box.left) / Math.max(1, box.width)) * ink.width;
@@ -117,8 +113,7 @@ function captionFont(size: number): string {
   return `600 ${size}px "Segoe UI", system-ui, sans-serif`;
 }
 
-/** A caption is broken at word boundaries so it never runs off the picture: the note is pinned to a
- *  region, and words outside it are lost when the pin is zoomed or copied. */
+/** A caption breaks at word boundaries so it never runs off the picture */
 function wrapCaption(text: string, maxWidth: number, size: number): string[] {
   const measure = document.createElement("canvas").getContext("2d");
   if (measure) measure.font = captionFont(size);
@@ -146,7 +141,7 @@ function captionLayout(mark: Caption) {
   return { lines, lineHeight, height: lineHeight * lines.length };
 }
 
-/** Where a caption's letters sit, for hit testing and for keeping it inside the picture. */
+/** Where a caption's letters sit, for hit testing and staying inside the picture */
 function captionBox(mark: Caption) {
   const { lines, lineHeight, height } = captionLayout(mark);
   const measure = document.createElement("canvas").getContext("2d");
@@ -168,7 +163,7 @@ function paint(context: CanvasRenderingContext2D, mark: Mark) {
       if (index === 0) context.moveTo(x, y);
       else context.lineTo(x, y);
     });
-    // A tap with the pen still leaves a dot.
+    // a tap with the pen still leaves a dot
     if (mark.points.length === 1) context.lineTo(mark.points[0][0] + 0.1, mark.points[0][1]);
     context.stroke();
     return;
@@ -177,7 +172,7 @@ function paint(context: CanvasRenderingContext2D, mark: Mark) {
   context.textBaseline = "top";
   const { lines, lineHeight, height } = captionLayout(mark);
   const x = Math.max(2, Math.min(mark.x, ink.width - 4));
-  // A caption that would run past the bottom edge climbs instead of being cut off.
+  // a caption that would run past the bottom edge climbs instead
   const top = Math.max(2, Math.min(mark.y, ink.height - height - 2));
   context.fillStyle = mark.color;
   lines.forEach((line, index) => context.fillText(line, x, top + index * lineHeight));
@@ -191,8 +186,7 @@ function redraw() {
   if (penning) paint(context, penning);
 }
 
-/** The picture plus the marks, as one PNG. Everything that leaves the pin takes this, so what is
- *  copied, saved or asked about is what is on screen. */
+/** The picture plus the marks as one PNG, what leaves the pin is what is on screen */
 function composite(): string {
   const canvas = document.createElement("canvas");
   canvas.width = ink.width;
@@ -219,19 +213,18 @@ function setTool(next: "move" | "pen" | "text") {
   for (const button of tools.querySelectorAll("[data-tool]")) {
     button.classList.toggle("on", (button as HTMLElement).dataset.tool === next);
   }
-  // The canvas always shows the marks; only the pointer decides whether a press draws or moves.
+  // the canvas always shows the marks, only the pointer decides draw or move
   ink.style.pointerEvents = next === "move" ? "none" : "auto";
   ink.style.cursor = next === "text" ? "text" : "crosshair";
   document.body.classList.toggle("tooling", next !== "move");
 }
 
-// ── Text ─────────────────────────────────────────────────────────────────────
 
 let pendingAt: { x: number; y: number } | null = null;
 let captionSize = 0;
 let moving: { mark: Caption; dx: number; dy: number } | null = null;
 
-/** The caption under a point, topmost first: what a press lands on when the text tool is in hand. */
+/** The caption under a point, topmost first */
 function captionAt(x: number, y: number): Caption | null {
   for (let index = marks.length - 1; index >= 0; index -= 1) {
     const mark = marks[index];
@@ -247,8 +240,7 @@ function captionAt(x: number, y: number): Caption | null {
 const MIN_CAPTION = 10;
 const MAX_CAPTION = 120;
 
-/** The field is its own preview: its letters are the size the caption will be, and the arrows
- *  change that while the words are being typed. */
+/** The field is its own preview, its letters are the size the caption will be */
 function showCaptionSize() {
   textInput.style.fontSize = `${captionSize}px`;
   textInput.style.height = `${Math.round(captionSize * 1.7)}px`;
@@ -260,8 +252,7 @@ function placeText(event: PointerEvent) {
   pendingAt = { x, y };
   captionSize = textSize();
   textInput.value = "";
-  // Kept inside the pin: a field hanging over the edge of a small crop would be clipped by the
-  // window, and the picture must not move to make room for it.
+  // kept inside the pin, a field over the edge of a small crop would be clipped
   const width = Math.min(220, Math.max(70, window.innerWidth - 24));
   const height = Math.round(captionSize * 1.7);
   const left = Math.max(4, Math.min(event.clientX, window.innerWidth - width - 4));
@@ -272,7 +263,7 @@ function placeText(event: PointerEvent) {
   showCaptionSize();
   textInput.hidden = false;
   textInput.focus();
-  // A focused field is scrolled into view by the engine, which slides the picture under it.
+  // a focused field is scrolled into view, which slides the picture under it
   window.scrollTo(0, 0);
 }
 
@@ -309,7 +300,6 @@ textInput.addEventListener("keydown", (event) => {
 });
 textInput.addEventListener("blur", () => commitText());
 
-// ── Tools ────────────────────────────────────────────────────────────────────
 
 toolsToggle.addEventListener("click", () => {
   showTools(tools.hidden);
@@ -323,7 +313,7 @@ tools.addEventListener("click", (event) => {
     for (const chip of tools.querySelectorAll("[data-color]")) {
       chip.classList.toggle("on", chip === swatch);
     }
-    // Picking a colour means wanting to draw with it.
+    // picking a colour means wanting to draw with it
     if (tool === "move") setTool("pen");
     return;
   }
@@ -400,13 +390,12 @@ for (const done of ["pointerup", "pointercancel"]) {
   });
 }
 
-// ── Opacity, menu, picture ───────────────────────────────────────────────────
 
-/** The fade the pin is at, so a save that arrives late writes the last value and not an old one. */
+/** The fade the pin is at, so a late save writes the last value and not an old one */
 let opacityValue = 100;
 let opacityTimer: number | null = null;
 
-/** Written down in Rust with a short delay: a run of wheel steps is one write, not ten. */
+/** Written down in Rust with a short delay, a run of wheel steps is one write */
 function keepOpacity(value: number) {
   opacityValue = value;
   if (opacityTimer !== null) window.clearTimeout(opacityTimer);
@@ -418,8 +407,7 @@ function keepOpacity(value: number) {
   }, 250);
 }
 
-/** `save` is off for the two places that merely draw the state someone else decided: a new crop
- *  starts solid, and a restored one is faded by Rust before the page ever sees it. */
+/** `save` is off where the state was decided elsewhere, a new crop starts solid */
 function setOpacity(percent: number, save = true) {
   const value = Math.min(100, Math.max(15, Math.round(percent)));
   opacityValue = value;
@@ -450,16 +438,16 @@ function releaseRoom() {
   frame.style.height = "";
 }
 
-/** The window is made bigger for as long as the menu is open; the picture keeps its place. */
+/** The window grows while the menu is open, the picture keeps its place */
 async function openMenu(x: number, y: number) {
   if (!menu.hidden) return;
-  // One popup at a time: the tools and the menu would fight for the same corner.
+  // one popup at a time, tools and menu would fight for the same corner
   showTools(false);
   note("menu open");
   menu.hidden = false;
   menu.style.visibility = "hidden";
   const box = menu.getBoundingClientRect();
-  // The window is the picture until the menu asks for room.
+  // the window is the picture until the menu asks for room
   const picW = window.innerWidth;
   const picH = window.innerHeight;
 
@@ -477,8 +465,7 @@ async function openMenu(x: number, y: number) {
     note(`could not make room for the menu: ${err}`);
   }
 
-  // One box holds the picture and everything drawn on it, so the whole lot shifts together and
-  // the crop stays where the window used to be.
+  // one box holds the picture and its ink, so the crop stays where the window was
   frame.style.inset = "auto";
   frame.style.left = `${offsetX}px`;
   frame.style.top = `${offsetY}px`;
@@ -498,12 +485,10 @@ label();
 showKeep();
 showTools(false);
 setTool("move");
-// The ink sits over the picture and is scaled with it, so it needs no other coordination.
+// the ink sits over the picture and scales with it
 ink.style.pointerEvents = "none";
 
-// A pin a previous run left here: the picture and its place on the desktop are waiting on the Rust
-// side, and asking on load is what makes it land — this page is the one that has to draw it, and it
-// is ready to right now.
+// a pin a previous run left here, asking on load is what makes it land
 void invoke<{ url: string; opacity: number } | null>("pin_restore", { label: windowLabel })
   .then((back) => {
     if (!back) return;
@@ -514,7 +499,7 @@ void invoke<{ url: string; opacity: number } | null>("pin_restore", { label: win
   })
   .catch((err) => note(`could not restore: ${err}`));
 
-// A new crop for this window: the picture replaces the last one, and its marks go with it.
+// a new crop replaces the picture, and its marks go with it
 void listen<string>(`pin-image-${windowLabel}`, (event) => {
   note(`image ${event.payload.length} chars`);
   void closeMenu();
@@ -534,15 +519,13 @@ void listen<string>(`pin-image-${windowLabel}`, (event) => {
 
 shot.addEventListener("load", () => {
   note(`drawn ${shot.naturalWidth}x${shot.naturalHeight}`);
-  // The canvas keeps the picture's own pixel grid: a zoom scales it with the window and the
-  // strokes stay where they were drawn.
+  // the canvas keeps the picture's pixel grid, so strokes stay where they were drawn
   ink.width = Math.max(1, shot.naturalWidth);
   ink.height = Math.max(1, shot.naturalHeight);
   redraw();
 });
 shot.addEventListener("error", () => note("the picture would not load"));
 
-// ── Actions ──────────────────────────────────────────────────────────────────
 
 async function run(action: string) {
   void closeMenu();
@@ -550,7 +533,7 @@ async function run(action: string) {
   try {
     switch (action) {
       case "ask":
-        // The pin stays: asking about a reference is not a reason to lose the reference.
+        // the pin stays, asking about a reference is no reason to lose the reference
         await pushMarks();
         await invoke("pin_ask", { label: windowLabel });
         break;
@@ -593,16 +576,13 @@ menu.addEventListener("click", (event) => {
   if (action?.dataset.action) void run(action.dataset.action);
 });
 
-// ── Mouse ────────────────────────────────────────────────────────────────────
 
-// Any click outside the popup puts it away, on the capture pass so the canvas drawing a stroke or
-// the field taking focus cannot swallow it first.
+// a click outside puts the popup away, on the capture pass so nothing swallows it
 document.addEventListener(
   "click",
   (event) => {
     const target = event.target as HTMLElement;
-    // While a tool is in hand the popup stays: a stroke is a click too, and closing the palette on
-    // every line would make drawing a chore.
+    // while a tool is in hand the popup stays, a stroke is a click too
     if (tool !== "move") return;
     if (!target.closest("#pin-tools, #pin-tools-toggle")) showTools(false);
   },
@@ -615,7 +595,7 @@ document.addEventListener("mousedown", (event) => {
     "#pin-menu, #pin-close, #pin-keep, #pin-tools, #pin-tools-toggle, #pin-text-input",
   );
   if (inside) return;
-  // A press on the picture puts the menu away first, since a press usually means a drag.
+  // a press on the picture puts the menu away first
   if (!menu.hidden) {
     void closeMenu();
     return;
@@ -644,7 +624,7 @@ keep.addEventListener("click", async () => {
   }
 });
 
-// The wheel zooms, Shift fades. Neither applies while the menu has the window bigger.
+// the wheel zooms, Shift fades, neither while the menu has the window bigger
 document.addEventListener(
   "wheel",
   (event) => {
@@ -670,7 +650,7 @@ document.addEventListener("keydown", (event) => {
     else void run("close");
     return;
   }
-  // M, P, T switch the tool, the way a drawing app does.
+  // M, P, T switch the tool
   const key = event.key.toLowerCase();
   if (key === "p") setTool("pen");
   else if (key === "t") setTool("text");
