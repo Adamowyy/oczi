@@ -2,6 +2,13 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.26 — 2026-12-08
+
+**Strona, która blokuje, przestaje być źródłem — odpowiedź powstaje z tych, które odpowiadają.**
+
+- Strona, która odmawia (403), jest od tej chwili pomijana: jej wyniki znikają z kolejnych wyszukiwań, zamiast wracać do modelu jako link, który i tak się nie otworzy.
+- Nie ponawiamy odmowy — szkoda rundy na to samo. Lusterko wiki (fextralife) idzie na początek listy źródeł, więc pytanie o mechanikę gry nadal ma co czytać.
+
 ## 0.5.25 — 2026-12-08
 
 **Myślenie DeepSeeka wraca do API, a polska odmiana nie gubi wyników.**
