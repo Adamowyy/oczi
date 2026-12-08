@@ -28,13 +28,32 @@ const JUNK_HOSTS: [&str; 6] = [
     "pinterest.",
     "linkedin.com",
 ];
-/// The wiki and the developer's own blog lead; the rest are summaries with mistakes
-const CANON_HOSTS: [&str; 2] = ["pzwiki.net", "projectzomboid.com"];
+/// The wiki and the developer's own blog lead; the rest are summaries with mistakes.
+/// The fextralife mirror is on the list because the main wiki refuses this client.
+const CANON_HOSTS: [&str; 3] = ["pzwiki.net", "projectzomboid.com", "fextralife.com"];
 
-fn tidy(mut hits: Vec<Hit>) -> Vec<Hit> {
-    hits.retain(|hit| !JUNK_HOSTS.iter().any(|junk| hit.url.contains(junk)));
+fn tidy(hits: Vec<Hit>) -> Vec<Hit> {
+    let mut hits: Vec<Hit> = hits
+        .into_iter()
+        .filter(|hit| !JUNK_HOSTS.iter().any(|junk| hit.url.contains(junk)))
+        .collect();
+    // A host that just refused this client is not a source for this turn: the model
+    // would spend the round on a page that answers nothing.
+    let reachable: Vec<Hit> = hits
+        .iter()
+        .filter(|hit| !host_is_refused(&hit.url))
+        .cloned()
+        .collect();
+    // Everything came from a refusing host: the links are still better than none
+    if !reachable.is_empty() {
+        hits = reachable;
+    }
     hits.sort_by_key(|hit| !CANON_HOSTS.iter().any(|canon| hit.url.contains(canon)));
     hits
+}
+
+fn host_is_refused(url: &str) -> bool {
+    host_of(url).map(|host| host_refused(&host)).unwrap_or(false)
 }
 /// Text kept per page: the footer is noise and the body has to fit one request
 const PAGE_CHARS: usize = 12_000;
@@ -55,6 +74,7 @@ pub fn provider_key(provider: &str) -> Option<&'static str> {
     }
 }
 
+#[derive(Clone)]
 pub struct Hit {
     pub title: String,
     pub url: String,
@@ -133,31 +153,16 @@ pub(crate) async fn fetch_html(url: &str, cap: usize) -> Result<String, String> 
         ));
     }
 
-    let mut response = None;
-    for attempt in 0..2 {
-        let Ok(reply) = client()?.get(url).send().await else {
-            return Err("Could not open the page.".to_string());
-        };
-        // A wiki behind a rate limit answers 403 for a moment and then serves the
-        // page; waiting once is cheaper than telling the model the source is gone.
-        let refused = matches!(
-            reply.status(),
-            reqwest::StatusCode::FORBIDDEN
-                | reqwest::StatusCode::UNAUTHORIZED
-                | reqwest::StatusCode::TOO_MANY_REQUESTS
-        );
-        if refused && attempt == 0 {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            continue;
-        }
-        response = Some(reply);
-        break;
-    }
-    let response = response.ok_or_else(|| "Could not open the page.".to_string())?;
+    let response = client()?
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Could not open the page: {e}"))?;
     let status = response.status();
     if !status.is_success() {
         // A refusal belongs to the host, not to this one address: the whole wiki answers the same
-        // way, and every retry is a round the answer does not get.
+        // way, and asking again is a round the answer does not get — the model is told to use
+        // another source, and results from this host stop coming back for a while.
         if status == reqwest::StatusCode::FORBIDDEN
             || status == reqwest::StatusCode::UNAUTHORIZED
             || status == reqwest::StatusCode::TOO_MANY_REQUESTS
@@ -1516,6 +1521,28 @@ mod tests {
         refuse_host("pzwiki.test");
         assert!(host_refused("pzwiki.test"));
         assert!(!host_refused("projectzomboid.test"));
+    }
+
+    /// The wiki answers 403 to this client, so its links stop coming back and the
+    /// answer is built from sources that do answer
+    #[test]
+    fn results_from_a_host_that_refused_make_way_for_others() {
+        let hit = |url: &str| Hit {
+            title: url.to_string(),
+            url: url.to_string(),
+            snippet: String::new(),
+        };
+        refuse_host("blocked.example");
+        let tidied = tidy(vec![
+            hit("https://blocked.example/x"),
+            hit("https://other.example/y"),
+        ]);
+        assert_eq!(tidied.len(), 1);
+        assert_eq!(tidied[0].url, "https://other.example/y");
+        // Nothing else left: a link the model can still try later beats an empty answer
+        let only_blocked = tidy(vec![hit("https://blocked.example/x")]);
+        assert_eq!(only_blocked.len(), 1);
+        refuse_host("blocked.example");
     }
 
     #[test]
