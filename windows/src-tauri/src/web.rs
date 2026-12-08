@@ -133,11 +133,27 @@ pub(crate) async fn fetch_html(url: &str, cap: usize) -> Result<String, String> 
         ));
     }
 
-    let response = client()?
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Could not open the page: {e}"))?;
+    let mut response = None;
+    for attempt in 0..2 {
+        let Ok(reply) = client()?.get(url).send().await else {
+            return Err("Could not open the page.".to_string());
+        };
+        // A wiki behind a rate limit answers 403 for a moment and then serves the
+        // page; waiting once is cheaper than telling the model the source is gone.
+        let refused = matches!(
+            reply.status(),
+            reqwest::StatusCode::FORBIDDEN
+                | reqwest::StatusCode::UNAUTHORIZED
+                | reqwest::StatusCode::TOO_MANY_REQUESTS
+        );
+        if refused && attempt == 0 {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            continue;
+        }
+        response = Some(reply);
+        break;
+    }
+    let response = response.ok_or_else(|| "Could not open the page.".to_string())?;
     let status = response.status();
     if !status.is_success() {
         // A refusal belongs to the host, not to this one address: the whole wiki answers the same
@@ -535,23 +551,30 @@ fn settled(hits: Vec<Hit>, html: &str, query: &str) -> Attempt {
     let words: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| word.chars().count() >= 4)
-        .map(|word| word.to_lowercase())
+        .map(str::to_lowercase)
         .collect();
+    // One matching word is enough for a short question, two for a longer one; a
+    // query with no long word at all ("GTA 6") cannot be scored and keeps its hits.
+    let needed = if words.len() >= 3 { 2 } else { 1 };
+    let mut scored: Vec<(usize, Hit)> = hits
+        .into_iter()
+        .map(|hit| {
+            let score = words
+                .iter()
+                .filter(|word| shares_stem(word, &hit.title) || shares_stem(word, &hit.snippet))
+                .count();
+            (score, hit)
+        })
+        .collect();
+    // The ones that answer the question lead; the rest are dropped outright
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
     let relevant: Vec<Hit> = if words.is_empty() {
-        hits
+        scored.into_iter().map(|(_, hit)| hit).collect()
     } else {
-        // One shared word is not enough: Microsoft Project also carries project
-        let needed = words.len().min(2);
-        hits.into_iter()
-            .filter(|hit| {
-                let shared = words
-                    .iter()
-                    .filter(|word| {
-                        find_ci(&hit.title, word).is_some() || find_ci(&hit.snippet, word).is_some()
-                    })
-                    .count();
-                shared >= needed
-            })
+        scored
+            .into_iter()
+            .filter(|(score, _)| *score >= needed)
+            .map(|(_, hit)| hit)
             .collect()
     };
     if !relevant.is_empty() {
@@ -561,6 +584,37 @@ fn settled(hits: Vec<Hit>, html: &str, query: &str) -> Attempt {
         Some(why) => Attempt::Blocked(why.to_string()),
         None => Attempt::Empty,
     }
+}
+
+/// Does `text` contain `word`, Polish inflection included: a title says "naprawa"
+/// where the question said "naprawić", so the first four letters decide.
+fn shares_stem(word: &str, text: &str) -> bool {
+    let stem = stem_of(word);
+    stem.chars().count() >= 3
+        && text
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|token| stem_of(token) == stem)
+}
+
+/// Lowercase, no diacritics, first four letters: "Broni" and "broń" meet here
+fn stem_of(word: &str) -> String {
+    word.to_lowercase()
+        .chars()
+        .map(|ch| match ch {
+            'ą' => 'a',
+            'ć' => 'c',
+            'ę' => 'e',
+            'ł' => 'l',
+            'ń' => 'n',
+            'ó' => 'o',
+            'ś' => 's',
+            'ź' => 'z',
+            'ż' => 'z',
+            other => other,
+        })
+        .filter(|ch| ch.is_alphanumeric())
+        .take(4)
+        .collect()
 }
 
 /// Text only an engine's own robot page carries
@@ -1402,6 +1456,29 @@ mod tests {
         );
         assert_eq!(hits[1].title, "Plain result");
         assert!(hits[1].snippet.is_empty());
+    }
+
+    /// Polish inflects every word, so a question's "naprawić" and a title's
+    /// "Naprawa" have to count as the same word or the results all look off-topic.
+    #[test]
+    fn inflection_does_not_hide_a_result() {
+        assert!(shares_stem("naprawić", "Naprawa broni i konserwacja"));
+        assert!(shares_stem("broń", "Naprawa broni i konserwacja"));
+        assert!(!shares_stem("naprawić", "Microsoft Project"));
+        let hit = |title: &str| Hit {
+            title: title.to_string(),
+            url: "https://example.com".to_string(),
+            snippet: String::new(),
+        };
+        // Two long words in the question, one of them enough in a title
+        match settled(
+            vec![hit("Bronie — Project Zomboid Wiki"), hit("Pogoda w Warszawie")],
+            "",
+            "jak naprawić broń w pz",
+        ) {
+            Attempt::Hits(hits) => assert_eq!(hits.len(), 1),
+            other => panic!("the wiki page was dropped: {}", describe(&other)),
+        }
     }
 
     /// An answer farm claimed craftable bows in vanilla B42; order decides what is read

@@ -2,6 +2,15 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.25 — 2026-12-08
+
+**Myślenie DeepSeeka wraca do API, a polska odmiana nie gubi wyników.**
+
+- DeepSeek w trybie myślenia wymaga odesłania własnego toku rozumowania przy każdej wiadomości asystenta — bez tego rozmowa kończyła się błędem 400. Teraz tok jedzie razem z odpowiedzią i z wywołaniem narzędzia.
+- Historia z wcześniejszej wersji tego pola nie ma, więc żądanie idzie drugi raz bez niego, zamiast pokazywać błąd.
+- Pytanie po polsku („jak naprawić broń w pz") przestaje być odrzucane: trafność liczy się po rdzeniu wyrazu, więc „naprawić" pasuje do „naprawa", a „broń" do „broni".
+- Strona, która odmawia na chwilę (wiki za limitem), jest proszona raz jeszcze po 1,5 s, zamiast od razu trafiać na listę odmawiających.
+
 ## 0.5.24 — 2026-12-08
 
 **Darmowe wyszukiwanie nie milknie po jednej blokadzie: drugi endpoint DuckDuckGo, druga szansa dla silnika w cooldownie i twardy limit czasu.**
