@@ -8,7 +8,7 @@ All notable changes to **Oczi** are recorded here.
 
 - DuckDuckGo's two no-JS pages share one rate limit, so a single 202 cooled both; an engine on cooldown is now tried once more at the end of the chain instead of leaving it with nobody to ask, one engine is bounded to 7 s and the whole chain to 16 s.
 - Bing builds its answer from the first word for a client that is not a browser — "project zomboid build 42" came back as Microsoft Project — so it is asked again with the distinctive word in front, and its snippets are read from the caption under the heading that the old block cut truncated at the "read more" link.
-- Results are scored on the first four letters of a word, so a Polish question's "naprawić" meets a title's "naprawa" instead of every result looking off-topic.
+- Results are scored on the first four letters of a word, so a question in an inflected language meets a title that uses another form of the same word, instead of every result looking off-topic.
 - A host that answers 403 is dropped rather than asked twice, and its links stop coming back for a while; the fextralife mirror leads for Project Zomboid.
 - DeepSeek's thinking mode needs its own trace back on every assistant message and answered 400 without it; the trace now travels with the answer and with the tool calls, and a history written before this rule is stripped and sent again.
 
