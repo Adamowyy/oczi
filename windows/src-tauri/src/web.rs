@@ -9,6 +9,12 @@ use serde_json::Value;
 use crate::secrets;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// One engine may not hold the turn: a search that takes ten seconds is a search
+/// the user already stopped waiting for
+const ENGINE_TIMEOUT: Duration = Duration::from_secs(7);
+/// The whole keyless chain, engines on cooldown included; past this the model
+/// answers with what it has instead of keeping the island spinning
+const FREE_BUDGET: Duration = Duration::from_secs(16);
 /// Results per search: enough to cross-check, short enough to stay one paragraph
 const SEARCH_RESULTS: usize = 6;
 /// Body text shipped with each result; enough for a wiki table, six still fit
@@ -217,8 +223,10 @@ enum Attempt {
     Failed(String),
 }
 
-/// Keyless engines in try order; no single one survives a whole session
-const FREE_BACKENDS: [&str; 3] = ["duckduckgo", "bing", "brave"];
+/// Keyless engines in try order; no single one survives a whole session. DDG's
+/// lite endpoint sits right after the full one because they throttle apart: when
+/// the html page answers 202, lite still has results.
+const FREE_BACKENDS: [&str; 4] = ["duckduckgo", "duckduckgo-lite", "bing", "brave"];
 
 /// How long a refusing engine is skipped: long enough to matter, short enough to forget
 const BLOCK_COOLDOWN: Duration = Duration::from_secs(300);
@@ -250,6 +258,19 @@ fn cool_down(engine: &'static str, for_: Duration) {
         .insert(engine, Instant::now() + for_);
 }
 
+/// DDG's html and lite pages are one engine behind two addresses: they throttle
+/// together, so one 202 means "do not ask either of them now".
+const DDG: [&str; 2] = ["duckduckgo", "duckduckgo-lite"];
+
+fn cool_family(engine: &'static str, for_: Duration) {
+    cool_down(engine, for_);
+    if DDG.contains(&engine) {
+        for sibling in DDG {
+            cool_down(sibling, for_);
+        }
+    }
+}
+
 /// A WAF answers 403 every time; asking again costs a round and teaches nothing
 const HOST_REFUSAL: Duration = Duration::from_secs(30 * 60);
 
@@ -277,78 +298,197 @@ fn refuse_host(host: &str) {
         .insert(host.to_string(), Instant::now() + HOST_REFUSAL);
 }
 
-/// The free path: every keyless engine in turn, skipping whichever ones refused
-/// us a moment ago. Returns the first non-empty set of hits.
-async fn free_search(client: &reqwest::Client, query: &str) -> Result<Vec<Hit>, String> {
-    let mut notes: Vec<String> = Vec::new();
-    for engine in FREE_BACKENDS {
-        if cooling(engine) {
-            notes.push(format!("{engine}: cooldown"));
-            continue;
+/// The chain in two parts: engines that are not cooling us down yet, and the
+/// ones that are. Split in one place, so a stale cooldown can never leave the
+/// chain with nothing to ask — which is the "no engine answers" the user sees.
+fn engine_split() -> (Vec<&'static str>, Vec<&'static str>) {
+    FREE_BACKENDS.iter().copied().partition(|engine| !cooling(engine))
+}
+
+/// One engine, one bounded attempt. `None` means it did not answer with hits;
+/// why is in `notes`, and the whole exchange is in the log.
+async fn try_engine(
+    client: &reqwest::Client,
+    engine: &'static str,
+    query: &str,
+    started: Instant,
+    notes: &mut Vec<String>,
+) -> Option<Vec<Hit>> {
+    if started.elapsed() >= FREE_BUDGET {
+        notes.push(format!("{engine}: out of time"));
+        return None;
+    }
+    let attempt = match tokio::time::timeout(ENGINE_TIMEOUT, ask(engine, client, query)).await {
+        Ok(attempt) => attempt,
+        Err(_) => Attempt::Failed(format!("no answer in {} s", ENGINE_TIMEOUT.as_secs())),
+    };
+    match attempt {
+        Attempt::Hits(hits) if !hits.is_empty() => {
+            crate::log::line(format!("web  {engine} „{query}” → {} hits", hits.len()));
+            Some(hits)
         }
-        let attempt = match engine {
-            "bing" => bing(client, query).await,
-            "brave" => brave_page(client, query).await,
-            _ => duckduckgo(client, query).await,
-        };
-        match attempt {
-            Attempt::Hits(hits) if !hits.is_empty() => {
-                crate::log::line(format!("web  {engine} „{query}” → {} hits", hits.len()));
+        Attempt::Hits(_) | Attempt::Empty => {
+            notes.push(format!("{engine}: no results"));
+            None
+        }
+        Attempt::Blocked(why) => {
+            crate::log::line(format!(
+                "web  {engine} blocked ({why}) — skipped for {} s",
+                BLOCK_COOLDOWN.as_secs()
+            ));
+            cool_family(engine, BLOCK_COOLDOWN);
+            notes.push(format!("{engine}: blocked"));
+            None
+        }
+        Attempt::Failed(why) => {
+            crate::log::line(format!("web  {engine} failed ({why})"));
+            cool_down(engine, FAIL_COOLDOWN);
+            notes.push(format!("{engine}: failed"));
+            None
+        }
+    }
+}
+
+/// Which function a backend name means; one place, so the chain and the log
+/// can never disagree about what ran.
+async fn ask(engine: &str, client: &reqwest::Client, query: &str) -> Attempt {
+    match engine {
+        "bing" => bing(client, query).await,
+        "brave" => brave_page(client, query).await,
+        "duckduckgo-lite" => duckduckgo_lite(client, query).await,
+        _ => duckduckgo(client, query).await,
+    }
+}
+
+/// The free path: every keyless engine in turn. Engines on a cooldown are held
+/// back, but not dropped — when the fresh ones answer nothing, the chilled ones
+/// get one more try, because a block belongs to a moment and not to the app.
+async fn free_search(client: &reqwest::Client, query: &str) -> Result<Vec<Hit>, String> {
+    let started = Instant::now();
+    let mut notes: Vec<String> = Vec::new();
+    let (fresh, chilled) = engine_split();
+
+    for engine in &fresh {
+        if let Some(hits) = try_engine(client, engine, query, started, &mut notes).await {
+            return Ok(hits);
+        }
+    }
+    if !chilled.is_empty() {
+        crate::log::line(format!(
+            "web  nothing fresh answered — giving {} on cooldown one more try",
+            chilled.join(", ")
+        ));
+        for engine in &chilled {
+            if let Some(hits) = try_engine(client, engine, query, started, &mut notes).await {
                 return Ok(hits);
-            }
-            Attempt::Hits(_) | Attempt::Empty => notes.push(format!("{engine}: no results")),
-            Attempt::Blocked(why) => {
-                crate::log::line(format!(
-                    "web  {engine} blocked ({why}) — skipped for {} s",
-                    BLOCK_COOLDOWN.as_secs()
-                ));
-                cool_down(engine, BLOCK_COOLDOWN);
-                notes.push(format!("{engine}: blocked"));
-            }
-            Attempt::Failed(why) => {
-                crate::log::line(format!("web  {engine} failed ({why})"));
-                cool_down(engine, FAIL_COOLDOWN);
-                notes.push(format!("{engine}: failed"));
             }
         }
     }
     crate::log::line(format!("web  no engine answered „{query}”: {}", notes.join("; ")));
+    // The reasons ride along: they turn "it does not work" into something checkable.
     // i18n-ok: model-facing tool error; the model says it in the user's own language.
-    Err("Żadna wyszukiwarka teraz nie odpowiada — powiedz, że spróbujesz za chwilę, albo przeczytaj konkretną stronę przez fetch_url.".to_string())
+    Err(format!("Żadna wyszukiwarka teraz nie odpowiada ({}). Powiedz, że spróbujesz za chwilę, albo przeczytaj konkretną stronę przez fetch_url.", notes.join("; ")))
 }
 
-/// DDG's no-JS endpoint: no key, no setup, and the one that throttles first
-async fn duckduckgo(client: &reqwest::Client, query: &str) -> Attempt {
+/// Form POST against an engine's no-JS page; the status tells a block from an outage
+async fn post_page(
+    client: &reqwest::Client,
+    url: &'static str,
+    query: &str,
+) -> Result<String, Attempt> {
     let response = match client
-        .post("https://html.duckduckgo.com/html/")
+        .post(url)
         .header("content-type", "application/x-www-form-urlencoded")
         .form(&[("q", query), ("kl", "wt-wt")])
         .send()
         .await
     {
         Ok(response) => response,
-        Err(e) => return Attempt::Failed(format!("did not answer: {e}")),
+        Err(e) => return Err(Attempt::Failed(format!("did not answer: {e}"))),
     };
     let status = response.status();
-    if status == reqwest::StatusCode::ACCEPTED {
-        return Attempt::Blocked("rate limit".to_string());
+    // DDG says "slow down" with an empty 202, never with a body
+    if status == reqwest::StatusCode::ACCEPTED
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status == reqwest::StatusCode::FORBIDDEN
+    {
+        return Err(Attempt::Blocked(format!("answered {status}")));
     }
     let html = match response.text().await {
         Ok(html) => html,
-        Err(e) => return Attempt::Failed(format!("read error: {e}")),
+        Err(e) => return Err(Attempt::Failed(format!("read error: {e}"))),
     };
     if !status.is_success() {
-        return Attempt::Failed(format!("answered {status}"));
+        return Err(Attempt::Failed(format!("answered {status}")));
     }
-    settled(parse_ddg(&html), &html, query)
+    Ok(html)
+}
+
+/// DDG's no-JS endpoint: no key, no setup, and the one that throttles first
+async fn duckduckgo(client: &reqwest::Client, query: &str) -> Attempt {
+    match post_page(client, "https://html.duckduckgo.com/html/", query).await {
+        Ok(html) => settled(parse_ddg(&html), &html, query),
+        Err(attempt) => attempt,
+    }
+}
+
+/// The same engine's lighter page, a separate throttle: when the html endpoint
+/// answers 202 this one usually still serves results, with the same markup idea
+/// and single-quoted classes.
+async fn duckduckgo_lite(client: &reqwest::Client, query: &str) -> Attempt {
+    match post_page(client, "https://lite.duckduckgo.com/lite/", query).await {
+        Ok(html) => settled(parse_ddg_lite(&html), &html, query),
+        Err(attempt) => attempt,
+    }
 }
 
 /// Bing's result page: markup stable for a decade, so it is the dependable second
 async fn bing(client: &reqwest::Client, query: &str) -> Attempt {
-    match search_page(client, "https://www.bing.com/search", query).await {
+    let first = match search_page(client, "https://www.bing.com/search", query).await {
         Ok(html) => settled(parse_bing(&html), &html, query),
+        Err(attempt) => return attempt,
+    };
+    if !matches!(first, Attempt::Empty) {
+        return first;
+    }
+    // Bing builds a SERP for the first word alone when it does not trust the
+    // client — "project zomboid build 42" comes back as Microsoft Project. Asking
+    // again with the distinctive word in front is what makes it answer properly.
+    let Some(rewritten) = lead_with_distinctive(query) else {
+        return first;
+    };
+    crate::log::line(format!("web  bing „{query}” → nothing, asking again as „{rewritten}”"));
+    match search_page(client, "https://www.bing.com/search", &rewritten).await {
+        Ok(html) => settled(parse_bing(&html), &html, &rewritten),
         Err(attempt) => attempt,
     }
+}
+
+/// The most distinctive word moved to the front, or `None` when it already is
+/// (or the query is one word). Length stands in for "carries the meaning": a
+/// generic word like "project" or "how" is short, a name like "zomboid" is not.
+fn lead_with_distinctive(query: &str) -> Option<String> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.len() < 2 {
+        return None;
+    }
+    let longest = words
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| word.chars().filter(|ch| ch.is_alphanumeric()).count() >= 4)
+        .max_by_key(|(_, word)| word.chars().count())
+        .map(|(index, _)| index)?;
+    if longest == 0 {
+        return None;
+    }
+    let mut out = words[longest].to_string();
+    for (index, word) in words.iter().enumerate() {
+        if index != longest {
+            out.push(' ');
+            out.push_str(word);
+        }
+    }
+    Some(out)
 }
 
 /// Brave's server-rendered page; the API wants a key, this page does not
@@ -601,6 +741,49 @@ fn parse_ddg(html: &str) -> Vec<Hit> {
     hits
 }
 
+/// DuckDuckGo's lite page: one row with `a.result-link` and the next with
+/// `td.result-snippet`, both class names single-quoted. No redirector wraps the
+/// address here, so the href is the result itself.
+fn parse_ddg_lite(html: &str) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("<a") {
+        let anchor = &rest[pos..];
+        let Some(tag_end) = anchor.find('>') else { break };
+        let tag = &anchor[..tag_end];
+        if !(tag.contains("class='result-link'") || tag.contains("class=\"result-link\"")) {
+            rest = &rest[pos + 2..];
+            continue;
+        }
+        let url = attr(tag, "href").map(|href| html_unescape(&href)).unwrap_or_default();
+        let after = &anchor[tag_end + 1..];
+        let Some(title_end) = after.find("</a>") else { break };
+        let title = one_line(&html_unescape(&strip_tags(&after[..title_end])));
+
+        // The snippet is its own row under the title; the next result ends it.
+        let tail = &after[title_end..];
+        let stop = tail.find("result-link").unwrap_or(tail.len());
+        let snippet = tail[..stop]
+            .find("result-snippet")
+            .and_then(|s| {
+                let block = &tail[s..];
+                let open = block.find('>')? + 1;
+                let close = block[open..].find("</td>")? + open;
+                (close > open).then(|| one_line(&html_unescape(&strip_tags(&block[open..close]))))
+            })
+            .unwrap_or_default();
+
+        if !url.is_empty() && !title.is_empty() {
+            hits.push(Hit { title, url, snippet });
+        }
+        if hits.len() >= SEARCH_RESULTS {
+            break;
+        }
+        rest = &after[title_end..];
+    }
+    hits
+}
+
 // DDG wraps links; the real target is the uddg parameter
 fn clean_ddg_url(href: &str) -> String {
     let href = html_unescape(href);
@@ -616,7 +799,7 @@ fn clean_ddg_url(href: &str) -> String {
 /// One result per b_algo block; the address arrives wrapped in Bing's redirector
 fn parse_bing(html: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
-    for block in blocks(html, "class=\"b_algo") {
+    for block in bing_blocks(html) {
         let Some(heading) = block.find("<h2") else { continue };
         let rest = &block[heading..];
         let Some(anchor_at) = rest.find("<a") else { continue };
@@ -627,18 +810,9 @@ fn parse_bing(html: &str) -> Vec<Hit> {
         };
         let Some(title_end) = anchor.find("</a>") else { continue };
         let title = one_line(&html_unescape(&strip_tags(&anchor[tag_end + 1..title_end])));
-        // Bing renders the snippet as the first paragraph after the heading; a
-        // result with none ends before the next one starts, which `blocks` cut.
-        let tail = &anchor[title_end..];
-        let snippet = tail
-            .find("<p")
-            .and_then(|p| {
-                let para = &tail[p..];
-                let open = para.find('>')? + 1;
-                let close = para.find("</p>")?;
-                (close > open).then(|| one_line(&html_unescape(&strip_tags(&para[open..close]))))
-            })
-            .unwrap_or_default();
+        // The caption is the `div.b_caption` under this heading; reading it from
+        // the block start means one index base instead of two.
+        let snippet = caption(&block[heading..]);
         if !url.is_empty() && !title.is_empty() {
             hits.push(Hit { title, url, snippet });
         }
@@ -647,6 +821,58 @@ fn parse_bing(html: &str) -> Vec<Hit> {
         }
     }
     hits
+}
+
+/// Bing's result list items. The marker has to end where the class name ends:
+/// `class="b_algoReadMore"` sits inside every caption, and cutting there lost
+/// the rest of the snippet — the app shipped headlines with no body for months.
+fn bing_blocks(html: &str) -> Vec<&str> {
+    const MARK: &str = "class=\"b_algo";
+    let mut starts = Vec::new();
+    let mut from = 0;
+    while let Some(pos) = html[from..].find(MARK) {
+        let at = from + pos;
+        let after = html[at + MARK.len()..].chars().next();
+        if matches!(after, Some('"') | Some(' ')) {
+            starts.push(at);
+        }
+        from = at + MARK.len();
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(index, &start)| {
+            let end = starts.get(index + 1).copied().unwrap_or(html.len());
+            &html[start..end]
+        })
+        .collect()
+}
+
+/// The text of the first paragraph in `html`, or nothing when there is none.
+fn paragraph(html: &str) -> String {
+    let Some(start) = html.find("<p") else {
+        return String::new();
+    };
+    let rest = &html[start..];
+    let Some(gt) = rest.find('>') else {
+        return String::new();
+    };
+    let body = &rest[gt + 1..];
+    let end = body.find("</p>").unwrap_or(body.len());
+    one_line(&html_unescape(&strip_tags(&body[..end])))
+}
+
+/// Bing's snippet block: `div.b_caption` and the paragraph inside it, without the
+/// trailing "read more" link the page hangs on the end of every summary
+fn caption(block: &str) -> String {
+    let Some(at) = block.find("class=\"b_caption\"") else {
+        return String::new();
+    };
+    let rest = &block[at..];
+    let end = rest
+        .find("class=\"b_algoReadMore\"")
+        .unwrap_or(rest.len());
+    paragraph(&rest[..end])
 }
 
 /// Bing wraps a result in `https://www.bing.com/ck/a?…&u=a1<base64url>`; the real
@@ -739,10 +965,15 @@ fn blocks<'a>(html: &'a str, marker: &str) -> Vec<&'a str> {
 }
 
 fn attr(tag: &str, name: &str) -> Option<String> {
-    let needle = format!("{name}=\"");
-    let start = tag.find(&needle)? + needle.len();
-    let end = tag[start..].find('"')? + start;
-    Some(tag[start..end].to_string())
+    // Both quote styles: DDG's main page writes class="…", its lite page class='…'
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        let Some(start) = tag.find(&needle) else { continue };
+        let start = start + needle.len();
+        let Some(end) = tag[start..].find(quote) else { continue };
+        return Some(tag[start..start + end].to_string());
+    }
+    None
 }
 
 /// Everything outside `<script>`, `<style>`, `<noscript>` and comments, the
@@ -978,6 +1209,16 @@ fn is_private_host(host: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// One line about a failed attempt, for panic messages in the live test
+    fn describe(attempt: &Attempt) -> String {
+        match attempt {
+            Attempt::Hits(hits) => format!("{} hits", hits.len()),
+            Attempt::Empty => "no results".to_string(),
+            Attempt::Blocked(why) => format!("blocked: {why}"),
+            Attempt::Failed(why) => format!("failed: {why}"),
+        }
+    }
+
     const DDG: &str = r#"
     <div class="result">
       <a rel="nofollow" class="result__a" href="https://api-docs.deepseek.com/api/list-models/">Lists &amp; Models | <b>DeepSeek</b></a>
@@ -998,6 +1239,54 @@ mod tests {
         assert_eq!(hits[0].snippet, "Lists the currently available models.");
         assert_eq!(hits[1].url, "https://example.com/a?b=1");
         assert!(hits[1].snippet.is_empty());
+    }
+
+    /// Trimmed from the lite page's real markup: single-quoted classes, the
+    /// snippet in the row under the title, no redirector around the address.
+    const DDG_LITE: &str = r#"
+        <tr><td valign="top">1.&nbsp;</td>
+            <td><a rel="nofollow" href="https://pogoda.onet.pl/prognoza-pogody/warszawa-357732" class='result-link'>Pogoda Warszawa - Prognoza godzinowa</a></td>
+        </tr>
+        <tr><td>&nbsp;&nbsp;&nbsp;</td>
+            <td class='result-snippet'>Sprawdź prognozę pogody dla <b>Warszawa</b> na dziś.</td>
+        </tr>
+        <tr><td>&nbsp;&nbsp;&nbsp;</td><td><span class='link-text'>pogoda.onet.pl</span></td></tr>
+        <tr><td valign="top">2.&nbsp;</td>
+            <td><a rel="nofollow" href="https://example.com/b?x=1&amp;y=2" class='result-link'>Second &amp; last</a></td>
+        </tr>
+    "#;
+
+    #[test]
+    fn ddg_lite_results_parse_with_single_quoted_classes() {
+        let hits = parse_ddg_lite(DDG_LITE);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "Pogoda Warszawa - Prognoza godzinowa");
+        assert_eq!(
+            hits[0].url,
+            "https://pogoda.onet.pl/prognoza-pogody/warszawa-357732"
+        );
+        assert_eq!(hits[0].snippet, "Sprawdź prognozę pogody dla Warszawa na dziś.");
+        assert_eq!(hits[1].title, "Second & last");
+        assert_eq!(hits[1].url, "https://example.com/b?x=1&y=2");
+        assert!(hits[1].snippet.is_empty());
+    }
+
+    /// The one that bricked search: every engine cooling meant the chain asked
+    /// nobody at all, so a single block silenced search until the app restarted.
+    #[test]
+    fn a_chain_with_every_engine_cooling_still_has_engines_to_ask() {
+        for engine in FREE_BACKENDS {
+            cool_down(engine, Duration::from_secs(600));
+        }
+        let (fresh, chilled) = engine_split();
+        assert!(fresh.is_empty(), "every engine is cooling, none is fresh");
+        assert_eq!(chilled.len(), FREE_BACKENDS.len(), "all of them stay in the chain");
+        for engine in FREE_BACKENDS {
+            cool_down(engine, Duration::ZERO);
+        }
+        let (fresh, chilled) = engine_split();
+        assert_eq!(fresh.len(), FREE_BACKENDS.len());
+        assert!(chilled.is_empty());
     }
 
     /// Trimmed from a real Bing answer: the address is the redirector, the title
@@ -1057,6 +1346,62 @@ mod tests {
         let body = "x".repeat(900);
         assert!(!format_hits(&[hit(&body)]).contains("headlines only"));
         assert!(!format_hits(&[]).contains("headlines only"));
+    }
+
+    /// Bing answers "project zomboid build 42" as Microsoft Project; the word it
+    /// keeps is the first one, so the fix is to put the distinctive word there.
+    #[test]
+    fn a_generic_first_word_is_moved_so_bing_keeps_the_query() {
+        assert_eq!(
+            lead_with_distinctive("project zomboid build 42").as_deref(),
+            Some("zomboid project build 42")
+        );
+        assert_eq!(
+            lead_with_distinctive("pogoda Warszawa dziś").as_deref(),
+            Some("Warszawa pogoda dziś")
+        );
+        // Already leading, or one word
+        assert_eq!(lead_with_distinctive("zomboid build 42"), None);
+        assert_eq!(lead_with_distinctive("zomboid"), None);
+        // Nothing long enough to be a name: leave the question in the order it was asked
+        assert_eq!(lead_with_distinctive("ok to ja"), None);
+    }
+
+    /// The caption sits in `div.b_caption > p` right under the heading; this is
+    /// the structure the live page really has (2026-12), trimmed to two results.
+    const BING_CAPTION: &str = r#"
+    <li class="b_algo" data-id iid=SERP.5146><div class="b_tpcn"><a class="tilk" aria-label="projectzomboid.com" RedirectUrl="" tabindex="-1" target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=1&amp;u=a1aHR0cHM6Ly9wcm9qZWN0em9tYm9pZC5jb20vYmxvZy8&amp;ntb=1"><div class="tptxt"><div class="tptt">projectzomboid.com</div></div></a></div><h2><a target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=2&amp;u=a1aHR0cHM6Ly9wcm9qZWN0em9tYm9pZC5jb20vYmxvZy8&amp;ntb=1" h="ID=SERP,5146.2"><strong>Project Zomboid</strong> - The Ultimate Zombie Survival RPG</a></h2><div class="b_caption"><p class="b_lineclamp2" data-rslinkclamp-iid="">Project Zomboid is the ultimate in zombie survival. …<a class="b_algoReadMore" target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=3">Przeczytaj więcej</a></p></div></li>
+    <li class="b_algo" data-id iid=SERP.5162><h2><a href="https://example.com/plain">Plain result</a></h2></li>
+    "#;
+
+    #[test]
+    fn a_bing_caption_under_the_heading_becomes_the_snippet() {
+        assert_eq!(
+            paragraph("</a></h2><div class=\"b_caption\"><p class=\"b_lineclamp2\">One &amp; two <b>bold</b></p></div>"),
+            "One & two bold"
+        );
+        assert_eq!(paragraph("<div>no paragraph here</div>"), "");
+        assert_eq!(
+            paragraph("</a></h2><div class=\"b_caption\"><p class=\"b_lineclamp2\">A &hellip; <a href=\"x\">B</a></p></div>"),
+            "A … B"
+        );
+        let isolated = r#"><p class="b_lineclamp2" data-rslinkclamp-iid="">Project Zomboid is the ultimate in zombie survival. …<a class="b_algoReadMore" target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=3">Przeczytaj więcej</a></p></div></li>"#;
+        assert_eq!(
+            paragraph(isolated),
+            "Project Zomboid is the ultimate in zombie survival. …Przeczytaj więcej"
+        );
+        assert_eq!(caption(r#"<h2 x</h2><div class="b_caption"><p>From the caption</p></div>"#), "From the caption");
+        assert_eq!(caption("<h2 x</h2>"), "");
+        let hits = parse_bing(BING_CAPTION);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "Project Zomboid - The Ultimate Zombie Survival RPG");
+        assert_eq!(hits[0].url, "https://projectzomboid.com/blog/");
+        assert_eq!(
+            hits[0].snippet,
+            "Project Zomboid is the ultimate in zombie survival. …"
+        );
+        assert_eq!(hits[1].title, "Plain result");
+        assert!(hits[1].snippet.is_empty());
     }
 
     /// An answer farm claimed craftable bows in vanilla B42; order decides what is read
@@ -1177,6 +1522,43 @@ mod tests {
         assert_eq!(host_of("ftp://example.com"), None);
     }
 
+    /// Opt-in: what each engine's page really looks like to this client
+    #[test]
+    fn live_engines_probe() {
+        if std::env::var("OCZI_LIVE_WEB").is_err() {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let client = client().expect("client");
+            for (name, url) in [
+                ("bing", "https://www.bing.com/search"),
+                ("brave", "https://search.brave.com/search"),
+            ] {
+                let query = "zomboid project build 42";
+                match search_page(&client, url, query).await {
+                    Ok(html) => {
+                        let hits = if name == "bing" { parse_bing(&html) } else { parse_brave(&html) };
+                        println!(
+                            "--- {name}: {} bytes, marker {:?}, {} parsed hits ---",
+                            html.len(),
+                            blocked_marker(&html),
+                            hits.len()
+                        );
+                        for hit in hits.iter().take(3) {
+                            println!("    {} | {} | snippet {} chars", hit.title, hit.url, hit.snippet.chars().count());
+                        }
+                        println!("    settled: {}", describe(&settled(hits, &html, query)));
+                    }
+                    Err(attempt) => println!("--- {name}: {} ---", describe(&attempt)),
+                }
+            }
+        });
+    }
+
     /// Opt-in against the real endpoints; a fixture cannot catch a markup change
     #[test]
     fn live_web() {
@@ -1188,16 +1570,67 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            let hits = search("duckduckgo", "euro exchange rate today")
+            let client = client().expect("client");
+
+            // Each keyless engine on its own, so a failure names the engine
+            for engine in FREE_BACKENDS {
+                let attempt = ask(engine, &client, "project zomboid build 42").await;
+                println!("--- {engine}: {} ---", describe(&attempt));
+            }
+
+            let hits = search("duckduckgo", "project zomboid build 42")
                 .await
                 .expect("duckduckgo search");
             println!("--- search ---\n{}", format_hits(&hits));
             assert!(!hits.is_empty());
             assert!(hits.iter().any(|hit| !hit.snippet.is_empty()), "no snippets parsed");
 
-            let page = fetch(&hits[0].url).await.expect("fetch first hit");
-            println!("--- page: {} ---\n{}", hits[0].url, &page[..page.len().min(600)]);
+            // Some result has to be readable; the wiki refuses this client, which
+            // the app reports as an error instead of pretending it read the page.
+            let mut readable = None;
+            for hit in &hits {
+                if let Ok(text) = fetch(&hit.url).await {
+                    readable = Some((hit.url.clone(), text));
+                    break;
+                }
+            }
+            let (url, page) = readable.expect("none of the results could be read");
+            println!("--- page: {url} ---\n{}", &page[..page.len().min(600)]);
             assert!(!page.trim().is_empty());
+
+            // The reported failure: DuckDuckGo throttles this address (it answers an
+            // empty 202 for both of its pages), and the user still gets an answer.
+            cool_family("duckduckgo", BLOCK_COOLDOWN);
+            let started = Instant::now();
+            let hits = search("duckduckgo", "project zomboid build 42")
+                .await
+                .expect("search with DuckDuckGo blocked");
+            println!(
+                "--- ddg blocked: {} hits in {:?}, first {} ---",
+                hits.len(),
+                started.elapsed(),
+                hits[0].url
+            );
+            assert!(!hits.is_empty(), "a throttled DuckDuckGo silenced the whole search");
+
+            // With every engine cooling the chain used to ask nobody at all
+            for engine in FREE_BACKENDS {
+                cool_family(engine, BLOCK_COOLDOWN);
+            }
+            let started = Instant::now();
+            let attempt = free_search(&client, "project zomboid build 42").await;
+            println!(
+                "--- every engine cooling: {} in {:?} ---",
+                match &attempt {
+                    Ok(hits) => format!("{} hits", hits.len()),
+                    Err(err) => err.clone(),
+                },
+                started.elapsed()
+            );
+            assert!(
+                attempt.is_ok() || started.elapsed() < FREE_BUDGET + ENGINE_TIMEOUT,
+                "the chain ran past its budget"
+            );
         });
     }
 }

@@ -2,6 +2,18 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.24 — 2026-12-08
+
+**Darmowe wyszukiwanie nie milknie po jednej blokadzie: drugi endpoint DuckDuckGo, druga szansa dla silnika w cooldownie i twardy limit czasu.**
+
+- Gdy strona HTML DuckDuckGo odpowiada 202 (limit dla tego adresu), wyszukiwarka sięga po jego lekką stronę (`lite`) — dopóki limit obejmuje obie, blokada obu naraz przenosi od razu na Binga, zamiast marnować rundę.
+- Bing przy kliencie, który nie jest przeglądarką, buduje wyniki z pierwszego słowa zapytania („project zomboid build 42" dostawało Microsoft Project). Gdy nic nie pasuje, pyta drugi raz z najbardziej wyróżniającym słowem na początku — i wtedy trafia.
+- Wyniki Binga mają znów treść, nie same nagłówki: parser urywał wynik na klasie `b_algoReadMore` w podpisie, więc każde streszczenie kończyło się w połowie.
+- Silnik, który przed chwilą odmówił, nie jest już pomijany do końca cooldownu: gdy świeże silniki nic nie dadzą, dostaje jeszcze jedną próbę. Wcześniej wszystkie trzy mogły siedzieć w cooldownie naraz i wyszukiwanie nie pytało nikogo — stąd „żadna wyszukiwarka nie odpowiada" przez kilka minut z rzędu.
+- Każdy silnik ma 7 s, a cały łańcuch 16 s: zamiast czekać na trzy piętnastosekundowe timeouty, odpowiedź albo błąd przychodzi w czasie, który da się przeczytać.
+- Błąd mówi, który silnik zawiódł i jak (`blocked`, `failed`, `no results`), więc log i odpowiedź pozwalają sprawdzić przyczynę zamiast zgadywać.
+- Parsowanie wyników czyta klasy w obu stylach cudzysłowów, więc zmiana markupu w jednym miejscu nie wyłącza silnika.
+
 ## 0.5.23 — 2026-12-01
 
 **Zwykłe zdania znów odpowiadają bez wyszukiwania — do sieci idą tylko pytania i zdania z nazwą.**
