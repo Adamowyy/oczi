@@ -1,7 +1,7 @@
 {
   "name": "oczi",
   "private": true,
-  "version": "0.5.26",
+  "version": "0.5.24",
   "type": "module",
   "scripts": {
     "dev": "vite",

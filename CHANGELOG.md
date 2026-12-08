@@ -2,33 +2,15 @@
 
 All notable changes to **Oczi** are recorded here.
 
-## 0.5.26 — 2026-12-08
-
-**Strona, która blokuje, przestaje być źródłem — odpowiedź powstaje z tych, które odpowiadają.**
-
-- Strona, która odmawia (403), jest od tej chwili pomijana: jej wyniki znikają z kolejnych wyszukiwań, zamiast wracać do modelu jako link, który i tak się nie otworzy.
-- Nie ponawiamy odmowy — szkoda rundy na to samo. Lusterko wiki (fextralife) idzie na początek listy źródeł, więc pytanie o mechanikę gry nadal ma co czytać.
-
-## 0.5.25 — 2026-12-08
-
-**Myślenie DeepSeeka wraca do API, a polska odmiana nie gubi wyników.**
-
-- DeepSeek w trybie myślenia wymaga odesłania własnego toku rozumowania przy każdej wiadomości asystenta — bez tego rozmowa kończyła się błędem 400. Teraz tok jedzie razem z odpowiedzią i z wywołaniem narzędzia.
-- Historia z wcześniejszej wersji tego pola nie ma, więc żądanie idzie drugi raz bez niego, zamiast pokazywać błąd.
-- Pytanie po polsku („jak naprawić broń w pz") przestaje być odrzucane: trafność liczy się po rdzeniu wyrazu, więc „naprawić" pasuje do „naprawa", a „broń" do „broni".
-- Strona, która odmawia na chwilę (wiki za limitem), jest proszona raz jeszcze po 1,5 s, zamiast od razu trafiać na listę odmawiających.
-
 ## 0.5.24 — 2026-12-08
 
-**Darmowe wyszukiwanie nie milknie po jednej blokadzie: drugi endpoint DuckDuckGo, druga szansa dla silnika w cooldownie i twardy limit czasu.**
+**Search keeps answering when a free engine throttles, and DeepSeek's thinking mode stops failing the turn.**
 
-- Gdy strona HTML DuckDuckGo odpowiada 202 (limit dla tego adresu), wyszukiwarka sięga po jego lekką stronę (`lite`) — dopóki limit obejmuje obie, blokada obu naraz przenosi od razu na Binga, zamiast marnować rundę.
-- Bing przy kliencie, który nie jest przeglądarką, buduje wyniki z pierwszego słowa zapytania („project zomboid build 42" dostawało Microsoft Project). Gdy nic nie pasuje, pyta drugi raz z najbardziej wyróżniającym słowem na początku — i wtedy trafia.
-- Wyniki Binga mają znów treść, nie same nagłówki: parser urywał wynik na klasie `b_algoReadMore` w podpisie, więc każde streszczenie kończyło się w połowie.
-- Silnik, który przed chwilą odmówił, nie jest już pomijany do końca cooldownu: gdy świeże silniki nic nie dadzą, dostaje jeszcze jedną próbę. Wcześniej wszystkie trzy mogły siedzieć w cooldownie naraz i wyszukiwanie nie pytało nikogo — stąd „żadna wyszukiwarka nie odpowiada" przez kilka minut z rzędu.
-- Każdy silnik ma 7 s, a cały łańcuch 16 s: zamiast czekać na trzy piętnastosekundowe timeouty, odpowiedź albo błąd przychodzi w czasie, który da się przeczytać.
-- Błąd mówi, który silnik zawiódł i jak (`blocked`, `failed`, `no results`), więc log i odpowiedź pozwalają sprawdzić przyczynę zamiast zgadywać.
-- Parsowanie wyników czyta klasy w obu stylach cudzysłowów, więc zmiana markupu w jednym miejscu nie wyłącza silnika.
+- DuckDuckGo's two no-JS pages share one rate limit, so a single 202 cooled both; an engine on cooldown is now tried once more at the end of the chain instead of leaving it with nobody to ask, one engine is bounded to 7 s and the whole chain to 16 s.
+- Bing builds its answer from the first word for a client that is not a browser — "project zomboid build 42" came back as Microsoft Project — so it is asked again with the distinctive word in front, and its snippets are read from the caption under the heading that the old block cut truncated at the "read more" link.
+- Results are scored on the first four letters of a word, so a Polish question's "naprawić" meets a title's "naprawa" instead of every result looking off-topic.
+- A host that answers 403 is dropped rather than asked twice, and its links stop coming back for a while; the fextralife mirror leads for Project Zomboid.
+- DeepSeek's thinking mode needs its own trace back on every assistant message and answered 400 without it; the trace now travels with the answer and with the tool calls, and a history written before this rule is stripped and sent again.
 
 ## 0.5.23 — 2026-12-01
 
