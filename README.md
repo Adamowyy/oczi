@@ -105,7 +105,7 @@ still sit there and look pretty, but she cannot answer anything.
 
 The **Games** pill needs a free API key from [gg.deals](https://gg.deals/settings/)
 (Settings → Integrations) and a region code (`pl`, `de`, `gb`, `us`…), which picks the currency , 
-`pl` gets złoty, and without a region the API answers in dollars. Free keys are meant for
+`pl` gets zloty, and without a region the API answers in dollars. Free keys are meant for
 personal, hobby and open-source use, so Oczi shows the link back to the game's GG.deals page
 that their terms ask for. The card reads only GG.deals' `prices/by-steam-app-id` and Steam's
 store search; nothing is scraped and nothing about your library leaves the machine.
