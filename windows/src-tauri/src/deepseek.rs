@@ -1114,12 +1114,30 @@ pub async fn send(
             messages.len(),
             body.to_string().len()
         ));
-        let response = call_with_retry(&key, &body, provider).await?;
+        let response = match call_with_retry(&key, &body, provider).await {
+            Ok(response) => response,
+            Err(err) if err.contains("reasoning_content") => {
+                // The provider's own words: its trace has to travel back. History from
+                // before this fix has none, so drop the field rather than fail the turn.
+                crate::log::line(
+                    "chat  the provider refused the reasoning field, retrying without it"
+                        .to_string(),
+                );
+                strip_reasoning(&mut body);
+                call_with_retry(&key, &body, provider).await?
+            }
+            Err(err) => return Err(err),
+        };
 
         let message = response
             .pointer("/choices/0/message")
             .cloned()
             .ok_or_else(|| "The model sent no message.".to_string())?;
+        // DeepSeek answers 400 unless the assistant messages of a thinking turn carry
+        // their own trace back, so it is kept with the answer and the tool calls.
+        let trace = matches!(provider.reasoning, providers::Reasoning::ThinkingSwitch)
+            .then(|| message.get("reasoning_content").cloned())
+            .flatten();
         let mut visible = message
             .get("content")
             .and_then(Value::as_str)
@@ -1170,19 +1188,26 @@ pub async fn send(
                 // The answer belongs in the conversation. Without it the model came
                 // back to a stack of its own unanswered questions, so it replied to
                 // all of them at once and repeated what it had already said.
-                turn.push(json!({ "role": "assistant", "content": said }));
+                let mut answered = json!({ "role": "assistant", "content": said });
+                if let Some(trace) = &trace {
+                    answered["reasoning_content"] = trace.clone();
+                }
+                turn.push(answered);
             }
             break;
         }
 
-        // The assistant's tool-call message has to travel back exactly as it
-        // arrived, minus the reasoning trace, which the API rejects on the way in.
+        // The assistant's tool-call message travels back as it arrived: the API
+        // rejects a thinking turn whose trace is missing, and it looks at the calls.
         let said = visible.trim();
-        let assistant = json!({
+        let mut assistant = json!({
             "role": "assistant",
             "content": if said.is_empty() { Value::Null } else { json!(said) },
             "tool_calls": calls,
         });
+        if let Some(trace) = &trace {
+            assistant["reasoning_content"] = trace.clone();
+        }
         messages.push(assistant.clone());
         turn.push(assistant);
 
@@ -1355,6 +1380,17 @@ fn starting_model(provider: &Provider, wanted: &str) -> String {
         .find(|model| !unavailable_recently(model))
         .unwrap_or(wanted)
         .to_string()
+}
+
+/// Every reasoning trace out of a request body, for a provider that refuses the field
+fn strip_reasoning(body: &mut Value) {
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages.iter_mut() {
+            if let Some(object) = message.as_object_mut() {
+                object.remove("reasoning_content");
+            }
+        }
+    }
 }
 
 /// Up to MAX_ATTEMPTS, moving to another model on 503 or 429 rather than asking twice
@@ -1702,6 +1738,28 @@ mod tests {
         let provider = providers::get("deepseek");
         mark_unavailable("deepseek-flash");
         assert_eq!(starting_model(provider, "deepseek-flash"), "deepseek-flash");
+    }
+
+    /// DeepSeek's thinking mode takes its own trace back on every assistant message
+    /// and answers 400 without it; a history written before that rule is stripped.
+    #[test]
+    fn a_refused_reasoning_field_is_dropped_from_every_message() {
+        let mut body = json!({
+            "model": "deepseek-flash",
+            "messages": [
+                { "role": "system", "content": "s" },
+                { "role": "assistant", "content": "a", "reasoning_content": "why" },
+                { "role": "assistant", "content": null, "tool_calls": [], "reasoning_content": "why" },
+                { "role": "user", "content": "q" },
+            ]
+        });
+        strip_reasoning(&mut body);
+        for message in body["messages"].as_array().unwrap() {
+            assert!(message.get("reasoning_content").is_none(), "{message}");
+        }
+        // Nothing else is taken out with it
+        assert_eq!(body["messages"][1]["content"], json!("a"));
+        assert_eq!(body["messages"].as_array().unwrap().len(), 4);
     }
 
     #[test]
