@@ -97,7 +97,12 @@ function scan(files) {
   for (const file of files) {
     if (RUST_SKIP.has(file.split(/[\\/]/).pop())) continue;
     const lines = readFileSync(file, "utf8").split("\n");
+    // Test fixtures hold real result text and real queries; that is data, not copy
+    const testsAt = file.endsWith(".rs")
+      ? lines.findIndex((line) => /^\s*mod tests\b/.test(line))
+      : -1;
     lines.forEach((line, i) => {
+      if (testsAt >= 0 && i >= testsAt) return;
       const code = line.trim();
       if (code.startsWith("//") || code.startsWith("*") || code.startsWith("/*")) return;
       // the HTML entity table maps names to letters like ó, which is not a word
