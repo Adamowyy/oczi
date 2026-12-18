@@ -2171,6 +2171,7 @@ function buildDebloat(actions: ViewActions): ViewHost {
             d.sweepNote?.text ?? null,
             d.sweepFreed ? JSON.stringify(d.sweepFreed) : "none",
             d.sweepPicked ? d.sweepPicked.join("+") : "all",
+            d.sweepOpen.join("+"),
           ].join(",")
         : "none";
       const next = d
