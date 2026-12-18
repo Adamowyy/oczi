@@ -2,6 +2,17 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.25 — 2026-12-18
+
+**The cleaning tab finds what the old sweep missed, and says why anything stayed.**
+
+- The sweep now names the caches apps and launchers rebuild: Discord, Slack, Teams, Spotify, VS Code, Steam's in-app browser and the Chromium inside the game launchers, plus the browser HTTP caches behind their own careful button.
+- Browser caches mean the `Cache` and `Code Cache` folders only. Cookies, logins and site storage are never named, and a path guard refuses anything that is not a cache folder.
+- Folders only an administrator may empty are now part of the same prompt: NVIDIA's `UpdateFramework` and `Downloader` copies, `C:\NVIDIA` and the older driver package used to be left out of "clear everything", which is why gigabytes stayed behind after a sweep that reported success.
+- Files go one at a time instead of folder by folder: one file a program holds open no longer takes its whole folder with it, and its bytes come back as held open rather than dropped.
+- The temp folder keeps files written in the last day, `Windows.old` is left to Windows' own Disk Cleanup, and a quote in a path can no longer end the administrator script it sits in.
+- The report after a sweep gives the freed and the left-over bytes with the reason, and the rows are measured again right after.
+
 ## 0.5.24 — 2026-12-08
 
 **Search keeps answering when a free engine throttles, and DeepSeek's thinking mode stops failing the turn.**

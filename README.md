@@ -30,6 +30,7 @@ insist, and does the small jobs without pulling you out of what you were doing.
 - **Pinned screenshots**: `Ctrl+Shift+P` pins a region on top of everything, on any monitor.
 - **Health**: one click reads load, logs, disks, startup and crashes down to the driver, then scores.
 - **Debloat**: the packages Windows brought with it, removed only where you tick, and the result read back.
+- **Cleanup**: the temp folder, the Recycle Bin and the caches apps, browsers and launchers rebuild, each with its size, what was freed and what stayed held open.
 - **Watch**: 15 or 30 minutes of every freeze, with the process that was on the processor then.
 - **Game prices**: type a title; the cheapest key beside Steam's price, both record lows.
 - **Out of the way**: hides in the top edge; `Alt+R` summons her, `Ctrl+Shift+S` snips.
