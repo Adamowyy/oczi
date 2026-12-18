@@ -2,7 +2,7 @@
 
 All notable changes to **Oczi** are recorded here.
 
-## 0.5.27 — unreleased
+## 0.5.27 — 2026-12-18
 
 **The cleaning tab explains itself: what each row removes, what it leaves alone, and which folders it would delete.**
 
