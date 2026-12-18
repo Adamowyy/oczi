@@ -189,27 +189,47 @@ function secretRow(field: SecretField, present: Record<string, boolean>): HTMLEl
     });
   }
   const saveBtn = h("button", { text: t("set.save") });
+  const clearBtn = h("button", { class: "danger", text: t("set.keyRemove") });
+  clearBtn.style.display = stored ? "" : "none";
   const dotEl = statusDot(stored);
   const note = h("span", { class: "hint" });
   saveBtn.addEventListener("click", async () => {
     const value = input.value.trim();
+    // An empty field is not a request to delete: only the remove button clears a stored key
+    if (!value) return;
     try {
       await Bridge.secretSet(field.key, value);
-      present[field.key] = value.length > 0;
+      present[field.key] = true;
+      clearBtn.style.display = "";
       if (field.secret) {
         input.value = "";
-        input.placeholder = value ? t("set.stored") : field.placeholder;
+        input.placeholder = t("set.stored");
       }
-      dotEl.style.background = value ? "#22c55e" : "#f4505e";
+      dotEl.style.background = "#22c55e";
       note.textContent = "";
     } catch (err) {
       dotEl.style.background = "#f5a524";
       note.textContent = String(err);
     }
   });
+  clearBtn.addEventListener("click", async () => {
+    try {
+      await Bridge.secretClear(field.key);
+      present[field.key] = false;
+      clearBtn.style.display = "none";
+      if (field.secret) {
+        input.value = "";
+        input.placeholder = field.placeholder;
+      }
+      dotEl.style.background = "#f4505e";
+      note.textContent = "";
+    } catch (err) {
+      note.textContent = String(err);
+    }
+  });
   return h("div", { class: "row" },
     h("label", { style: "min-width:104px", text: t(field.labelKey) }),
-    input, saveBtn, dotEl, note,
+    input, saveBtn, clearBtn, dotEl, note,
   );
 }
 
