@@ -1262,6 +1262,7 @@ async function loadDebloat() {
     sweepNote: previous?.sweepNote ?? null,
     sweepFreed: previous?.sweepFreed ?? null,
     sweepPicked: previous?.sweepPicked ?? null,
+    sweepOpen: previous?.sweepOpen ?? [],
   };
   State.notify();
   // Each reading is its own call and failure, in sequence the window looked dead
@@ -1890,19 +1891,19 @@ function sweepPicked(d: DebloatState, report: SweepReport): string[] {
   return d.sweepPicked.filter((id) => known.includes(id));
 }
 
-/** One row per category: its name and the line that explains its size */
-const SWEEP_ROWS: { id: string; label: TextKey; note: TextKey }[] = [
-  { id: "apps", label: "clean.apps", note: "clean.appsSize" },
-  { id: "browsers", label: "clean.browsers", note: "clean.browsersSize" },
-  { id: "dev", label: "clean.dev", note: "clean.devSize" },
-  { id: "crash", label: "clean.crash", note: "clean.crashSize" },
-  { id: "system", label: "clean.system", note: "clean.systemSize" },
-  { id: "nvidia", label: "clean.nvidia", note: "clean.nvidiaSize" },
-  { id: "update", label: "clean.update", note: "clean.updateSize" },
-  { id: "installer", label: "clean.installer", note: "clean.installerSize" },
-  { id: "msi", label: "clean.msi", note: "clean.msiSize" },
-  { id: "leftovers", label: "clean.leftovers", note: "clean.leftoversSize" },
-  { id: "downloads", label: "clean.downloads", note: "clean.downloadsSize" },
+/** One row per category: its name, the short line under it and the detail behind the toggle */
+const SWEEP_ROWS: { id: string; label: TextKey; note: TextKey; detail: TextKey }[] = [
+  { id: "apps", label: "clean.apps", note: "clean.appsSize", detail: "clean.appsWhat" },
+  { id: "browsers", label: "clean.browsers", note: "clean.browsersSize", detail: "clean.browsersWhat" },
+  { id: "dev", label: "clean.dev", note: "clean.devSize", detail: "clean.devWhat" },
+  { id: "crash", label: "clean.crash", note: "clean.crashSize", detail: "clean.crashWhat" },
+  { id: "system", label: "clean.system", note: "clean.systemSize", detail: "clean.systemWhat" },
+  { id: "nvidia", label: "clean.nvidia", note: "clean.nvidiaSize", detail: "clean.nvidiaWhat" },
+  { id: "update", label: "clean.update", note: "clean.updateSize", detail: "clean.updateWhat" },
+  { id: "installer", label: "clean.installer", note: "clean.installerSize", detail: "clean.installerWhat" },
+  { id: "msi", label: "clean.msi", note: "clean.msiSize", detail: "clean.msiWhat" },
+  { id: "leftovers", label: "clean.leftovers", note: "clean.leftoversSize", detail: "clean.leftoversWhat" },
+  { id: "downloads", label: "clean.downloads", note: "clean.downloadsSize", detail: "clean.downloadsWhat" },
 ];
 
 function sweepBlock(d: DebloatState): HTMLElement {
@@ -1944,11 +1945,49 @@ function sweepBlock(d: DebloatState): HTMLElement {
         : chosen.filter((id) => id !== row.id);
       State.notify();
     });
-    block.append(h("label", { class: "game-row sweep-row" }, box, name));
+    // The row keeps its tick and name; the toggle beside it explains in plain words what
+    // cleaning this row really removes, and what it leaves alone
+    const open = d.sweepOpen.includes(row.id);
+    const more = h("button", {
+      class: "sweep-more",
+      text: t(open ? "clean.less" : "clean.more"),
+      disabled: d.sweepBusy !== null,
+      onclick: () => {
+        d.sweepOpen = open
+          ? d.sweepOpen.filter((id) => id !== row.id)
+          : [...d.sweepOpen, row.id];
+        State.notify();
+      },
+    });
+    block.append(
+      h(
+        "div",
+        { class: "sweep-head" },
+        h("label", { class: "game-row sweep-row" }, box, name),
+        more,
+      ),
+    );
+    if (open) {
+      block.append(h("div", { class: "sweep-detail", text: t(row.detail) }));
+    }
+    // A manual row names every folder or file it would delete, with its size, in a list of
+    // its own — big enough to read and compare before ticking anything
     if (found && found.items.length > 0) {
-      const shown = found.items.slice(0, 8).join(", ");
-      const more = found.items.length > 8 ? ` +${found.items.length - 8}` : "";
-      block.append(h("div", { class: "game-note", text: `${shown}${more}` }));
+      const list = h("div", { class: "sweep-items" });
+      for (const item of found.items) {
+        list.append(
+          h(
+            "div",
+            { class: "sweep-item" },
+            h("span", { class: "sweep-item-name", text: item.name }),
+            h("span", { class: "sweep-item-size", text: bytes(item.bytes) }),
+          ),
+        );
+      }
+      block.append(list);
+      if (row.id === "leftovers") {
+        block.append(h("div", { class: "game-note", text: t("clean.leftoversWarn") }));
+      }
     }
   }
   if (d.sweepNote) {

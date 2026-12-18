@@ -239,6 +239,8 @@ export interface DebloatState {
   sweepFreed: SweepFreed | null;
   /** Category ids ticked in the sweep list; null means every safe category is ticked */
   sweepPicked: string[] | null;
+  /** Category ids whose "what it removes" line is open */
+  sweepOpen: string[];
 }
 
 /** Game Bar as Windows reports it; policy is null when nobody set one */
@@ -297,6 +299,12 @@ export interface CleanFreed {
   skipped: number;
 }
 
+/** One folder or file a manual row would delete, with its own weight */
+export interface SweepItem {
+  name: string;
+  bytes: number;
+}
+
 /** Caches and leftovers the cleaning sweep knows, one entry per category. */
 export interface SweepCategory {
   id: string;
@@ -310,8 +318,8 @@ export interface SweepCategory {
   blocked: boolean;
   /** Apps holding this cache open right now */
   running: string[];
-  /** Folder or file names a manual category would move */
-  items: string[];
+  /** Folders or files a manual category would delete, biggest first */
+  items: SweepItem[];
 }
 
 export interface SweepReport {

@@ -1466,7 +1466,12 @@ pub fn run() {
                 line.push_str(&format!("  running: {}", category.running.join(", ")));
             }
             if !category.items.is_empty() {
-                line.push_str(&format!("  items: {}", category.items.join(", ")));
+                let listed: Vec<String> = category
+                    .items
+                    .iter()
+                    .map(|item| format!("{} ({} B)", item.name, item.bytes))
+                    .collect();
+                line.push_str(&format!("  items: {}", listed.join(", ")));
             }
             println!("{line}");
         }

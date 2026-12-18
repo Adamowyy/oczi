@@ -2,6 +2,15 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.27 — unreleased
+
+**The cleaning tab explains itself: what each row removes, what it leaves alone, and which folders it would delete.**
+
+- Every row has a **What it removes** toggle with a plain-words answer: what gets deleted, and what stays. The browser row says it plainly in the row itself — HTTP cache only, no cookies, logins, passwords or history — and the app/launcher row says no settings, saves or accounts.
+- Folders left by uninstalled apps and old installers in Downloads are listed by name with each folder's size, biggest first, in a readable list under the row instead of a comma-separated note.
+- A warning under that list says the folders may hold game saves or settings, to check them before cleaning, and that they are deleted for good.
+- The folder rows carry no clipped text: the notes wrap inside the panel, and each row now shows its own toggle in place of a longer line.
+
 ## 0.5.26 — 2026-12-18
 
 **The cleaning tab reaches the rest of what Windows leaves behind, and browser caches join the safe button.**
