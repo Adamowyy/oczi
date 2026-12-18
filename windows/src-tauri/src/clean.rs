@@ -1990,8 +1990,7 @@ fn sweep_manual(id: &str, entries: Vec<(PathBuf, u64)>) -> SweepFreed {
     }
 }
 
-/// The categories a tick in the list may clear, in tab order. The manual ones (abandoned
-/// folders, old installers) stay out of the everything button and the safe sweep.
+/// The categories a tick in the list may clear, in tab order
 const PICKABLE_IDS: [&str; 9] = [
     "apps",
     "browsers",
@@ -2004,6 +2003,9 @@ const PICKABLE_IDS: [&str; 9] = [
     "msi",
 ];
 
+/// The two rows that start unticked; "clean everything" clears them all the same
+const MANUAL_IDS: [&str; 2] = ["leftovers", "downloads"];
+
 /// Splits a ticked selection into safe category ids and manual ones; anything else is refused
 fn split_selection<'a>(ids: &'a [String]) -> Result<(HashSet<&'a str>, Vec<&'a str>), String> {
     let mut safe: HashSet<&str> = HashSet::new();
@@ -2012,7 +2014,7 @@ fn split_selection<'a>(ids: &'a [String]) -> Result<(HashSet<&'a str>, Vec<&'a s
         let name = id.as_str();
         if PICKABLE_IDS.contains(&name) {
             safe.insert(name);
-        } else if matches!(name, "leftovers" | "downloads") {
+        } else if MANUAL_IDS.contains(&name) {
             if !manual.contains(&name) {
                 manual.push(name);
             }
@@ -2047,17 +2049,40 @@ pub fn sweep_selected(ids: &[String]) -> SweepFreed {
         } else {
             old_installers()
         };
-        let moved = sweep_manual(id, entries);
-        result.freed += moved.freed;
-        result.files += moved.files;
-        result.left += moved.left;
-        result.locked += moved.locked;
-        result.denied += moved.denied;
-        if result.error.is_none() {
-            result.error = moved.error;
-        }
-        result.parts.extend(moved.parts);
+        merge_manual(&mut result, sweep_manual(id, entries));
     }
+    result
+}
+
+/// Adds a manual category's result on top of a running answer
+fn merge_manual(result: &mut SweepFreed, moved: SweepFreed) {
+    result.freed += moved.freed;
+    result.files += moved.files;
+    result.left += moved.left;
+    result.locked += moved.locked;
+    result.denied += moved.denied;
+    if result.error.is_none() {
+        result.error = moved.error;
+    }
+    result.parts.extend(moved.parts);
+}
+
+/// Everything the tab lists: every safe category under one administrator prompt and both manual
+/// categories deleted for good. The ticks do not matter here; that is what "clean selected" is for.
+fn sweep_everything() -> SweepFreed {
+    let mut result = sweep_chosen(&PICKABLE_IDS.iter().copied().collect());
+    for id in MANUAL_IDS {
+        let entries = if id == "leftovers" {
+            leftovers()
+        } else {
+            old_installers()
+        };
+        merge_manual(&mut result, sweep_manual(id, entries));
+    }
+    log::line(format!(
+        "clean everything: {} B freed, {} B left, {} B held open, {} B refused",
+        result.freed, result.left, result.locked, result.denied
+    ));
     result
 }
 
@@ -2196,8 +2221,8 @@ fn sweep_chosen(wanted: &HashSet<&str>) -> SweepFreed {
     finish(parts, error)
 }
 
-/// Clears one category, or every safe one under a single prompt. Never the temp folder, the
-/// Recycle Bin or a shader cache.
+/// Clears one category, or everything the tab lists (safe categories and both manual ones).
+/// Never the temp folder, the Recycle Bin or a shader cache.
 pub fn sweep_run(id: &str) -> SweepFreed {
     match id {
         "apps" => finish(vec![plain_part("apps", &app_cache_paths(&app_caches()))], None),
@@ -2229,7 +2254,7 @@ pub fn sweep_run(id: &str) -> SweepFreed {
         }
         "leftovers" => sweep_manual("leftovers", leftovers()),
         "downloads" => sweep_manual("downloads", old_installers()),
-        "safe" | "all" => sweep_chosen(&PICKABLE_IDS.iter().copied().collect()),
+        "safe" | "all" => sweep_everything(),
         other => finish(
             Vec::new(),
             // i18n-ok: a programming mistake, not a sentence for the window.
@@ -2600,6 +2625,10 @@ mod tests {
         let (safe, manual) = split_selection(&ids).expect("a known selection");
         assert!(safe.contains("apps") && safe.len() == 1);
         assert_eq!(manual, vec!["leftovers", "downloads"]);
+        let one = ["leftovers".to_string()];
+        let (only_safe, only_manual) = split_selection(&one).expect("a manual tick");
+        assert!(only_safe.is_empty());
+        assert_eq!(only_manual, vec!["leftovers"]);
         let report = sweep_scan();
         let safe_in_tab: Vec<String> = report
             .categories
@@ -2608,6 +2637,13 @@ mod tests {
             .map(|c| c.id.clone())
             .collect();
         assert_eq!(safe_in_tab, PICKABLE_IDS.to_vec());
+        let manual_in_tab: Vec<String> = report
+            .categories
+            .iter()
+            .filter(|c| c.tier == "manual")
+            .map(|c| c.id.clone())
+            .collect();
+        assert_eq!(manual_in_tab, MANUAL_IDS.to_vec());
     }
 
     /// A folder is only offered when it is old, big and names nothing installed
