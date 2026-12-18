@@ -1519,6 +1519,14 @@ fn is_published(name: &str) -> bool {
 
 // ── The sweep the cleaning tab shows ─────────────────────────────────────────
 
+/// One folder or file a manual category would delete, with its own weight so the row can list it
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepItem {
+    pub name: String,
+    pub bytes: u64,
+}
+
 /// One kind of leftover the sweep knows, as the window shows it
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1534,8 +1542,8 @@ pub struct SweepCategory {
     pub blocked: bool,
     /// Apps holding this cache open right now
     pub running: Vec<String>,
-    /// Folder or file names a manual category would move, for the row to name them
-    pub items: Vec<String>,
+    /// Folders or files a manual category would delete, biggest first, for the row to list them
+    pub items: Vec<SweepItem>,
 }
 
 /// What the tab shows before anything is clicked
@@ -1625,17 +1633,25 @@ fn sum_paths(paths: &[PathBuf]) -> (u64, u64, bool) {
     (bytes, files, blocked)
 }
 
-/// File or folder names of a manual category, as the row lists them
-fn entry_names(entries: &[(PathBuf, u64)]) -> Vec<String> {
-    entries
+/// One item per folder or file a manual category would delete, biggest first with its size
+fn entry_items(entries: &[(PathBuf, u64)]) -> Vec<SweepItem> {
+    let mut out: Vec<SweepItem> = entries
         .iter()
-        .filter_map(|(path, _)| path.file_name().map(|name| name.to_string_lossy().to_string()))
-        .collect()
+        .filter_map(|(path, size)| {
+            path.file_name().map(|name| SweepItem {
+                name: name.to_string_lossy().to_string(),
+                bytes: *size,
+            })
+        })
+        .collect();
+    // Biggest first, ties by name so the list never shuffles between two scans
+    out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.name.cmp(&b.name)));
+    out
 }
 
 /// Measure one category the way the row shows it
 fn category(id: &str) -> SweepCategory {
-    let mut items: Vec<String> = Vec::new();
+    let mut items: Vec<SweepItem> = Vec::new();
     let (bytes, files, blocked) = match id {
         "apps" => {
             let paths = app_cache_paths(&app_caches());
@@ -1663,13 +1679,13 @@ fn category(id: &str) -> SweepCategory {
         }
         "leftovers" => {
             let found = leftovers();
-            items = entry_names(&found);
+            items = entry_items(&found);
             let bytes = found.iter().map(|(_, size)| *size).sum();
             (bytes, found.len() as u64, false)
         }
         "downloads" => {
             let found = old_installers();
-            items = entry_names(&found);
+            items = entry_items(&found);
             let bytes = found.iter().map(|(_, size)| *size).sum();
             (bytes, found.len() as u64, false)
         }
@@ -2678,7 +2694,7 @@ mod tests {
             &empty,
             later,
         );
-        let names: Vec<String> = entry_names(&found);
+        let names: Vec<String> = entry_items(&found).into_iter().map(|item| item.name).collect();
         assert!(names.iter().any(|name| name == "AbandonedApp"), "found: {names:?}");
         assert!(!names.iter().any(|name| name == "TinyApp"), "too small: {names:?}");
         assert!(!names.iter().any(|name| name == "Discord"), "a known app folder: {names:?}");
@@ -2714,8 +2730,10 @@ mod tests {
         std::fs::write(dir.join("Extracted").join("app.exe"), b"x").unwrap();
         let later = SystemTime::now() + Duration::from_secs(8 * 24 * 60 * 60);
         let found = old_installers_in(&dir, later);
-        let names = entry_names(&found);
-        assert_eq!(names, vec!["setup.exe"], "found: {names:?}");
+        let items = entry_items(&found);
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, vec!["setup.exe"], "found: {items:?}");
+        assert_eq!(items[0].bytes, 1, "the row needs the size of the installer");
         // Today's download is not an old installer yet
         assert!(old_installers_in(&dir, SystemTime::now()).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -2820,5 +2838,19 @@ mod tests {
                 assert!(!text.ends_with("\\cookies"), "{}", path.display());
             }
         }
+    }
+
+    /// The folder rows list the biggest folder first and carry each size, so the list reads before a click
+    #[test]
+    fn manual_items_are_listed_biggest_first_with_their_size() {
+        let entries = vec![
+            (PathBuf::from(r"C:\Apps\Small"), 100u64),
+            (PathBuf::from(r"C:\Apps\Big"), 900u64),
+            (PathBuf::from(r"C:\Apps\Same"), 900u64),
+        ];
+        let items = entry_items(&entries);
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, vec!["Big", "Same", "Small"], "order: {names:?}");
+        assert_eq!(items.iter().map(|item| item.bytes).sum::<u64>(), 1900);
     }
 }
