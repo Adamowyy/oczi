@@ -1932,8 +1932,8 @@ function sweepBlock(d: DebloatState): HTMLElement {
       h("strong", { text: t(row.label) }),
       h("span", { class: "pkg", text }),
     );
-    // Every row ticks the same way; the two manual rows start unticked, so "Clean everything"
-    // never reaches them and a ticked one is deleted for good by "Clean selected"
+    // Every row ticks the same way; the two manual rows start unticked, a tick lets
+    // "Clean selected" take them, and "Clean everything" always clears them too
     const chosen = sweepPicked(d, report);
     const box = h("input", { type: "checkbox" }) as HTMLInputElement;
     box.checked = chosen.includes(row.id);

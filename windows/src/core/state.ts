@@ -321,8 +321,8 @@ export interface SweepReport {
   elevated: boolean;
 }
 
-/** A sweep id: `safe` clears every safe category under one prompt, `selected` only the ticked
- *  ones, and the rest are the manual categories with their own buttons. */
+/** A sweep id: `safe` clears every row on the tab, `selected` only the ticked ones, and the
+ *  rest clear a single category by name. */
 export type SweepAction = "safe" | "selected" | "leftovers" | "downloads";
 
 /** What one category's pass did, and why the rest stayed. */

@@ -9,8 +9,8 @@ All notable changes to **Oczi** are recorded here.
 - Browser caches are HTTP cache only, so they no longer stand apart: **Clean everything** clears them with the rest. A tick beside each category lets **Clean selected** clear only the ticked ones, with one administrator prompt either way, and still without touching cookies, logins or site storage.
 - A quiet line under the buttons says what the tab promises: only junk and leftovers.
 - New rows for crash dumps and error reports, the system's own leftovers (system temp, Delivery Optimization, kernel dumps, the error reports in ProgramData) and the old driver packages, all under the same one administrator prompt.
-- Every row has a tick. The safe ones start ticked, so **Clean everything** and **Clean selected** clear them straight away.
-- The folder rows for uninstalled apps and old installers in Downloads start unticked and are only reached by **Clean selected**: a ticked one is deleted for good, the same way the other categories are, and **Clean everything** never touches it.
+- Every row has a tick: **Clean everything** clears every row on the tab, the two unticked folder rows included, while **Clean selected** clears only the ticked ones. Everything is deleted for good.
+- The folder rows for uninstalled apps and old installers in Downloads start unticked as a warning and are only taken by **Clean selected** when ticked; **Clean everything** always clears them too.
 - The folder check compares against uninstall entries, Store packages and the install folders, skips system folders and anything with a current file inside, so a folder that is still in use is never offered.
 - Epic Games Launcher's web cache is picked up with the other launcher caches.
 
