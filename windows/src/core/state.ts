@@ -300,25 +300,27 @@ export interface SweepCategory {
   id: string;
   bytes: number;
   files: number;
-  /** `safe` runs under the safe button, `careful` only by its own name */
-  tier: "safe" | "careful";
+  /** `safe` runs under the safe button, `manual` only by its own button */
+  tier: "safe" | "manual";
   /** Clearing it asks Windows for an administrator once */
   admin: boolean;
   /** Could not be measured at all without an administrator */
   blocked: boolean;
   /** Apps holding this cache open right now */
   running: string[];
+  /** Folder or file names a manual category would move */
+  items: string[];
 }
 
 export interface SweepReport {
   categories: SweepCategory[];
   safeBytes: number;
-  carefulBytes: number;
+  manualBytes: number;
   elevated: boolean;
 }
 
-/** A sweep id: `safe` for every safe category under one prompt, `browsers` for the careful one. */
-export type SweepAction = "safe" | "browsers";
+/** A sweep id: `safe` for every safe category under one prompt, the rest by their own name. */
+export type SweepAction = "safe" | "browsers" | "leftovers" | "downloads";
 
 /** What one category's pass did, and why the rest stayed. */
 export interface SweepPart {
@@ -340,6 +342,8 @@ export interface SweepFreed {
   left: number;
   locked: number;
   denied: number;
+  /** Bytes parked in the Recycle Bin by a manual category; not freed until the bin is emptied */
+  recycled: number;
   /** A refused administrator prompt; the plain part still ran */
   error: string | null;
 }

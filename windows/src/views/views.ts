@@ -1838,7 +1838,7 @@ async function cleanRun() {
   State.notify();
 }
 
-// Caches and update leftovers: one row per category, one safe button, browser caches on their own
+// Caches and update leftovers: one row per category, one safe button, manual ones on their own
 
 async function sweepScan() {
   const d = State.debloat;
@@ -1879,12 +1879,16 @@ async function sweepRun(id: SweepAction) {
 /** One row per category: its name and the line that explains its size */
 const SWEEP_ROWS: { id: string; label: TextKey; note: TextKey }[] = [
   { id: "apps", label: "clean.apps", note: "clean.appsSize" },
-  { id: "dev", label: "clean.dev", note: "clean.devSize" },
   { id: "browsers", label: "clean.browsers", note: "clean.browsersSize" },
+  { id: "dev", label: "clean.dev", note: "clean.devSize" },
+  { id: "crash", label: "clean.crash", note: "clean.crashSize" },
+  { id: "system", label: "clean.system", note: "clean.systemSize" },
   { id: "nvidia", label: "clean.nvidia", note: "clean.nvidiaSize" },
   { id: "update", label: "clean.update", note: "clean.updateSize" },
   { id: "installer", label: "clean.installer", note: "clean.installerSize" },
   { id: "msi", label: "clean.msi", note: "clean.msiSize" },
+  { id: "leftovers", label: "clean.leftovers", note: "clean.leftoversSize" },
+  { id: "downloads", label: "clean.downloads", note: "clean.downloadsSize" },
 ];
 
 function sweepBlock(d: DebloatState): HTMLElement {
@@ -1918,9 +1922,14 @@ function sweepBlock(d: DebloatState): HTMLElement {
           h("strong", { text: t(row.label) }),
           h("span", { class: "pkg", text }),
         ),
-        found?.tier === "careful" ? h("span", { class: "tier", text: t("debloat.careful") }) : null,
+        found?.tier === "manual" ? h("span", { class: "tier", text: t("debloat.careful") }) : null,
       ),
     );
+    if (found && found.items.length > 0) {
+      const shown = found.items.slice(0, 8).join(", ");
+      const more = found.items.length > 8 ? ` +${found.items.length - 8}` : "";
+      block.append(h("div", { class: "game-note", text: `${shown}${more}` }));
+    }
   }
   if (d.sweepNote) {
     block.append(h("div", { class: "game-note", text: d.sweepNote.text }));
@@ -1928,9 +1937,14 @@ function sweepBlock(d: DebloatState): HTMLElement {
   if (d.sweepFreed) {
     const f = d.sweepFreed;
     if (f.error) block.append(h("div", { class: "game-note", text: f.error }));
-    block.append(
-      h("div", { class: "game-note", text: t("clean.sweepFreed", bytes(f.freed), bytes(f.left)) }),
-    );
+    if (f.freed > 0 || f.recycled === 0) {
+      block.append(
+        h("div", { class: "game-note", text: t("clean.sweepFreed", bytes(f.freed), bytes(f.left)) }),
+      );
+    }
+    if (f.recycled > 0) {
+      block.append(h("div", { class: "game-note", text: t("clean.sweepRecycled", bytes(f.recycled)) }));
+    }
     if (f.locked > 0) {
       block.append(h("div", { class: "game-note", text: t("clean.leftInUse", bytes(f.locked)) }));
     }
@@ -1951,14 +1965,21 @@ function sweepBlock(d: DebloatState): HTMLElement {
       onclick: () => void sweepRun("safe"),
     }),
   );
-  actions.append(
-    h("button", {
-      class: "ghost",
-      text: d.sweepBusy === "browsers" ? t("clean.residueBusy") : t("clean.sweepBrowsers"),
-      disabled: d.sweepBusy !== null || report.carefulBytes === 0,
-      onclick: () => void sweepRun("browsers"),
-    }),
-  );
+  // Manual categories each keep their own button: the safe one never touches them by surprise
+  for (const manual of ["downloads", "leftovers"] as const) {
+    const found = report.categories.find((c) => c.id === manual);
+    if (!found || found.bytes === 0) continue;
+    actions.append(
+      h("button", {
+        class: "ghost",
+        text: d.sweepBusy === manual
+          ? t("clean.residueBusy")
+          : t(manual === "leftovers" ? "clean.sweepLeftovers" : "clean.sweepDownloads"),
+        disabled: d.sweepBusy !== null,
+        onclick: () => void sweepRun(manual),
+      }),
+    );
+  }
   actions.append(
     h("button", {
       class: "ghost",
