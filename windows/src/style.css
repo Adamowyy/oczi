@@ -2965,6 +2965,15 @@ html.asleep *::after {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* The sweep rows carry longer notes than the rest of the tab: wrap them inside the panel
+   instead of clipping the right edge */
+.sweep-row .game-name .pkg {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
 .game-row .game-name .hint {
   font: 400 10.5px var(--mono);
   color: var(--dim-2);
