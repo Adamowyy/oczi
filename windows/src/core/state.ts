@@ -345,8 +345,6 @@ export interface SweepFreed {
   left: number;
   locked: number;
   denied: number;
-  /** Bytes parked in the Recycle Bin by a manual category; not freed until the bin is emptied */
-  recycled: number;
   /** A refused administrator prompt; the plain part still ran */
   error: string | null;
 }
