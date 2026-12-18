@@ -2003,18 +2003,62 @@ const PICKABLE_IDS: [&str; 9] = [
     "msi",
 ];
 
-/// Clears the given safe categories under one administrator prompt; an id outside the list is
-/// refused rather than guessed
-pub fn sweep_selected(ids: &[String]) -> SweepFreed {
-    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
-    if let Some(unknown) = wanted.iter().find(|id| !PICKABLE_IDS.contains(id)) {
-        return finish(
-            Vec::new(),
-            // i18n-ok: a programming mistake, not a sentence for the window.
-            Some(format!("unknown sweep: {unknown}")),
-        );
+/// Splits a ticked selection into safe category ids and manual ones; anything else is refused
+fn split_selection<'a>(ids: &'a [String]) -> Result<(HashSet<&'a str>, Vec<&'a str>), String> {
+    let mut safe: HashSet<&str> = HashSet::new();
+    let mut manual: Vec<&str> = Vec::new();
+    for id in ids {
+        let name = id.as_str();
+        if PICKABLE_IDS.contains(&name) {
+            safe.insert(name);
+        } else if matches!(name, "leftovers" | "downloads") {
+            if !manual.contains(&name) {
+                manual.push(name);
+            }
+        } else {
+            return Err(id.clone());
+        }
     }
-    sweep_chosen(&wanted)
+    Ok((safe, manual))
+}
+
+/// Clears the ticked categories: the safe ones under one administrator prompt and the ticked
+/// manual ones into the Recycle Bin. An id outside the list is refused rather than guessed.
+pub fn sweep_selected(ids: &[String]) -> SweepFreed {
+    let (safe, manual) = match split_selection(ids) {
+        Ok(parts) => parts,
+        Err(unknown) => {
+            return finish(
+                Vec::new(),
+                // i18n-ok: a programming mistake, not a sentence for the window.
+                Some(format!("unknown sweep: {unknown}")),
+            )
+        }
+    };
+    let mut result = if safe.is_empty() {
+        SweepFreed::default()
+    } else {
+        sweep_chosen(&safe)
+    };
+    for id in manual {
+        let entries = if id == "leftovers" {
+            leftovers()
+        } else {
+            old_installers()
+        };
+        let moved = sweep_to_bin(id, entries);
+        result.freed += moved.freed;
+        result.files += moved.files;
+        result.left += moved.left;
+        result.locked += moved.locked;
+        result.denied += moved.denied;
+        result.recycled += moved.recycled;
+        if result.error.is_none() {
+            result.error = moved.error;
+        }
+        result.parts.extend(moved.parts);
+    }
+    result
 }
 
 /// Every safe category in one pass: the folders a plain process may empty go first, then one
@@ -2543,24 +2587,27 @@ mod tests {
         assert_eq!(report.manual_bytes, manual_bytes);
     }
 
-    /// A tick selection clears only what is pickable and refuses a name outside the list
+    /// A tick selection is split into safe ids and manual ones, and an unknown name is refused
     #[test]
-    fn a_selection_clears_only_pickable_categories() {
+    fn a_selection_splits_safe_and_manual_categories() {
         let empty = sweep_selected(&[]);
         assert!(empty.parts.is_empty());
         assert!(empty.error.is_none());
-        // A manual category goes through its own button, never through a selection
-        let manual = sweep_selected(&["leftovers".to_string()]);
-        assert!(manual.error.is_some());
-        assert!(manual.parts.is_empty());
+        let refused = sweep_selected(&["browserz".to_string()]);
+        assert!(refused.error.is_some());
+        assert!(refused.parts.is_empty());
+        let ids = ["apps".to_string(), "leftovers".to_string(), "downloads".to_string()];
+        let (safe, manual) = split_selection(&ids).expect("a known selection");
+        assert!(safe.contains("apps") && safe.len() == 1);
+        assert_eq!(manual, vec!["leftovers", "downloads"]);
         let report = sweep_scan();
-        let safe: Vec<String> = report
+        let safe_in_tab: Vec<String> = report
             .categories
             .iter()
             .filter(|c| c.tier == "safe")
             .map(|c| c.id.clone())
             .collect();
-        assert_eq!(safe, PICKABLE_IDS.to_vec());
+        assert_eq!(safe_in_tab, PICKABLE_IDS.to_vec());
     }
 
     /// A folder is only offered when it is old, big and names nothing installed

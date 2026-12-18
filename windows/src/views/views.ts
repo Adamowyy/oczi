@@ -12,6 +12,7 @@ import {
   type StartupEntry,
   type TweakState,
   type SweepAction,
+  type SweepReport,
 } from "../core/state";
 import { washRGBA, type IslandViewName, type Wash } from "../core/layout";
 import { t, type TextKey } from "../core/i18n";
@@ -1880,9 +1881,13 @@ async function sweepRun(id: SweepAction, picked?: string[]) {
   State.notify();
 }
 
-/** Safe category ids ticked in the list; null means all of them are ticked */
-function sweepPicked(d: DebloatState, safeIds: string[]): string[] {
-  return d.sweepPicked === null ? safeIds : safeIds.filter((id) => d.sweepPicked?.includes(id));
+/** Category ids ticked in the list; null means the default: every safe category, no manual one */
+function sweepPicked(d: DebloatState, report: SweepReport): string[] {
+  const known = report.categories.map((c) => c.id);
+  if (d.sweepPicked === null) {
+    return report.categories.filter((c) => c.tier === "safe").map((c) => c.id);
+  }
+  return d.sweepPicked.filter((id) => known.includes(id));
 }
 
 /** One row per category: its name and the line that explains its size */
@@ -1927,24 +1932,19 @@ function sweepBlock(d: DebloatState): HTMLElement {
       h("strong", { text: t(row.label) }),
       h("span", { class: "pkg", text }),
     );
-    // Manual rows (the Recycle Bin ones) stay outside every button and every tick, so no
-    // selection can ever take them by surprise
-    if (found?.tier === "manual") {
-      block.append(h("div", { class: "game-row" }, name));
-    } else {
-      const safeIds = report.categories.filter((c) => c.tier === "safe").map((c) => c.id);
-      const chosen = sweepPicked(d, safeIds);
-      const box = h("input", { type: "checkbox" }) as HTMLInputElement;
-      box.checked = chosen.includes(row.id);
-      box.disabled = d.sweepBusy !== null;
-      box.addEventListener("change", () => {
-        d.sweepPicked = box.checked
-          ? safeIds.filter((id) => id === row.id || chosen.includes(id))
-          : chosen.filter((id) => id !== row.id);
-        State.notify();
-      });
-      block.append(h("label", { class: "game-row sweep-row" }, box, name));
-    }
+    // Every row ticks the same way; the two manual rows start unticked, so "Clean everything"
+    // never reaches them and only a ticked one goes to the Recycle Bin with "Clean selected"
+    const chosen = sweepPicked(d, report);
+    const box = h("input", { type: "checkbox" }) as HTMLInputElement;
+    box.checked = chosen.includes(row.id);
+    box.disabled = d.sweepBusy !== null;
+    box.addEventListener("change", () => {
+      d.sweepPicked = box.checked
+        ? report.categories.map((c) => c.id).filter((id) => id === row.id || chosen.includes(id))
+        : chosen.filter((id) => id !== row.id);
+      State.notify();
+    });
+    block.append(h("label", { class: "game-row sweep-row" }, box, name));
     if (found && found.items.length > 0) {
       const shown = found.items.slice(0, 8).join(", ");
       const more = found.items.length > 8 ? ` +${found.items.length - 8}` : "";
@@ -1977,8 +1977,7 @@ function sweepBlock(d: DebloatState): HTMLElement {
     block.append(h("div", { class: "game-note", text: t("clean.residueAdmin") }));
   }
   const actions = h("div", { class: "tweaks-actions" });
-  const safeIds = report.categories.filter((c) => c.tier === "safe").map((c) => c.id);
-  const picked = sweepPicked(d, safeIds);
+  const picked = sweepPicked(d, report);
   actions.append(
     h("button", {
       class: "primary",
@@ -1995,21 +1994,6 @@ function sweepBlock(d: DebloatState): HTMLElement {
       onclick: () => void sweepRun("selected", picked),
     }),
   );
-  // Manual categories each keep their own button: no tick and no "everything" button touches them
-  for (const manual of ["downloads", "leftovers"] as const) {
-    const found = report.categories.find((c) => c.id === manual);
-    if (!found || found.bytes === 0) continue;
-    actions.append(
-      h("button", {
-        class: "ghost",
-        text: d.sweepBusy === manual
-          ? t("clean.residueBusy")
-          : t(manual === "leftovers" ? "clean.sweepLeftovers" : "clean.sweepDownloads"),
-        disabled: d.sweepBusy !== null,
-        onclick: () => void sweepRun(manual),
-      }),
-    );
-  }
   actions.append(
     h("button", {
       class: "ghost",
