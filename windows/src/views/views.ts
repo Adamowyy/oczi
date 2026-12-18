@@ -1933,7 +1933,7 @@ function sweepBlock(d: DebloatState): HTMLElement {
       h("span", { class: "pkg", text }),
     );
     // Every row ticks the same way; the two manual rows start unticked, so "Clean everything"
-    // never reaches them and only a ticked one goes to the Recycle Bin with "Clean selected"
+    // never reaches them and a ticked one is deleted for good by "Clean selected"
     const chosen = sweepPicked(d, report);
     const box = h("input", { type: "checkbox" }) as HTMLInputElement;
     box.checked = chosen.includes(row.id);

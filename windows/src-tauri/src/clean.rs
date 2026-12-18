@@ -1990,8 +1990,8 @@ fn sweep_manual(id: &str, entries: Vec<(PathBuf, u64)>) -> SweepFreed {
     }
 }
 
-/// The categories a tick in the list may clear, in tab order. The manual ones (folders to the
-/// Recycle Bin, old installers) are never part of a selection or of the everything button.
+/// The categories a tick in the list may clear, in tab order. The manual ones (abandoned
+/// folders, old installers) stay out of the everything button and the safe sweep.
 const PICKABLE_IDS: [&str; 9] = [
     "apps",
     "browsers",
@@ -2023,8 +2023,8 @@ fn split_selection<'a>(ids: &'a [String]) -> Result<(HashSet<&'a str>, Vec<&'a s
     Ok((safe, manual))
 }
 
-/// Clears the ticked categories: the safe ones under one administrator prompt and the ticked
-/// manual ones into the Recycle Bin. An id outside the list is refused rather than guessed.
+/// Clears the ticked categories: the safe ones under one administrator prompt, the ticked manual
+/// ones deleted for good the same way. An id outside the list is refused rather than guessed.
 pub fn sweep_selected(ids: &[String]) -> SweepFreed {
     let (safe, manual) = match split_selection(ids) {
         Ok(parts) => parts,
