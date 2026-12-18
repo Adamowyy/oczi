@@ -2646,6 +2646,16 @@ mod tests {
         assert_eq!(manual_in_tab, MANUAL_IDS.to_vec());
     }
 
+    /// The everything button is built from both lists, so it covers every row the tab shows
+    #[test]
+    fn everything_covers_every_row_on_the_tab() {
+        let mut all: Vec<&str> = PICKABLE_IDS.to_vec();
+        all.extend(MANUAL_IDS);
+        let report = sweep_scan();
+        let tab: Vec<String> = report.categories.iter().map(|c| c.id.clone()).collect();
+        assert_eq!(all, tab.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
     /// A folder is only offered when it is old, big and names nothing installed
     #[test]
     fn an_abandoned_folder_is_offered_only_when_old_big_and_unknown() {
