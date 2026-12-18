@@ -10,6 +10,7 @@ All notable changes to **Oczi** are recorded here.
 - New rows for crash dumps and error reports, the system's own leftovers (system temp, Delivery Optimization, kernel dumps, the error reports in ProgramData) and the old driver packages, all under the same one administrator prompt.
 - Two rows the safe button never touches, each with its own button and the item names listed beside the size: folders in AppData that belong to no installed app and were untouched for three months, and loose installer files older than a week in Downloads. Both go to the Recycle Bin, so anything can be brought back.
 - The folder check compares against uninstall entries, Store packages and the install folders, skips system folders and anything with a current file inside, so a folder that is still in use is never offered.
+- Epic Games Launcher's web cache is picked up with the other launcher caches.
 
 ## 0.5.25 — 2026-12-18
 

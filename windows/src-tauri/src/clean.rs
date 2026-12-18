@@ -367,20 +367,21 @@ fn allowed_cache_path(path: &Path) -> bool {
     let leaf_ok = parts
         .last()
         .map(|leaf| {
-            matches!(
-                leaf.as_str(),
-                "cache"
-                    | "code cache"
-                    | "gpucache"
-                    | "cacheddata"
-                    | "cachedextensionvsixs"
-                    | "cache2"
-                    | "_cacache"
-                    | "v3-cache"
-                    | "npm-cache"
-                    | "src"
-                    | "data"
-            )
+            leaf.starts_with("webcache")
+                || matches!(
+                    leaf.as_str(),
+                    "cache"
+                        | "code cache"
+                        | "gpucache"
+                        | "cacheddata"
+                        | "cachedextensionvsixs"
+                        | "cache2"
+                        | "_cacache"
+                        | "v3-cache"
+                        | "npm-cache"
+                        | "src"
+                        | "data"
+                )
         })
         .unwrap_or(false);
     leaf_ok && !parts.iter().any(|part| PROFILE_DATA.contains(&part.as_str()))
@@ -612,6 +613,18 @@ fn app_caches() -> Vec<AppCache> {
             &["upc"],
             chromium_caches_under(&local.join("Ubisoft Game Launcher"), 4),
         );
+        // Epic's launcher keeps its web cache in webcache* folders under Saved, not in a Chromium profile
+        let saved = local.join("EpicGamesLauncher").join("Saved");
+        let mut epic: Vec<PathBuf> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&saved) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.starts_with("webcache") {
+                    epic.push(entry.path());
+                }
+            }
+        }
+        add_cache(&mut out, "Epic Games Launcher", &["epicgameslauncher"], epic);
     }
     out
 }
@@ -2251,6 +2264,9 @@ mod tests {
         )));
         assert!(allowed_cache_path(Path::new(
             "C:\\Users\\x\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\a.default\\cache2"
+        )));
+        assert!(allowed_cache_path(Path::new(
+            "C:\\Users\\x\\AppData\\Local\\EpicGamesLauncher\\Saved\\webcache_4147"
         )));
         // A profile's own databases are not a cache, however the path is built
         assert!(!allowed_cache_path(Path::new(
