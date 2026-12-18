@@ -606,14 +606,23 @@ fn stem_of(word: &str) -> String {
     word.to_lowercase()
         .chars()
         .map(|ch| match ch {
+            // i18n-ok: a diacritic folding table, not copy
             'ą' => 'a',
+            // i18n-ok: a diacritic folding table, not copy
             'ć' => 'c',
+            // i18n-ok: a diacritic folding table, not copy
             'ę' => 'e',
+            // i18n-ok: a diacritic folding table, not copy
             'ł' => 'l',
+            // i18n-ok: a diacritic folding table, not copy
             'ń' => 'n',
+            // i18n-ok: a diacritic folding table, not copy
             'ó' => 'o',
+            // i18n-ok: a diacritic folding table, not copy
             'ś' => 's',
+            // i18n-ok: a diacritic folding table, not copy
             'ź' => 'z',
+            // i18n-ok: a diacritic folding table, not copy
             'ż' => 'z',
             other => other,
         })

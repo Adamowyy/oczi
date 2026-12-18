@@ -2,7 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { HealthReport, Settings, WatchReport } from "./state";
+import type { HealthReport, Settings, SweepAction, SweepFreed, SweepReport, WatchReport } from "./state";
 
 export const IS_TAURI =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -115,33 +115,6 @@ export interface CleanFreed {
   skipped: number;
 }
 
-/** The leftover piles, one row and one button each */
-export type ResidueKind = "nvidia" | "update" | "installer" | "msi" | "dev";
-
-/** Every pile at once, under one administrator prompt. */
-export type ResidueAction = ResidueKind | "all";
-
-/** What the leftovers weigh, measured on their own. */
-export interface ResidueSizes {
-  nvidia: number;
-  update: number;
-  /** Package Cache in both spellings: installers kept for a repair */
-  packageCache: number;
-  /** Orphaned packages in Windows\Installer; zero until an admin sweep reads them */
-  msi: number;
-  /** Cargo crates, npm and uv caches, rebuilt on the next build */
-  dev: number;
-}
-
-export interface ResidueFreed {
-  nvidia: number;
-  update: number;
-  packageCache: number;
-  msi: number;
-  dev: number;
-  skipped: number;
-}
-
 export interface PricesOffer {
   title: string;
   appId: number;
@@ -237,12 +210,11 @@ export const Bridge = {
   /** Empties both and reports the measured difference */
   cleanRun: () => callOrThrow<CleanFreed>("clean_run"),
 
-  /** What driver and Windows updates left behind, apart from the two piles */
-  cleanResidueScan: () => callOrThrow<ResidueSizes>("clean_residue_scan"),
+  /** Caches and update leftovers, category by category, apart from the two piles above */
+  sweepScan: () => callOrThrow<SweepReport>("sweep_scan"),
 
-  /** Clears one pile or all; update, installer, msi and all ask for an administrator */
-  cleanResidueRun: (kind: ResidueAction) =>
-    callOrThrow<ResidueFreed>("clean_residue_run", { kind }),
+  /** Sweeps one category, or `safe` for all of them under one prompt; reports what stayed too */
+  sweepRun: (id: SweepAction) => callOrThrow<SweepFreed>("sweep_run", { id }),
 
   openPcWindow: (which: "health" | "debloat") => call<void>("open_pc_window", { which }),
 

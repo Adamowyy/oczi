@@ -1,18 +1,32 @@
-// Cleaning: measures the temp folder and Recycle Bin, empties them, then measures again
+// Cleaning: the temp folder and Recycle Bin, then the sweep of cache folders and update leftovers.
+// Every number reported here is a measured difference, and every byte that stayed comes back with
+// the reason it stayed: held open by a running program, refused by Windows, or too fresh to touch.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use windows::core::PCWSTR;
-use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::UI::Shell::{
+    IsUserAnAdmin, SHEmptyRecycleBinW, SHQueryRecycleBinW, SHQUERYRBINFO,
+};
 
 use crate::log;
+
+/// Files younger than this stay in the temp folder: whatever wrote them may still be reading them
+const TEMP_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+// ── Temp folder and Recycle Bin ──────────────────────────────────────────────
 
 /// What is lying around, in bytes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sizes {
-    /// The user %TEMP%, summed
+    /// The user %TEMP% files old enough to sweep, summed
     pub temp: u64,
     pub recycle: u64,
     pub recycle_items: u64,
@@ -24,7 +38,7 @@ pub struct Sizes {
 pub struct Freed {
     pub temp: u64,
     pub recycle: u64,
-    /// Files another program holds open, left where they are
+    /// Files another program holds open or Windows refused, left where they are
     pub skipped: u64,
 }
 
@@ -33,25 +47,6 @@ fn temp_dir() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("TMP"))
         .map(PathBuf::from)
         .filter(|path| path.is_dir())
-}
-
-/// Sums one level of nesting under dir; unreadable entries count as zero, not an error
-fn size_of(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut total = 0u64;
-    for entry in entries.flatten() {
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.is_dir() {
-            total += size_of(&entry.path());
-        } else {
-            total += meta.len();
-        }
-    }
-    total
 }
 
 /// Recycle Bin accounting from the shell, not guessed from $Recycle.Bin
@@ -70,7 +65,9 @@ fn recycle() -> (u64, u64) {
 }
 
 pub fn scan() -> Sizes {
-    let temp = temp_dir().map(|dir| size_of(&dir)).unwrap_or(0);
+    let temp = temp_dir()
+        .map(|dir| measure(&dir, TEMP_MIN_AGE).0)
+        .unwrap_or(0);
     let (recycle, recycle_items) = recycle();
     log::line(format!(
         "clean scan: {temp} B temp, {recycle} B in {} recycled items",
@@ -83,38 +80,20 @@ pub fn scan() -> Sizes {
     }
 }
 
-/// Empties what it can and reports the measured difference, not the hoped one
-fn empty_temp() -> (u64, u64) {
+/// Empties the temp folder of what is old enough and reports the measured difference
+fn empty_temp() -> (u64, Pass) {
     let Some(dir) = temp_dir() else {
-        return (0, 0);
+        return (0, Pass::default());
     };
     let before = size_of(&dir);
-    let mut skipped = 0u64;
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return (0, 0);
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let result = if meta.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-        if result.is_err() {
-            // In use by something running: leave it, and count what stayed
-            skipped += if meta.is_dir() { 0 } else { meta.len() };
-        }
-    }
+    let pass = sweep_tree(&dir, TEMP_MIN_AGE);
     let after = size_of(&dir);
-    (before.saturating_sub(after), skipped)
+    (before.saturating_sub(after), pass)
 }
 
 /// Empties the Recycle Bin without the dialog, then measures both piles again.
 pub fn run() -> Freed {
-    let (temp, skipped) = empty_temp();
+    let (temp, pass) = empty_temp();
     let (recycle_before, _) = recycle();
     // SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND
     let emptied = unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), 0x7) };
@@ -125,52 +104,589 @@ pub fn run() -> Freed {
     let freed = Freed {
         temp,
         recycle: recycle_before.saturating_sub(recycle_after),
-        skipped,
+        skipped: pass.left(),
     };
     log::line(format!(
-        "clean run: {} B freed ({} B temp, {} B recycle), {} B skipped",
+        "clean run: {} B freed ({} B temp, {} B recycle), {} B skipped, {} locked, {} refused",
         freed.temp + freed.recycle,
         freed.temp,
         freed.recycle,
-        freed.skipped
+        freed.skipped,
+        pass.locked,
+        pass.denied
     ));
     freed
 }
 
-/// Leftovers from drivers, updates, installers and dev tools, measured apart from temp
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Residue {
-    /// Downloaded driver packages plus the older package in the driver store
-    pub nvidia: u64,
-    /// Update payloads already installed, still in SoftwareDistribution
-    pub update: u64,
-    /// Package Cache folders: installers kept for repair, rebuilt by nothing
-    pub package_cache: u64,
-    /// Installer packages no registered product names; unreadable without administrator
-    pub msi: u64,
-    /// Cargo crates, npm metadata and uv wheels, all re-downloaded on the next build
-    pub dev: u64,
+// ── Walking and deleting ─────────────────────────────────────────────────────
+
+/// A junction, a symlink or any other reparse point. Its target is somebody else's folder, so the
+/// walk never enters one and the sweep never deletes through one.
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResidueFreed {
-    pub nvidia: u64,
-    pub update: u64,
-    pub package_cache: u64,
-    pub msi: u64,
-    pub dev: u64,
-    /// Bytes the sweep could not take: held open, or needing a prompt nobody answered
-    pub skipped: u64,
+/// Every file under dir with its size and whether it is old enough to sweep, plus every folder
+/// below it, deepest first, so empty ones can be pruned after the files are gone.
+fn walk(dir: &Path, min_age: Duration) -> (Vec<(PathBuf, u64, bool)>, Vec<PathBuf>) {
+    let cutoff = if min_age.is_zero() {
+        None
+    } else {
+        std::time::SystemTime::now().checked_sub(min_age)
+    };
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            // `DirEntry::metadata` does not follow a link on Windows, so this is the link itself
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if is_link(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path.clone());
+                dirs.push(path);
+            } else {
+                let old = match cutoff {
+                    None => true,
+                    Some(at) => meta.modified().map(|when| when <= at).unwrap_or(true),
+                };
+                files.push((path, meta.len(), old));
+            }
+        }
+    }
+    dirs.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
+    (files, dirs)
 }
 
+/// Summed size and file count under dir, counted the way the sweep deletes
+fn measure(dir: &Path, min_age: Duration) -> (u64, u64) {
+    let (files, _) = walk(dir, min_age);
+    let bytes = files
+        .iter()
+        .filter(|(_, _, old)| *old)
+        .map(|(_, len, _)| *len)
+        .sum();
+    let count = files.iter().filter(|(_, _, old)| *old).count() as u64;
+    (bytes, count)
+}
 
-/// Driver update leftovers. Shader caches and Installer2 are deliberately excluded
+/// Sums one folder; unreadable entries count as zero, not an error
+fn size_of(dir: &Path) -> u64 {
+    measure(dir, Duration::ZERO).0
+}
+
+fn measure_dirs(dirs: &[PathBuf]) -> u64 {
+    dirs.iter().map(|dir| size_of(dir)).sum()
+}
+
+/// What one folder's pass did: bytes and files gone, and what stayed with the reason
+#[derive(Debug, Clone, Default)]
+struct Pass {
+    files: u64,
+    /// Bytes a running program still holds open
+    locked: u64,
+    locked_files: u64,
+    /// Bytes Windows refused for another reason (permissions, ownership)
+    denied: u64,
+    denied_files: u64,
+}
+
+impl Pass {
+    fn add(&mut self, other: Pass) {
+        self.files += other.files;
+        self.locked += other.locked;
+        self.locked_files += other.locked_files;
+        self.denied += other.denied;
+        self.denied_files += other.denied_files;
+    }
+
+    fn left(&self) -> u64 {
+        self.locked + self.denied
+    }
+}
+
+/// A sharing or lock violation: another program has the file open
+fn held_open(code: Option<i32>) -> bool {
+    matches!(code, Some(32) | Some(33))
+}
+
+/// A read-only cache file goes once its attribute is cleared; one that is not read-only is left
+fn clear_readonly(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let mut perms = meta.permissions();
+    if !perms.readonly() {
+        return false;
+    }
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(path, perms).is_ok()
+}
+
+/// Deletes every file under root that is old enough, one file at a time: a file another program
+/// holds open is left behind with its bytes counted instead of taking its whole folder down with
+/// it. Empty subfolders are removed afterwards; the root itself stays, its owner expects the path.
+fn sweep_tree(root: &Path, min_age: Duration) -> Pass {
+    let (files, dirs) = walk(root, min_age);
+    let mut pass = Pass::default();
+    for (path, len, old) in files {
+        if !old {
+            continue;
+        }
+        let outcome = match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(_) if clear_readonly(&path) => std::fs::remove_file(&path),
+            Err(e) => Err(e),
+        };
+        match outcome {
+            Ok(()) => pass.files += 1,
+            Err(e) => {
+                if held_open(e.raw_os_error()) {
+                    pass.locked += len;
+                    pass.locked_files += 1;
+                } else {
+                    pass.denied += len;
+                    pass.denied_files += 1;
+                }
+            }
+        }
+    }
+    for dir in dirs {
+        // Only succeeds when the folder is now empty, which is the whole point
+        let _ = std::fs::remove_dir(&dir);
+    }
+    pass
+}
+
+/// Empties a folder's contents and keeps the folder itself: caches regenerate and their owner
+/// expects the path to exist. Returns what stayed behind.
+#[cfg(test)]
+fn empty_contents(dir: &Path) -> u64 {
+    sweep_tree(dir, Duration::ZERO).left()
+}
+
+// ── Reading the machine ──────────────────────────────────────────────────────
+
+fn local_app_data() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+}
+
+fn roaming_app_data() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
+}
+
+fn user_profile() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(PathBuf::from)
+}
+
+fn program_data() -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(PathBuf::from)
+}
+
+fn windows_root() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\Windows"))
+}
+
+/// True when the process runs with an administrator token already
+pub fn elevated() -> bool {
+    unsafe { IsUserAnAdmin().as_bool() }
+}
+
+/// Process names running right now, lowercase without `.exe`, as Toolhelp reports them
+fn running_exes() -> HashSet<String> {
+    let mut out = HashSet::new();
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return out;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+        loop {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            let bare = name.trim_end_matches(".exe").to_ascii_lowercase();
+            if !bare.is_empty() {
+                out.insert(bare);
+            }
+            if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    let _ = unsafe { windows::Win32::Foundation::CloseHandle(snapshot) };
+    out
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| meta.is_dir() && !is_link(&meta))
+        .unwrap_or(false)
+}
+
+// ── Cache discovery ──────────────────────────────────────────────────────────
+
+/// Folder names a Chromium build keeps its HTTP cache in, side by side in a profile
+const CHROMIUM_CACHES: [&str; 3] = ["Cache", "Code Cache", "GPUCache"];
+
+/// Folder names no sweep may ever name: a profile's cookies, logins and site storage
+const PROFILE_DATA: [&str; 7] = [
+    "cookies",
+    "network",
+    "local storage",
+    "session storage",
+    "indexeddb",
+    "login data",
+    "web data",
+];
+
+/// A cache path ends in a folder the sweep knows and carries no profile data anywhere in it
+fn allowed_cache_path(path: &Path) -> bool {
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|part| part.as_os_str().to_str().map(|name| name.to_ascii_lowercase()))
+        .collect();
+    let leaf_ok = parts
+        .last()
+        .map(|leaf| {
+            matches!(
+                leaf.as_str(),
+                "cache"
+                    | "code cache"
+                    | "gpucache"
+                    | "cacheddata"
+                    | "cachedextensionvsixs"
+                    | "cache2"
+                    | "_cacache"
+                    | "v3-cache"
+                    | "npm-cache"
+                    | "src"
+                    | "data"
+            )
+        })
+        .unwrap_or(false);
+    leaf_ok && !parts.iter().any(|part| PROFILE_DATA.contains(&part.as_str()))
+}
+
+/// Existing real folders, deduplicated, with anything the guard refuses dropped
+fn sweepable(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if is_real_dir(&path) && allowed_cache_path(&path) && !out.iter().any(|seen| seen == &path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn cache_dirs(root: &Path, names: &[&str]) -> Vec<PathBuf> {
+    sweepable(names.iter().map(|name| root.join(name)).collect())
+}
+
+/// True when the folder holds the Chromium layout: `Cache` beside `Code Cache` or `GPUCache`, or a
+/// `Cache` with `Cache_Data` inside it
+fn looks_like_chromium_profile(parent: &Path) -> bool {
+    let has_cache = is_real_dir(&parent.join("Cache"));
+    let has_sibling = is_real_dir(&parent.join("Code Cache")) || is_real_dir(&parent.join("GPUCache"));
+    (has_cache && has_sibling) || is_real_dir(&parent.join("Cache").join("Cache_Data"))
+}
+
+/// The cache folders of a Chromium build found under root. Matching the layout instead of the name
+/// alone is what keeps a game's own `Cache` folder and every shader cache out of the sweep.
+fn chromium_caches_under(root: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    if !is_real_dir(root) {
+        return found;
+    }
+    let mut level = vec![root.to_path_buf()];
+    for _ in 0..depth {
+        let mut next: Vec<PathBuf> = Vec::new();
+        for parent in level {
+            let Ok(entries) = std::fs::read_dir(&parent) else {
+                continue;
+            };
+            let dirs: Vec<PathBuf> = entries
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .metadata()
+                        .map(|meta| meta.is_dir() && !is_link(&meta))
+                        .unwrap_or(false)
+                })
+                .map(|entry| entry.path())
+                .collect();
+            if looks_like_chromium_profile(&parent) {
+                for dir in &dirs {
+                    let name = dir
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    if CHROMIUM_CACHES.contains(&name.as_str())
+                        && !found.iter().any(|seen| dir.starts_with(seen))
+                    {
+                        found.push(dir.clone());
+                    }
+                }
+            }
+            next.extend(dirs.into_iter().filter(|dir| {
+                let name = dir
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                !CHROMIUM_CACHES.contains(&name.as_str())
+            }));
+        }
+        level = next;
+    }
+    sweepable(found)
+}
+
+/// Cache folders of every profile in a Chromium `User Data` folder: `Default`, `Guest Profile` and
+/// every `Profile N` (the WebView2 profiles of the new Teams are named `WV2Profile…`)
+fn chromium_profile_caches(user_data: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(user_data) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let profile = name == "Default"
+            || name == "Guest Profile"
+            || name.starts_with("Profile ")
+            || name.starts_with("WV2Profile");
+        if !profile {
+            continue;
+        }
+        out.extend(cache_dirs(&entry.path(), &CHROMIUM_CACHES));
+    }
+    sweepable(out)
+}
+
+/// One app whose cache folders the sweep knows by name: the processes that hold them open, and
+/// the folders themselves. Every path comes from a fixed layout, never from a search of the disk.
+struct AppCache {
+    /// As the window names it when the app is running
+    name: &'static str,
+    /// Executable names, lowercase, as Toolhelp reports them
+    exes: &'static [&'static str],
+    paths: Vec<PathBuf>,
+}
+
+fn add_cache(
+    out: &mut Vec<AppCache>,
+    name: &'static str,
+    exes: &'static [&'static str],
+    paths: Vec<PathBuf>,
+) {
+    let paths = sweepable(paths);
+    if !paths.is_empty() {
+        out.push(AppCache { name, exes, paths });
+    }
+}
+
+/// App caches that regenerate: chat clients, the editor, the music app, Steam's browser and the
+/// Chromium inside the game launchers. Offline downloads, logins and game data are never named.
+fn app_caches() -> Vec<AppCache> {
+    let mut out: Vec<AppCache> = Vec::new();
+    let local = local_app_data();
+    let roaming = roaming_app_data();
+
+    if let Some(roaming) = &roaming {
+        for product in ["discord", "discordptb", "discordcanary"] {
+            add_cache(
+                &mut out,
+                "Discord",
+                &["discord", "discordptb", "discordcanary"],
+                cache_dirs(&roaming.join(product), &CHROMIUM_CACHES),
+            );
+        }
+        add_cache(
+            &mut out,
+            "Slack",
+            &["slack"],
+            cache_dirs(&roaming.join("Slack"), &CHROMIUM_CACHES),
+        );
+        add_cache(
+            &mut out,
+            "Teams",
+            &["teams", "ms-teams"],
+            cache_dirs(&roaming.join("Microsoft").join("Teams"), &CHROMIUM_CACHES),
+        );
+        let code = roaming.join("Code");
+        let mut editor = cache_dirs(&code, &CHROMIUM_CACHES);
+        editor.push(code.join("CachedData"));
+        editor.push(code.join("CachedExtensionVSIXs"));
+        add_cache(&mut out, "VS Code", &["code"], editor);
+    }
+
+    if let Some(local) = &local {
+        for product in ["discord", "discordptb", "discordcanary"] {
+            add_cache(
+                &mut out,
+                "Discord",
+                &["discord", "discordptb", "discordcanary"],
+                cache_dirs(&local.join(product), &CHROMIUM_CACHES),
+            );
+        }
+        let spotify = local.join("Spotify");
+        let mut music = cache_dirs(&spotify.join("Browser"), &CHROMIUM_CACHES);
+        // The streaming cache; offline downloads live in Storage and are left alone
+        music.push(spotify.join("Data"));
+        music.push(
+            local
+                .join("Packages")
+                .join("SpotifyAB.SpotifyMusic_zpdnekdrzrea0")
+                .join("LocalCache")
+                .join("Spotify")
+                .join("Data"),
+        );
+        add_cache(&mut out, "Spotify", &["spotify"], music);
+
+        // Steam's in-app browser is a full Chromium profile; only its trio is named, never the
+        // profile's cookies and never its shader caches
+        add_cache(
+            &mut out,
+            "Steam",
+            &["steam"],
+            chromium_caches_under(&local.join("Steam").join("htmlcache"), 3),
+        );
+        add_cache(
+            &mut out,
+            "Teams",
+            &["ms-teams", "teams"],
+            chromium_profile_caches(
+                &local
+                    .join("Packages")
+                    .join("MSTeams_8wekyb3d8bbwe")
+                    .join("LocalCache")
+                    .join("Microsoft")
+                    .join("MSTeams")
+                    .join("EBWebView"),
+            ),
+        );
+        add_cache(
+            &mut out,
+            "Battle.net",
+            &["battle.net"],
+            chromium_caches_under(&local.join("Battle.net"), 4),
+        );
+        add_cache(
+            &mut out,
+            "EA app",
+            &["eadesktop"],
+            chromium_caches_under(&local.join("Electronic Arts").join("EA Desktop"), 4),
+        );
+        add_cache(
+            &mut out,
+            "Riot Client",
+            &["riotclientservices"],
+            chromium_caches_under(&local.join("Riot Games").join("Riot Client"), 3),
+        );
+        add_cache(
+            &mut out,
+            "GOG Galaxy",
+            &["galaxyclient"],
+            chromium_caches_under(&local.join("GOG.com").join("Galaxy"), 4),
+        );
+        add_cache(
+            &mut out,
+            "Ubisoft Connect",
+            &["upc"],
+            chromium_caches_under(&local.join("Ubisoft Game Launcher"), 4),
+        );
+    }
+    out
+}
+
+/// Browser HTTP caches only: the Chromium trio inside every profile, Firefox's `cache2` and Opera's
+/// `Cache`. Cookies, logins and site storage sit in other folders and are never named here.
+fn browser_caches() -> Vec<AppCache> {
+    let mut out: Vec<AppCache> = Vec::new();
+    let local = local_app_data();
+    let roaming = roaming_app_data();
+
+    if let Some(local) = &local {
+        let browsers: [(&'static str, &'static [&'static str], &[&str]); 5] = [
+            ("Edge", &["msedge"], &["Microsoft", "Edge"]),
+            ("Chrome", &["chrome"], &["Google", "Chrome"]),
+            ("Brave", &["brave"], &["BraveSoftware", "Brave-Browser"]),
+            ("Vivaldi", &["vivaldi"], &["Vivaldi"]),
+            ("Chromium", &["chromium"], &["Chromium"]),
+        ];
+        for (name, exes, parts) in browsers {
+            let user_data = parts.iter().fold(local.clone(), |path, part| path.join(part));
+            add_cache(
+                &mut out,
+                name,
+                exes,
+                chromium_profile_caches(&user_data.join("User Data")),
+            );
+        }
+        // Firefox keeps its disk cache outside the profile folder on Windows
+        let profiles = local.join("Mozilla").join("Firefox").join("Profiles");
+        let mut firefox = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&profiles) {
+            for entry in entries.flatten() {
+                firefox.push(entry.path().join("cache2"));
+            }
+        }
+        add_cache(&mut out, "Firefox", &["firefox"], firefox);
+    }
+
+    if let Some(roaming) = &roaming {
+        let opera = roaming.join("Opera Software");
+        let mut paths = cache_dirs(&opera.join("Opera Stable"), &CHROMIUM_CACHES);
+        paths.extend(cache_dirs(&opera.join("Opera GX Stable"), &CHROMIUM_CACHES));
+        add_cache(&mut out, "Opera", &["opera"], paths);
+    }
+    out
+}
+
+fn app_cache_paths(caches: &[AppCache]) -> Vec<PathBuf> {
+    caches
+        .iter()
+        .flat_map(|cache| cache.paths.iter().cloned())
+        .collect()
+}
+
+/// Apps from this list running right now, named once each, in the list's order
+fn running_names(caches: &[AppCache], running: &HashSet<String>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for cache in caches {
+        if cache.exes.iter().any(|exe| running.contains(*exe))
+            && !names.iter().any(|seen| seen == cache.name)
+        {
+            names.push(cache.name.to_string());
+        }
+    }
+    names
+}
+
+// ── Leftovers after updates ──────────────────────────────────────────────────
+
+/// NVIDIA driver leftovers. Shader caches (`DXCache`, `GLCache`, `ComputeCache`) and `Installer2`
+/// are deliberately excluded: the caches regrow during play and the installer folder is what an
+/// uninstall reads.
 fn nvidia_dirs() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    if let Some(program) = std::env::var_os("ProgramData") {
-        let program = PathBuf::from(program);
+    if let Some(program) = program_data() {
         out.push(program.join("NVIDIA Corporation").join("Downloader"));
         // Every driver update downloads and unpacks a fresh copy here
         out.push(
@@ -182,27 +698,25 @@ fn nvidia_dirs() -> Vec<PathBuf> {
     }
     // Where the installer unpacks a package handed to it by hand
     out.push(PathBuf::from("C:\\NVIDIA"));
-    out.retain(|path| path.is_dir());
+    out.retain(|path| is_real_dir(path));
     out
 }
 
-/// Update leftovers; partly unreadable without admin, so the number can read low
+/// Update leftovers. `Windows.old` is left to Windows' own Disk Cleanup: taking ownership of it by
+/// hand breaks the rollback and the uninstall of a feature update.
 fn update_dirs() -> Vec<PathBuf> {
-    let root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+    let root = windows_root();
     let drive = root
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("C:\\"));
     let mut out = vec![
         root.join("SoftwareDistribution").join("Download"),
-        root.join("Windows.old"),
         drive.join("$WinREAgent"),
         drive.join("$WINDOWS.~BT"),
         drive.join("$Windows.~WS"),
     ];
-    out.retain(|dir| dir.is_dir());
+    out.retain(|dir| is_real_dir(dir));
     out
 }
 
@@ -264,10 +778,7 @@ fn published_names() -> std::collections::HashMap<(u32, u32, u32, u32), String> 
 }
 
 fn nvidia_packages() -> Vec<DriverPackage> {
-    let root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:\\Windows"));
-    let store = root
+    let store = windows_root()
         .join("System32")
         .join("DriverStore")
         .join("FileRepository");
@@ -313,55 +824,71 @@ fn older_packages() -> Vec<DriverPackage> {
     all
 }
 
-/// NVIDIA row: older driver packages plus the two installer folders
-fn nvidia_residue() -> u64 {
-    let store: u64 = older_packages().iter().map(|package| package.size).sum();
-    let downloads: u64 = nvidia_dirs().iter().map(|dir| size_of(dir)).sum();
-    store + downloads
+/// Older driver packages plus the installer folders, as (bytes, files)
+fn nvidia_measure() -> (u64, u64) {
+    let packages = older_packages();
+    let store_bytes: u64 = packages.iter().map(|package| package.size).sum();
+    let mut dir_bytes = 0u64;
+    let mut dir_files = 0u64;
+    for dir in nvidia_dirs() {
+        let (bytes, files) = measure(&dir, Duration::ZERO);
+        dir_bytes += bytes;
+        dir_files += files;
+    }
+    (store_bytes + dir_bytes, packages.len() as u64 + dir_files)
 }
 
 /// Package Cache: installers an MSI setup keeps for repair; nothing cleans them
 fn package_cache_dirs() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    if let Some(program) = std::env::var_os("ProgramData") {
-        out.push(PathBuf::from(program).join("Package Cache"));
+    if let Some(program) = program_data() {
+        out.push(program.join("Package Cache"));
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        out.push(PathBuf::from(local).join("Package Cache"));
+    if let Some(local) = local_app_data() {
+        out.push(local.join("Package Cache"));
     }
-    out.retain(|path| path.is_dir());
+    out.retain(|path| is_real_dir(path));
     out
 }
 
-/// Caches a dev toolchain can rebuild: cargo crates, npm metadata, uv wheels
+/// The machine's own copy sits under ProgramData and needs an administrator
+fn in_program_data(dir: &Path) -> bool {
+    program_data()
+        .map(|program| dir.starts_with(program))
+        .unwrap_or(false)
+}
+
+/// Caches a dev toolchain can rebuild: cargo crates, npm metadata, uv and pip wheels, yarn, nuget
 fn dev_dirs() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+    if let Some(local) = local_app_data() {
         let local = PathBuf::from(local);
         out.push(local.join("npm-cache"));
         out.push(local.join("uv").join("cache"));
+        out.push(local.join("pip").join("Cache"));
+        out.push(local.join("Yarn").join("Cache"));
     }
-    if let Some(roaming) = std::env::var_os("APPDATA") {
-        out.push(PathBuf::from(roaming).join("npm-cache"));
+    if let Some(roaming) = roaming_app_data() {
+        let roaming = PathBuf::from(roaming);
+        out.push(roaming.join("npm-cache"));
+        out.push(roaming.join("Yarn").join("Cache"));
+        out.push(roaming.join("NuGet").join("v3-cache"));
     }
-    if let Some(home) = std::env::var_os("USERPROFILE") {
+    if let Some(home) = user_profile() {
         let registry = PathBuf::from(home).join(".cargo").join("registry");
         out.push(registry.join("cache"));
         out.push(registry.join("src"));
     }
-    out.retain(|path| path.is_dir());
+    out.retain(|path| is_real_dir(path));
     out
 }
 
 fn msi_store() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:\\Windows"))
-        .join("Installer")
+    windows_root().join("Installer")
 }
 
 /// Names registered products still use, lowercased; None means nothing came back
-fn msi_reference_set() -> Option<std::collections::HashSet<String>> {
+fn msi_reference_set() -> Option<HashSet<String>> {
     let script = "$ErrorActionPreference='SilentlyContinue';\
          foreach($root in @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData')){{\
            foreach($sid in (Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)){{\
@@ -384,7 +911,7 @@ fn msi_reference_set() -> Option<std::collections::HashSet<String>> {
             return None;
         }
     };
-    let set: std::collections::HashSet<String> = text
+    let set: HashSet<String> = text
         .lines()
         .map(|line| line.trim().to_ascii_lowercase())
         .filter(|line| line.ends_with(".msi") || line.ends_with(".msp"))
@@ -403,7 +930,7 @@ fn msi_orphans() -> (u64, u64) {
     let Ok(entries) = std::fs::read_dir(msi_store()) else {
         return (0, 0);
     };
-    let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    let week = Duration::from_secs(7 * 24 * 60 * 60);
     let mut bytes = 0u64;
     let mut count = 0u64;
     for entry in entries.flatten() {
@@ -425,6 +952,68 @@ fn msi_orphans() -> (u64, u64) {
         count += 1;
     }
     (bytes, count)
+}
+
+/// A path as a PowerShell single-quoted literal; a quote inside is doubled
+fn ps_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "''"))
+}
+
+/// The PowerShell that empties a folder and keeps the folder itself
+fn empty_statement(path: &Path) -> String {
+    let quoted = ps_quote(path);
+    format!(" if (Test-Path -LiteralPath {quoted}) {{ Get-ChildItem -LiteralPath {quoted} -Force | Remove-Item -Recurse -Force }};")
+}
+
+/// `pnputil` calls for the older driver packages, each name checked before it lands in a script
+fn driver_lines(packages: &[DriverPackage]) -> String {
+    let mut out = String::new();
+    for package in packages.iter().filter(|p| is_published(&p.published)) {
+        out.push_str(&format!(
+            " pnputil.exe /delete-driver {} /uninstall /force;",
+            package.published
+        ));
+    }
+    out
+}
+
+/// Script that removes older driver packages: one pnputil call per package
+#[cfg(test)]
+fn driver_script(packages: &[DriverPackage]) -> String {
+    format!(
+        "$ErrorActionPreference='SilentlyContinue';{}",
+        driver_lines(packages)
+    )
+}
+
+/// Stops the services that hold the update payloads open, empties the folders, starts them again
+fn update_lines(dirs: &[PathBuf]) -> String {
+    if dirs.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(" Stop-Service -Name wuauserv,bits -Force;");
+    for dir in dirs {
+        out.push_str(&empty_statement(dir));
+    }
+    out.push_str(" Start-Service -Name wuauserv,bits;");
+    out
+}
+
+/// Elevated update sweep: services stop first because Windows holds the payloads open
+fn update_script(dirs: &[PathBuf]) -> String {
+    format!(
+        "$ErrorActionPreference='SilentlyContinue';{}",
+        update_lines(dirs)
+    )
+}
+
+/// Elevated Package Cache sweep: the folder stays, its contents go
+fn package_cache_script(dirs: &[PathBuf]) -> String {
+    let mut script = String::from("$ErrorActionPreference='SilentlyContinue';");
+    for dir in dirs {
+        script.push_str(&empty_statement(dir));
+    }
+    script
 }
 
 /// Elevated half of the orphan sweep: re-reads the references as administrator
@@ -459,235 +1048,31 @@ fn msi_script() -> String {
     format!("$ErrorActionPreference='SilentlyContinue';{}", msi_sweep())
 }
 
-/// The older driver packages, the installer's own folders, the two `Package Cache`s and the
-/// toolchain caches are all plain file work; only the driver store needs an administrator.
-fn clear_package_cache() -> Result<ResidueFreed, String> {
-    let dirs = package_cache_dirs();
-    let before: u64 = dirs.iter().map(|dir| size_of(dir)).sum();
-    let machine: Vec<&PathBuf> = dirs
-        .iter()
-        .filter(|dir| {
-            std::env::var_os("ProgramData")
-                .map(|program| dir.starts_with(PathBuf::from(program)))
-                .unwrap_or(false)
-        })
-        .collect();
-    let mut skipped = 0u64;
-    for dir in dirs.iter().filter(|dir| !machine.contains(dir)) {
-        skipped += empty_contents(dir);
-    }
-    if !machine.is_empty() {
-        crate::elevate::run_elevated_wait(&package_cache_script(&machine))?;
-    }
-    let after: u64 = dirs.iter().map(|dir| size_of(dir)).sum();
-    let freed = before.saturating_sub(after);
-    log::line(format!(
-        "clean package cache: {freed} B freed of {before} B in {} folders, {skipped} B kept",
-        dirs.len()
-    ));
-    Ok(ResidueFreed {
-        package_cache: freed,
-        skipped: skipped + after,
-        ..Default::default()
-    })
-}
-
-/// Elevated Package Cache sweep: the folder stays, its contents go
-fn package_cache_script(dirs: &[&PathBuf]) -> String {
+/// One administrator pass for everything machine-owned: the older driver packages, NVIDIA's
+/// download folders (both under ProgramData and `C:\NVIDIA`), the update payloads, the machine's
+/// `Package Cache` and, when asked, the orphaned installers. One prompt for all of them.
+fn elevated_script(
+    packages: &[DriverPackage],
+    nvidia: &[PathBuf],
+    update: &[PathBuf],
+    package_cache: &[PathBuf],
+    msi: bool,
+) -> String {
     let mut script = String::from("$ErrorActionPreference='SilentlyContinue';");
-    for dir in dirs {
-        script.push_str(&format!(
-            " if (Test-Path -LiteralPath '{path}') {{ Get-ChildItem -LiteralPath '{path}' -Force | Remove-Item -Recurse -Force }};",
-            path = dir.display().to_string().replace('\'', "''")
-        ));
+    script.push_str(&driver_lines(packages));
+    for dir in nvidia {
+        script.push_str(&empty_statement(dir));
+    }
+    script.push_str(&update_lines(update));
+    if !package_cache.is_empty() {
+        for dir in package_cache {
+            script.push_str(&empty_statement(dir));
+        }
+    }
+    if msi {
+        script.push_str(&msi_sweep());
     }
     script
-}
-
-/// Which packages no product names any more. Readable without a prompt, so the window shows a
-/// number; deleting them is what needs the administrator.
-fn clear_msi_orphans() -> Result<ResidueFreed, String> {
-    let before = msi_orphans().0;
-    if before == 0 {
-        return Ok(ResidueFreed::default());
-    }
-    crate::elevate::run_elevated_wait(&msi_script())?;
-    let after = msi_orphans().0;
-    let freed = before.saturating_sub(after);
-    log::line(format!(
-        "clean msi orphans: {freed} B freed of {before} B"
-    ));
-    Ok(ResidueFreed {
-        msi: freed,
-        skipped: after,
-        ..Default::default()
-    })
-}
-
-/// The toolchain caches; nothing here needs a prompt.
-fn clear_dev() -> Result<ResidueFreed, String> {
-    let dirs = dev_dirs();
-    let before: u64 = dirs.iter().map(|dir| size_of(dir)).sum();
-    let mut skipped = 0u64;
-    for dir in &dirs {
-        skipped += empty_contents(dir);
-    }
-    let after: u64 = dirs.iter().map(|dir| size_of(dir)).sum();
-    let freed = before.saturating_sub(after);
-    log::line(format!(
-        "clean dev caches: {freed} B freed of {before} B in {} folders",
-        dirs.len()
-    ));
-    Ok(ResidueFreed {
-        dev: freed,
-        skipped: skipped + after,
-        ..Default::default()
-    })
-}
-
-/// What every pile weighs right now, by the same reading the rows show.
-fn pile_sizes() -> Residue {
-    Residue {
-        nvidia: nvidia_residue(),
-        update: update_dirs().iter().map(|dir| size_of(dir)).sum(),
-        package_cache: package_cache_dirs().iter().map(|dir| size_of(dir)).sum(),
-        msi: msi_orphans().0,
-        dev: dev_dirs().iter().map(|dir| size_of(dir)).sum(),
-    }
-}
-
-/// Everything in one pass: the folders a plain process may empty are emptied here, and one
-/// administrator prompt carries the driver store, the update payloads, the machine's `Package Cache`
-/// and the orphaned installers. One prompt instead of four is the whole point of this button.
-fn clear_all() -> Result<ResidueFreed, String> {
-    let before = pile_sizes();
-    let mut skipped = 0u64;
-    for dir in nvidia_dirs() {
-        skipped += empty_contents(&dir);
-    }
-    let cache_dirs = package_cache_dirs();
-    let machine_cache: Vec<&PathBuf> = cache_dirs
-        .iter()
-        .filter(|dir| {
-            std::env::var_os("ProgramData")
-                .map(|program| dir.starts_with(PathBuf::from(program)))
-                .unwrap_or(false)
-        })
-        .collect();
-    let user_cache: Vec<&PathBuf> = cache_dirs
-        .iter()
-        .filter(|dir| !machine_cache.iter().any(|machine| machine == dir))
-        .collect();
-    for dir in &user_cache {
-        skipped += empty_contents(dir);
-    }
-    for dir in dev_dirs() {
-        skipped += empty_contents(&dir);
-    }
-
-    let mut script = String::from("$ErrorActionPreference='SilentlyContinue';");
-    let packages = older_packages();
-    if !packages.is_empty() {
-        for package in packages.iter().filter(|p| is_published(&p.published)) {
-            script.push_str(&format!(
-                " pnputil.exe /delete-driver {} /uninstall /force;",
-                package.published
-            ));
-        }
-    }
-    let dirs = update_dirs();
-    if !dirs.is_empty() {
-        script.push_str(" Stop-Service -Name wuauserv,bits -Force;");
-        for dir in &dirs {
-            script.push_str(&format!(
-                " if (Test-Path -LiteralPath '{path}') {{ Get-ChildItem -LiteralPath '{path}' -Force | Remove-Item -Recurse -Force }};",
-                path = dir.display().to_string().replace('\'', "''")
-            ));
-        }
-        script.push_str(" Start-Service -Name wuauserv,bits;");
-    }
-    if !machine_cache.is_empty() {
-        script.push_str(&package_cache_script(&machine_cache));
-    }
-    script.push_str(&msi_sweep());
-    crate::elevate::run_elevated_wait(&script)?;
-
-    let after = pile_sizes();
-    let freed = ResidueFreed {
-        nvidia: before.nvidia.saturating_sub(after.nvidia),
-        update: before.update.saturating_sub(after.update),
-        package_cache: before.package_cache.saturating_sub(after.package_cache),
-        msi: before.msi.saturating_sub(after.msi),
-        dev: before.dev.saturating_sub(after.dev),
-        skipped: skipped
-            + after.nvidia
-            + after.update
-            + after.package_cache
-            + after.msi
-            + after.dev,
-    };
-    log::line(format!(
-        "clean everything: {} B freed, {} B kept, {} old driver packages",
-        freed.nvidia + freed.update + freed.package_cache + freed.msi + freed.dev,
-        freed.skipped,
-        packages.len()
-    ));
-    Ok(freed)
-}
-
-/// What the residue rows show before anything is clicked.
-pub fn residue_scan() -> Residue {
-    let sizes = pile_sizes();
-    log::line(format!(
-        "clean residue scan: {} B nvidia, {} B windows update, {} B package cache, {} B msi orphans, {} B dev caches",
-        sizes.nvidia, sizes.update, sizes.package_cache, sizes.msi, sizes.dev
-    ));
-    sizes
-}
-
-/// Clears one of the piles, or all of them under one prompt. None of them touches the temp folder,
-/// the Recycle Bin or a shader cache.
-pub fn residue_run(kind: &str) -> Result<ResidueFreed, String> {
-    match kind {
-        "nvidia" => clear_nvidia(),
-        "update" => clear_update(),
-        "installer" => clear_package_cache(),
-        "msi" => clear_msi_orphans(),
-        "dev" => clear_dev(),
-        "all" => clear_all(),
-        other => Err({
-            // i18n-ok: a programming mistake, not a sentence for the window.
-            format!("unknown residue: {other}")
-        }),
-    }
-}
-
-/// Empties a folder's contents and keeps the folder itself: NVIDIA and Windows both expect their
-/// cache folder to be there, and both rebuild what is missing. Returns what stayed behind.
-fn empty_contents(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut skipped = 0u64;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let result = if meta.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-        if result.is_err() {
-            skipped += if meta.is_dir() {
-                size_of(&path)
-            } else {
-                meta.len()
-            };
-        }
-    }
-    skipped
 }
 
 /// A pnputil name checked before it lands in an administrator script
@@ -701,86 +1086,478 @@ fn is_published(name: &str) -> bool {
     !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Script that removes older driver packages: one pnputil call per package
-fn driver_script(packages: &[DriverPackage]) -> String {
-    let mut script = String::from("$ErrorActionPreference='SilentlyContinue';");
-    for package in packages.iter().filter(|p| is_published(&p.published)) {
-        script.push_str(&format!(
-            " pnputil.exe /delete-driver {} /uninstall /force;",
-            package.published
-        ));
-    }
-    script
+// ── The sweep the cleaning tab shows ─────────────────────────────────────────
+
+/// One kind of leftover the sweep knows, as the window shows it
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepCategory {
+    pub id: String,
+    pub bytes: u64,
+    pub files: u64,
+    /// `safe` runs under the one safe button, `careful` only by its own name
+    pub tier: String,
+    /// Clearing it goes through the administrator prompt
+    pub admin: bool,
+    /// It could not even be measured without an administrator
+    pub blocked: bool,
+    /// Apps holding this cache open right now
+    pub running: Vec<String>,
 }
 
-/// Older driver packages and installer folders; only the store needs a prompt
-fn clear_nvidia() -> Result<ResidueFreed, String> {
-    let before = nvidia_residue();
-    let packages = older_packages();
-    if !packages.is_empty() {
-        crate::elevate::run_elevated_wait(&driver_script(&packages))?;
+/// What the tab shows before anything is clicked
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepReport {
+    pub categories: Vec<SweepCategory>,
+    pub safe_bytes: u64,
+    pub careful_bytes: u64,
+    pub elevated: bool,
+}
+
+/// What one pass did to one category: the measured difference, and why the rest stayed
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepPart {
+    pub id: String,
+    pub freed: u64,
+    pub files: u64,
+    /// Bytes a running program still holds open
+    pub locked: u64,
+    pub locked_files: u64,
+    /// Bytes Windows refused for another reason
+    pub denied: u64,
+    pub denied_files: u64,
+    /// What the category still weighs afterwards
+    pub left: u64,
+}
+
+/// Outcome of pressing one sweep button
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepFreed {
+    pub parts: Vec<SweepPart>,
+    pub freed: u64,
+    pub files: u64,
+    pub left: u64,
+    pub locked: u64,
+    pub denied: u64,
+    /// A refused administrator prompt or a script that would not start; the local part still ran
+    pub error: Option<String>,
+}
+
+/// Every category the sweep knows, in the order the tab lists them
+const SWEEP_IDS: [&str; 7] = ["apps", "dev", "browsers", "nvidia", "update", "installer", "msi"];
+
+/// How a category is treated: safe ones run under the one safe button, careful ones only by name
+fn tier(id: &str) -> &'static str {
+    if id == "browsers" {
+        "careful"
+    } else {
+        "safe"
     }
-    let mut skipped = 0u64;
-    for dir in nvidia_dirs() {
-        skipped += empty_contents(&dir);
+}
+
+/// Categories whose cleanup goes through the administrator prompt
+fn needs_admin(id: &str) -> bool {
+    matches!(id, "nvidia" | "update" | "installer" | "msi")
+}
+
+/// Bytes and files in a list of folders, and whether any of them refused to be read at all
+fn sum_paths(paths: &[PathBuf]) -> (u64, u64, bool) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    let mut blocked = false;
+    for path in paths {
+        if std::fs::read_dir(path).is_err() {
+            blocked = true;
+            continue;
+        }
+        let (b, f) = measure(path, Duration::ZERO);
+        bytes += b;
+        files += f;
     }
-    let after = nvidia_residue();
-    let freed = before.saturating_sub(after);
+    (bytes, files, blocked)
+}
+
+/// Measure one category the way the row shows it
+fn category(id: &str) -> SweepCategory {
+    let (bytes, files, blocked) = match id {
+        "apps" => {
+            let paths = app_cache_paths(&app_caches());
+            sum_paths(&paths)
+        }
+        "dev" => sum_paths(&dev_dirs()),
+        "browsers" => {
+            let paths = app_cache_paths(&browser_caches());
+            sum_paths(&paths)
+        }
+        "nvidia" => {
+            let (bytes, files) = nvidia_measure();
+            (bytes, files, false)
+        }
+        "update" => sum_paths(&update_dirs()),
+        "installer" => sum_paths(&package_cache_dirs()),
+        "msi" => {
+            let (bytes, files) = msi_orphans();
+            (bytes, files, false)
+        }
+        _ => (0, 0, false),
+    };
+    SweepCategory {
+        id: id.to_string(),
+        bytes,
+        files,
+        tier: tier(id).to_string(),
+        admin: needs_admin(id),
+        blocked,
+        running: Vec::new(),
+    }
+}
+
+/// Everything the sweep knows, measured right now; nothing here deletes
+pub fn sweep_scan() -> SweepReport {
+    let running = running_exes();
+    let apps = app_caches();
+    let browsers = browser_caches();
+    let mut categories = Vec::new();
+    for id in SWEEP_IDS {
+        let mut entry = category(id);
+        entry.running = match id {
+            "apps" => running_names(&apps, &running),
+            "browsers" => running_names(&browsers, &running),
+            _ => Vec::new(),
+        };
+        categories.push(entry);
+    }
+    let safe_bytes: u64 = categories
+        .iter()
+        .filter(|c| c.tier == "safe")
+        .map(|c| c.bytes)
+        .sum();
+    let careful_bytes: u64 = categories
+        .iter()
+        .filter(|c| c.tier == "careful")
+        .map(|c| c.bytes)
+        .sum();
+    let report = SweepReport {
+        categories,
+        safe_bytes,
+        careful_bytes,
+        elevated: elevated(),
+    };
     log::line(format!(
-        "clean nvidia residue: {freed} B freed of {before} B ({} old packages), {skipped} B kept",
+        "clean sweep scan: {} B safe, {} B careful, elevated {}",
+        report.safe_bytes, report.careful_bytes, report.elevated
+    ));
+    report
+}
+
+/// Deletes the sweepable files of one plain-user category and reports the measured difference;
+/// what stayed is split into held open and refused
+fn plain_part(id: &str, paths: &[PathBuf]) -> SweepPart {
+    let before = measure_dirs(paths);
+    let mut pass = Pass::default();
+    for path in paths {
+        pass.add(sweep_tree(path, Duration::ZERO));
+    }
+    let after = measure_dirs(paths);
+    let part = SweepPart {
+        id: id.to_string(),
+        freed: before.saturating_sub(after),
+        files: pass.files,
+        locked: pass.locked,
+        locked_files: pass.locked_files,
+        denied: pass.denied,
+        denied_files: pass.denied_files,
+        left: after,
+    };
+    log::line(format!(
+        "clean sweep {id}: {} B freed of {before} B, {} B held open in {} files, {} B refused",
+        part.freed, part.locked, part.locked_files, part.denied
+    ));
+    part
+}
+
+/// Sums a set of parts into the answer the window gets
+fn finish(parts: Vec<SweepPart>, error: Option<String>) -> SweepFreed {
+    let freed: u64 = parts.iter().map(|part| part.freed).sum();
+    let files: u64 = parts.iter().map(|part| part.files).sum();
+    let left: u64 = parts.iter().map(|part| part.left).sum();
+    let locked: u64 = parts.iter().map(|part| part.locked).sum();
+    let denied: u64 = parts.iter().map(|part| part.denied).sum();
+    log::line(format!(
+        "clean sweep done: {freed} B freed, {left} B left ({locked} held open, {denied} refused), {files} files{}",
+        if error.is_some() { ", administrator prompt refused" } else { "" }
+    ));
+    SweepFreed {
+        parts,
+        freed,
+        files,
+        left,
+        locked,
+        denied,
+        error,
+    }
+}
+
+/// Older driver packages and the machine's NVIDIA folders: before, one prompt, after
+fn sweep_nvidia() -> (SweepPart, Option<String>) {
+    let (before, _) = nvidia_measure();
+    let packages = older_packages();
+    let dirs = nvidia_dirs();
+    let mut error = None;
+    if !packages.is_empty() || !dirs.is_empty() {
+        let script = elevated_script(&packages, &dirs, &[], &[], false);
+        if let Err(e) = crate::elevate::run_elevated_wait(&script) {
+            error = Some(e);
+        }
+    }
+    let after = nvidia_measure().0;
+    let part = SweepPart {
+        id: "nvidia".to_string(),
+        freed: before.saturating_sub(after),
+        left: after,
+        ..Default::default()
+    };
+    log::line(format!(
+        "clean nvidia: {} B freed of {before} B ({} old packages)",
+        part.freed,
         packages.len()
     ));
-    Ok(ResidueFreed {
-        nvidia: freed,
-        update: 0,
-        skipped: skipped + after,
-        ..Default::default()
-    })
+    (part, error)
 }
 
-/// Elevated update sweep: services stop first because Windows holds the payloads open
-fn update_script(dirs: &[PathBuf]) -> String {
-    let mut script = String::from("$ErrorActionPreference='SilentlyContinue'; Stop-Service -Name wuauserv,bits -Force;");
-    for dir in dirs {
-        script.push_str(&format!(
-            " if (Test-Path -LiteralPath '{path}') {{ Get-ChildItem -LiteralPath '{path}' -Force | Remove-Item -Recurse -Force }};",
-            path = dir.display()
-        ));
-    }
-    script.push_str(" Start-Service -Name wuauserv,bits");
-    script
-}
-
-/// Empties update leftovers under one prompt; reports the measured difference
-fn clear_update() -> Result<ResidueFreed, String> {
+/// Update payloads under one prompt; the services stop and start inside the script
+fn sweep_update() -> (SweepPart, Option<String>) {
     let dirs = update_dirs();
-    if dirs.is_empty() {
-        return Ok(ResidueFreed::default());
+    let before = measure_dirs(&dirs);
+    let mut error = None;
+    if !dirs.is_empty() {
+        if let Err(e) = crate::elevate::run_elevated_wait(&update_script(&dirs)) {
+            error = Some(e);
+        }
     }
-    let before: u64 = dirs.iter().map(|dir| size_of(dir)).sum();
-    crate::elevate::run_elevated_wait(&update_script(&dirs))?;
-    let after: u64 = dirs.iter().map(|dir| size_of(dir)).sum();
-    let freed = before.saturating_sub(after);
+    let after = measure_dirs(&dirs);
+    let part = SweepPart {
+        id: "update".to_string(),
+        freed: before.saturating_sub(after),
+        left: after,
+        ..Default::default()
+    };
     log::line(format!(
-        "clean update residue: {freed} B freed of {before} B in {} folders",
+        "clean update residue: {} B freed of {before} B in {} folders",
+        part.freed,
         dirs.len()
     ));
-    Ok(ResidueFreed {
-        nvidia: 0,
-        update: freed,
-        skipped: after,
+    (part, error)
+}
+
+/// Package Cache: the user's copy is plain file work, the machine's copy needs the prompt
+fn sweep_installer() -> (SweepPart, Option<String>) {
+    let dirs = package_cache_dirs();
+    let before = measure_dirs(&dirs);
+    let machine: Vec<PathBuf> = dirs
+        .iter()
+        .filter(|dir| in_program_data(dir))
+        .cloned()
+        .collect();
+    let mut pass = Pass::default();
+    for dir in dirs.iter().filter(|dir| !in_program_data(dir)) {
+        pass.add(sweep_tree(dir, Duration::ZERO));
+    }
+    let mut error = None;
+    if !machine.is_empty() {
+        if let Err(e) = crate::elevate::run_elevated_wait(&package_cache_script(&machine)) {
+            error = Some(e);
+        }
+    }
+    let after = measure_dirs(&dirs);
+    let part = SweepPart {
+        id: "installer".to_string(),
+        freed: before.saturating_sub(after),
+        files: pass.files,
+        locked: pass.locked,
+        locked_files: pass.locked_files,
+        denied: pass.denied,
+        denied_files: pass.denied_files,
+        left: after,
+    };
+    log::line(format!(
+        "clean package cache: {} B freed of {before} B in {} folders, {} B kept",
+        part.freed,
+        dirs.len(),
+        part.left
+    ));
+    (part, error)
+}
+
+/// Orphaned installers in `Windows\Installer`: only the prompt can delete them
+fn sweep_msi() -> (SweepPart, Option<String>) {
+    let before = msi_orphans().0;
+    if before == 0 {
+        return (SweepPart { id: "msi".to_string(), ..Default::default() }, None);
+    }
+    let mut error = None;
+    if let Err(e) = crate::elevate::run_elevated_wait(&msi_script()) {
+        error = Some(e);
+    }
+    let after = msi_orphans().0;
+    let part = SweepPart {
+        id: "msi".to_string(),
+        freed: before.saturating_sub(after),
+        left: after,
         ..Default::default()
-    })
+    };
+    log::line(format!(
+        "clean msi orphans: {} B freed of {before} B",
+        part.freed
+    ));
+    (part, error)
+}
+
+/// Every safe category in one pass: the folders a plain process may empty go first, then one
+/// administrator prompt carries the driver store, NVIDIA's machine folders (the UpdateFramework
+/// copy is gigabytes and used to be left behind), the update payloads, the machine's Package Cache
+/// and the orphaned installers. Never the browser caches and never the temp folder or Recycle Bin.
+fn sweep_safe() -> SweepFreed {
+    let app_paths = app_cache_paths(&app_caches());
+    let dev_paths = dev_dirs();
+    let cache_dirs = package_cache_dirs();
+    let updates = update_dirs();
+    let packages = older_packages();
+    let nvidia = nvidia_dirs();
+
+    let apps = plain_part("apps", &app_paths);
+    let dev = plain_part("dev", &dev_paths);
+
+    let cache_before = measure_dirs(&cache_dirs);
+    let mut cache_pass = Pass::default();
+    let machine_cache: Vec<PathBuf> = cache_dirs
+        .iter()
+        .filter(|dir| in_program_data(dir))
+        .cloned()
+        .collect();
+    for dir in cache_dirs.iter().filter(|dir| !in_program_data(dir)) {
+        cache_pass.add(sweep_tree(dir, Duration::ZERO));
+    }
+
+    let nvidia_before = nvidia_measure().0;
+    let update_before = measure_dirs(&updates);
+    let msi_before = msi_orphans().0;
+
+    let mut error = None;
+    if !packages.is_empty()
+        || !nvidia.is_empty()
+        || !updates.is_empty()
+        || !machine_cache.is_empty()
+        || msi_before > 0
+    {
+        let script = elevated_script(
+            &packages,
+            &nvidia,
+            &updates,
+            &machine_cache,
+            msi_before > 0,
+        );
+        if let Err(e) = crate::elevate::run_elevated_wait(&script) {
+            error = Some(e);
+        }
+    }
+
+    let cache_after = measure_dirs(&cache_dirs);
+    let installer = SweepPart {
+        id: "installer".to_string(),
+        freed: cache_before.saturating_sub(cache_after),
+        files: cache_pass.files,
+        locked: cache_pass.locked,
+        locked_files: cache_pass.locked_files,
+        denied: cache_pass.denied,
+        denied_files: cache_pass.denied_files,
+        left: cache_after,
+    };
+    let nvidia_after = nvidia_measure().0;
+    let nvidia_part = SweepPart {
+        id: "nvidia".to_string(),
+        freed: nvidia_before.saturating_sub(nvidia_after),
+        left: nvidia_after,
+        ..Default::default()
+    };
+    let update_after = measure_dirs(&updates);
+    let update_part = SweepPart {
+        id: "update".to_string(),
+        freed: update_before.saturating_sub(update_after),
+        left: update_after,
+        ..Default::default()
+    };
+    let msi_after = msi_orphans().0;
+    let msi_part = SweepPart {
+        id: "msi".to_string(),
+        freed: msi_before.saturating_sub(msi_after),
+        left: msi_after,
+        ..Default::default()
+    };
+    log::line(format!(
+        "clean everything: {} old driver packages, {} B held open, {} B refused",
+        packages.len(),
+        cache_pass.locked + apps.locked + dev.locked,
+        cache_pass.denied + apps.denied + dev.denied
+    ));
+    finish(
+        vec![apps, dev, installer, nvidia_part, update_part, msi_part],
+        error,
+    )
+}
+
+/// Clears one category, or every safe one under a single prompt. Never the temp folder, the
+/// Recycle Bin or a shader cache.
+pub fn sweep_run(id: &str) -> SweepFreed {
+    match id {
+        "apps" => finish(vec![plain_part("apps", &app_cache_paths(&app_caches()))], None),
+        "dev" => finish(vec![plain_part("dev", &dev_dirs())], None),
+        "browsers" => finish(
+            vec![plain_part("browsers", &app_cache_paths(&browser_caches()))],
+            None,
+        ),
+        "nvidia" => {
+            let (part, error) = sweep_nvidia();
+            finish(vec![part], error)
+        }
+        "update" => {
+            let (part, error) = sweep_update();
+            finish(vec![part], error)
+        }
+        "installer" => {
+            let (part, error) = sweep_installer();
+            finish(vec![part], error)
+        }
+        "msi" => {
+            let (part, error) = sweep_msi();
+            finish(vec![part], error)
+        }
+        "safe" | "all" => sweep_safe(),
+        other => finish(
+            Vec::new(),
+            // i18n-ok: a programming mistake, not a sentence for the window.
+            Some(format!("unknown sweep: {other}")),
+        ),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn probe(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("oczi-clean-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn a_size_is_the_sum_of_what_is_there() {
-        let dir = std::env::temp_dir().join("oczi-clean-probe");
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = probe("size");
         std::fs::create_dir_all(dir.join("nested")).unwrap();
         std::fs::write(dir.join("a.bin"), vec![0u8; 1000]).unwrap();
         std::fs::write(dir.join("nested").join("b.bin"), vec![0u8; 24]).unwrap();
@@ -810,11 +1587,16 @@ mod tests {
         assert!(!script.contains("Recycle"));
     }
 
-    /// Emptying keeps the folder: NVIDIA rebuilds what is missing
+    /// Windows.old belongs to Windows: taking it over by hand breaks the rollback
+    #[test]
+    fn windows_old_is_left_to_windows() {
+        assert!(!update_dirs().iter().any(|dir| dir.ends_with("Windows.old")));
+    }
+
+    /// Emptying keeps the folder: caches regenerate and their owner expects the path
     #[test]
     fn emptying_a_folder_takes_its_contents_and_leaves_it_standing() {
-        let dir = std::env::temp_dir().join("oczi-residue-probe");
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = probe("residue");
         std::fs::create_dir_all(dir.join("nested")).unwrap();
         std::fs::write(dir.join("a.bin"), vec![0u8; 800]).unwrap();
         std::fs::write(dir.join("nested").join("b.bin"), vec![0u8; 224]).unwrap();
@@ -825,18 +1607,170 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Two names, two piles; anything else is a caller mistake, not something to guess
+    /// A file another program holds open stays, its folder does not carry the whole loss, and the
+    /// bytes left are reported as held open rather than silently dropped
     #[test]
-    fn an_unknown_residue_is_refused_rather_than_guessed() {
-        assert!(residue_run("everything").is_err());
-        assert!(!nvidia_dirs().iter().any(|dir| dir.ends_with("Installer2")));
-        // Shader caches rebuild during play, so no sweep may name them.
-        assert!(!nvidia_dirs().iter().any(|dir| {
-            matches!(
-                dir.file_name().and_then(|name| name.to_str()),
-                Some("DXCache" | "GLCache" | "ComputeCache")
-            )
-        }));
+    fn a_file_held_open_is_counted_and_does_not_stop_its_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = probe("locked");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        let held = dir.join("nested").join("held.bin");
+        std::fs::write(&held, vec![0u8; 700]).unwrap();
+        std::fs::write(dir.join("nested").join("free.bin"), vec![0u8; 300]).unwrap();
+        std::fs::write(dir.join("old.bin"), vec![0u8; 24]).unwrap();
+        // No FILE_SHARE_DELETE: the sweep cannot delete this one, as with a running program
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(&held)
+            .unwrap();
+        let pass = sweep_tree(&dir, Duration::ZERO);
+        assert_eq!(pass.locked, 700, "the held file's bytes are counted");
+        assert_eq!(pass.locked_files, 1);
+        assert_eq!(pass.denied, 0);
+        assert_eq!(pass.files, 2, "its neighbours still go");
+        assert!(held.exists());
+        assert!(!dir.join("nested").join("free.bin").exists());
+        assert!(!dir.join("old.bin").exists());
+        drop(_lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Age is a hard filter: a fresh file belongs to whatever just wrote it
+    #[test]
+    fn a_fresh_file_is_left_alone_when_an_age_is_asked_for() {
+        let dir = probe("age");
+        std::fs::write(dir.join("fresh.bin"), vec![0u8; 128]).unwrap();
+        let (bytes, files) = measure(&dir, Duration::from_secs(24 * 60 * 60));
+        assert_eq!((bytes, files), (0, 0));
+        assert_eq!(measure(&dir, Duration::ZERO).0, 128);
+        let pass = sweep_tree(&dir, Duration::from_secs(24 * 60 * 60));
+        assert_eq!(pass.files, 0);
+        assert!(dir.join("fresh.bin").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cache folder is `Cache`, `Code Cache`, `GPUCache` or `cache2` and never a profile's data
+    #[test]
+    fn a_cache_path_is_checked_before_it_enters_a_sweep() {
+        assert!(allowed_cache_path(Path::new(
+            "C:\\Users\\x\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Cache"
+        )));
+        assert!(allowed_cache_path(Path::new(
+            "C:\\Users\\x\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\a.default\\cache2"
+        )));
+        // A profile's own databases are not a cache, however the path is built
+        assert!(!allowed_cache_path(Path::new(
+            "C:\\Users\\x\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Network\\Cookies"
+        )));
+        assert!(!allowed_cache_path(Path::new(
+            "C:\\Users\\x\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Cache\\..\\Network"
+        )));
+        assert!(!allowed_cache_path(Path::new(
+            "C:\\Users\\x\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Local Storage"
+        )));
+        // Nor is an arbitrary folder that merely exists
+        assert!(!allowed_cache_path(Path::new(
+            "C:\\Users\\x\\AppData\\Local\\NVIDIA\\DXCache"
+        )));
+        assert!(!allowed_cache_path(Path::new(
+            "C:\\Users\\x\\AppData\\Local\\D3DSCache"
+        )));
+    }
+
+    /// The layout picks the Chromium trio and leaves a stray `Cache` and every shader cache alone
+    #[test]
+    fn the_chromium_layout_is_what_makes_a_cache_folder() {
+        let root = probe("chromium");
+        let profile = root.join("Default");
+        std::fs::create_dir_all(profile.join("Cache")).unwrap();
+        std::fs::create_dir_all(profile.join("Code Cache")).unwrap();
+        std::fs::create_dir_all(profile.join("ShaderCache")).unwrap();
+        std::fs::write(profile.join("Cache").join("entry"), b"x").unwrap();
+        // A game's own folder called Cache, with nothing beside it
+        let stray = root.join("SomeGame").join("Cache");
+        std::fs::create_dir_all(&stray).unwrap();
+        let found = chromium_caches_under(&root, 3);
+        assert!(found.iter().any(|path| path.ends_with("Default\\Cache")),
+            "the trio was missed: {found:?}");
+        assert!(found.iter().any(|path| path.ends_with("Default\\Code Cache")));
+        assert!(!found.iter().any(|path| path.ends_with("SomeGame\\Cache")),
+            "a stray Cache was swept: {found:?}");
+        assert!(!found.iter().any(|path| path.ends_with("ShaderCache")),
+            "a shader cache was swept: {found:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A profile's Cache with Cache_Data inside is a Chromium cache even alone
+    #[test]
+    fn a_cache_holding_cache_data_is_a_chromium_cache() {
+        let root = probe("cache-data");
+        let profile = root.join("Profile 1");
+        std::fs::create_dir_all(profile.join("Cache").join("Cache_Data")).unwrap();
+        let found = chromium_caches_under(&root, 3);
+        assert_eq!(found.len(), 1, "found: {found:?}");
+        assert!(found[0].ends_with("Cache"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every browser path the sweep would touch is a cache folder, never cookies or storage
+    #[test]
+    fn the_browser_sweep_names_only_cache_folders() {
+        for cache in browser_caches() {
+            for path in &cache.paths {
+                let text = path.display().to_string().to_ascii_lowercase();
+                assert!(
+                    text.ends_with("cache")
+                        || text.ends_with("code cache")
+                        || text.ends_with("gpucache")
+                        || text.ends_with("cache2"),
+                    "not a cache folder: {}",
+                    path.display()
+                );
+                for private in PROFILE_DATA {
+                    assert!(
+                        !text.contains(private),
+                        "profile data in a sweep path: {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+
+    /// No category names a shader cache: Adam's rule, and the test that answers the question
+    #[test]
+    fn no_sweep_path_is_a_shader_cache() {
+        let mut paths: Vec<PathBuf> = dev_dirs();
+        paths.extend(nvidia_dirs());
+        paths.extend(update_dirs());
+        paths.extend(package_cache_dirs());
+        for caches in [app_caches(), browser_caches()] {
+            paths.extend(app_cache_paths(&caches));
+        }
+        for path in paths {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            assert!(
+                !matches!(
+                    name.as_str(),
+                    "dxcache"
+                        | "glcache"
+                        | "computecache"
+                        | "d3dscache"
+                        | "shadercache"
+                        | "grshadercache"
+                        | "graphitedawncache"
+                        | "dawnwebgpucache"
+                        | "nv_cache"
+                        | "installer2"
+                ),
+                "a shader cache or uninstall data was named: {}",
+                path.display()
+            );
+        }
     }
 
     /// Only caches: nothing a toolchain keeps as its own install belongs in the dev sweep
@@ -849,7 +1783,7 @@ mod tests {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             assert!(
-                matches!(name.as_str(), "cache" | "src" | "npm-cache"),
+                matches!(name.as_str(), "cache" | "src" | "npm-cache" | "v3-cache"),
                 "not a cache: {}",
                 dir.display()
             );
@@ -875,10 +1809,70 @@ mod tests {
         );
     }
 
+    /// The one administrator pass has to carry the machine-owned NVIDIA folders: they used to be
+    /// left out, which is why gigabytes stayed after the safe button reported success
+    #[test]
+    fn the_elevated_pass_empties_the_machine_nvidia_folders() {
+        let script = elevated_script(
+            &[],
+            &[PathBuf::from("C:\\ProgramData\\NVIDIA Corporation\\NVIDIA App\\UpdateFramework")],
+            &[],
+            &[],
+            false,
+        );
+        assert!(script.contains("UpdateFramework"));
+        assert!(script.contains("Remove-Item -Recurse -Force"));
+        assert!(!script.contains("DXCache") && !script.contains("GLCache"));
+        assert_eq!(script.matches('{').count(), script.matches('}').count());
+    }
+
+    /// A quote in a path cannot end the PowerShell string it sits in
+    #[test]
+    fn a_path_in_a_script_is_quoted_and_escaped() {
+        let path = PathBuf::from("C:\\Load 'em\\Cache");
+        let script = empty_statement(&path);
+        assert!(script.contains("'C:\\Load ''em\\Cache'"), "script: {script}");
+    }
+
+    /// Two names, two piles; anything else is a caller mistake, not something to guess
+    #[test]
+    fn an_unknown_sweep_is_refused_rather_than_guessed() {
+        let unknown = sweep_run("everything");
+        assert!(unknown.error.is_some());
+        assert!(unknown.parts.is_empty());
+        assert!(!nvidia_dirs().iter().any(|dir| dir.ends_with("Installer2")));
+    }
+
     #[test]
     fn only_the_known_piles_have_names() {
-        assert!(residue_run("nvidia cache").is_err());
-        assert!(residue_run("").is_err());
+        assert!(sweep_run("nvidia cache").error.is_some());
+        assert!(sweep_run("").error.is_some());
+    }
+
+    /// Careful is the only tier that stays out of the safe button, and a bare category reports
+    /// itself with its tier and whether it needs a prompt
+    #[test]
+    fn the_tab_orders_the_categories_and_marks_the_careful_one() {
+        let report = sweep_scan();
+        let ids: Vec<&str> = report.categories.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, SWEEP_IDS.to_vec());
+        let careful: Vec<&str> = report
+            .categories
+            .iter()
+            .filter(|c| c.tier == "careful")
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(careful, vec!["browsers"], "only browser caches ask first");
+        for category in &report.categories {
+            assert_eq!(category.admin, needs_admin(&category.id));
+        }
+        let safe: u64 = report
+            .categories
+            .iter()
+            .filter(|c| c.tier == "safe")
+            .map(|c| c.bytes)
+            .sum();
+        assert_eq!(report.safe_bytes, safe);
     }
 
     #[test]
@@ -930,7 +1924,16 @@ mod tests {
         assert!(script.contains("pnputil.exe /delete-driver oem88.inf /uninstall /force"));
         assert!(!script.contains("Start-Process"));
     }
-}
 
-// HWND and root path are null on purpose: every drive, no window
-use windows::Win32::UI::Shell::SHEmptyRecycleBinW;
+    /// The list of apps the sweep knows never names offline data or a profile database
+    #[test]
+    fn the_app_list_does_not_name_offline_data() {
+        for cache in app_caches() {
+            for path in &cache.paths {
+                let text = path.display().to_string().to_ascii_lowercase();
+                assert!(!text.ends_with("\\storage"), "offline downloads: {}", path.display());
+                assert!(!text.ends_with("\\cookies"), "{}", path.display());
+            }
+        }
+    }
+}
