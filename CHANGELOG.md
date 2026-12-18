@@ -2,6 +2,14 @@
 
 All notable changes to **Oczi** are recorded here.
 
+## 0.5.28 — unreleased
+
+**Free search keeps answering when DuckDuckGo throttles, and a failed lookup no longer ends in a request for a key.**
+
+- The search client now sends browser headers, so DuckDuckGo and Brave stop turning it away at once; when one engine blocks, the question moves on: DuckDuckGo, its lite page, Brave, Bing, and last Wikipedia's search API — keyless, with the asking words like "co oznacza" or "what is" stripped before the query.
+- When no engine answers, the assistant says briefly that it could not check, and still gives a plain definition from its own knowledge, marked as not verified.
+- The assistant no longer points at Settings or at pasting a key: keyless search is the default, and Tavily and Brave stay an option for those who have their own key.
+
 ## 0.5.27 — 2026-12-18
 
 **The cleaning tab explains itself: what each row removes, what it leaves alone, and which folders it would delete.**
