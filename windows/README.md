@@ -110,8 +110,10 @@ the model's training cut-off) it searches instead of guessing, and it answers wi
 the source URLs. The default backend is **DuckDuckGo**, which needs no account;
 **Brave** and **Tavily** keys are accepted if you prefer their results. With no key
 the app walks a chain of keyless engines — DuckDuckGo's html page, its lighter
-`lite` page, Bing and Brave — so one engine throttling this address does not cost
-the answer. Search
+`lite` page, Brave's page, Bing and Wikipedia's search API — so one engine
+throttling this address does not cost the answer. When every lookup comes back
+empty, the assistant says it could not check and still gives a plain definition
+from its own knowledge, marked as not verified. Search
 results and page text are treated as untrusted data, and `fetch_url` refuses
 loopback and LAN addresses.
 

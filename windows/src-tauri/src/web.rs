@@ -82,8 +82,10 @@ pub struct Hit {
 }
 
 /// One search. `provider` names a backend the settings window can select; an
-/// unknown name or a missing key silently falls back to the keyless backend
-/// rather than failing the turn.
+/// unknown name, a missing key or a failed call falls back to the keyless chain
+/// rather than failing the turn — but the reason rides along in the error, so the
+/// answer says something true about why nothing was read. A key is optional: the
+/// keyless engines are what an ordinary install searches with.
 pub async fn search(provider: &str, query: &str) -> Result<Vec<Hit>, String> {
     let query = query.trim();
     if query.is_empty() {
@@ -91,32 +93,55 @@ pub async fn search(provider: &str, query: &str) -> Result<Vec<Hit>, String> {
     }
     let client = client()?;
 
-    let keyed = match provider_key(provider).and_then(secrets::get) {
-        Some(key) => match provider {
-            "brave" => Some(brave(&client, &key, query).await),
-            "tavily" => Some(tavily(&client, &key, query).await),
-            _ => None,
-        },
-        None => None,
-    };
-
-    let hits = match keyed {
-        Some(Ok(hits)) if !hits.is_empty() => hits,
-        Some(Ok(_)) => free_search(&client, query).await?,
-        Some(Err(err)) => {
-            // A stale key should not cost the user their answer: log it and use
-            // the free engines instead.
-            crate::log::line(format!("web  {provider} failed ({err}) — falling back to the free engines"));
-            free_search(&client, query).await?
+    // What went wrong with the keyed engine when one was picked; `None` means the
+    // keyless chain was the whole plan
+    let mut keyed_note: Option<String> = None;
+    if let Some(key_name) = provider_key(provider) {
+        match secrets::get(key_name) {
+            Some(key) => {
+                let attempt = match provider {
+                    "brave" => brave(&client, &key, query).await,
+                    _ => tavily(&client, &key, query).await,
+                };
+                match attempt {
+                    Ok(hits) if !hits.is_empty() => {
+                        crate::log::line(format!("web  search {provider} „{query}” → {} hits", hits.len()));
+                        return Ok(hits);
+                    }
+                    Ok(_) => keyed_note = Some(format!("{provider}: no results")),
+                    Err(err) => {
+                        // A stale key or a hiccup at the API should not cost the user
+                        // their answer: log it and use the keyless engines instead.
+                        crate::log::line(format!(
+                            "web  {provider} failed ({err}) — falling back to the free engines"
+                        ));
+                        keyed_note = Some(format!("{provider}: {err}"));
+                    }
+                }
+            }
+            None => {
+                crate::log::line(format!(
+                    "web  no {provider} key stored — using the free engines"
+                ));
+                keyed_note = Some(format!("{provider}: no key set"));
+            }
         }
-        None => free_search(&client, query).await?,
-    };
-
-    if hits.is_empty() {
-        return Err(format!("No results for “{query}”."));
     }
-    crate::log::line(format!("web  search {provider} „{query}” → {} hits", hits.len()));
-    Ok(hits)
+
+    match free_search(&client, query).await {
+        Ok(hits) => {
+            crate::log::line(format!("web  search {provider} „{query}” → {} hits", hits.len()));
+            Ok(hits)
+        }
+        Err(free_notes) => {
+            let details = match &keyed_note {
+                Some(note) => format!("{note}; {free_notes}"),
+                None => free_notes,
+            };
+            // i18n-ok: model-facing tool error; the model says it in the user's own language.
+            Err(format!("Wyszukiwanie w sieci nie odpowiedziało ({details}). Powiedz krótko, że nie udało się sprawdzić, a prostą definicję podaj z wiedzy z zaznaczeniem, że nie jest sprawdzona. Nie odsyłaj użytkownika do Ustawień ani do wklejania klucza — darmowe wyszukiwanie klucza nie potrzebuje."))
+        }
+    }
 }
 
 /// One page, as plain text. Only http(s) is accepted, and only on the public
@@ -246,8 +271,11 @@ enum Attempt {
 
 /// Keyless engines in try order; no single one survives a whole session. DDG's
 /// lite endpoint sits right after the full one because they throttle apart: when
-/// the html page answers 202, lite still has results.
-const FREE_BACKENDS: [&str; 4] = ["duckduckgo", "duckduckgo-lite", "bing", "brave"];
+/// the html page answers 202, lite still has results. Brave's own result page
+/// comes next (it answers a plain client with 200 once it looks like a browser),
+/// and Bing last: to a client without browser headers it serves an unrelated
+/// SERP, which the relevance filter then throws away.
+const FREE_BACKENDS: [&str; 5] = ["duckduckgo", "duckduckgo-lite", "brave", "bing", "wiki"];
 
 /// How long a refusing engine is skipped: long enough to matter, short enough to forget
 const BLOCK_COOLDOWN: Duration = Duration::from_secs(300);
@@ -377,8 +405,124 @@ async fn ask(engine: &str, client: &reqwest::Client, query: &str) -> Attempt {
         "bing" => bing(client, query).await,
         "brave" => brave_page(client, query).await,
         "duckduckgo-lite" => duckduckgo_lite(client, query).await,
+        "wiki" => wiki(client, query).await,
         _ => duckduckgo(client, query).await,
     }
+}
+
+/// Wikimedia's API policy wants a client that names itself and a way to reach it
+const WIKI_AGENT: &str = "Oczi/0.5 (Windows desktop assistant; https://github.com/Adamowyy/oczi)";
+
+/// Wikipedia's own search API: no key, no account and no throttle worth noticing.
+/// It is the last engine in the chain because it only knows what an encyclopedia
+/// has a page on — but when the scraped engines are all cooling it is the one that
+/// still answers, and for a definition or an entity that is the answer.
+async fn wiki(client: &reqwest::Client, query: &str) -> Attempt {
+    let terms = core_terms(query);
+    let host = if looks_polish(query) { "pl.wikipedia.org" } else { "en.wikipedia.org" };
+    let other = if host.starts_with("pl") { "en.wikipedia.org" } else { "pl.wikipedia.org" };
+    // The Polish index has nothing on most English terms: the other wiki gets one
+    // try before the chain gives up
+    for target in [host, other] {
+        match wiki_on(client, target, &terms).await {
+            Attempt::Hits(hits) if !hits.is_empty() => return Attempt::Hits(hits),
+            Attempt::Blocked(why) => return Attempt::Blocked(why),
+            Attempt::Failed(why) if target == other => return Attempt::Failed(why),
+            _ => continue,
+        }
+    }
+    Attempt::Empty
+}
+
+/// One Wikipedia search, parsed into hits
+async fn wiki_on(client: &reqwest::Client, host: &str, query: &str) -> Attempt {
+    // Wikimedia turns a bare browser User-Agent away with 429; their API wants a
+    // client that says who it is, and a plain one answers at once (measured).
+    let response = match client
+        .get(format!("https://{host}/w/api.php"))
+        .header(reqwest::header::USER_AGENT, WIKI_AGENT)
+        .query(&[
+            ("action", "query"),
+            ("list", "search"),
+            ("srsearch", query),
+            ("srlimit", "6"),
+            ("srprop", "snippet"),
+            ("format", "json"),
+        ])
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(e) => return Attempt::Failed(format!("did not answer: {e}")),
+    };
+    let status = response.status();
+    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Attempt::Blocked(format!("answered {status}"));
+    }
+    if !status.is_success() {
+        return Attempt::Failed(format!("answered {status}"));
+    }
+    let body: Value = match response.json().await {
+        Ok(body) => body,
+        Err(e) => return Attempt::Failed(format!("bad response: {e}")),
+    };
+    let hits = body
+        .pointer("/query/search")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let title = item.get("title")?.as_str()?.to_string();
+                    let raw = item.get("snippet").and_then(Value::as_str).unwrap_or("");
+                    let snippet = one_line(&html_unescape(&strip_tags(raw)));
+                    let url = format!("https://{host}/wiki/{}", title.replace(' ', "_"));
+                    Some(Hit { title, url, snippet })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    settled(hits, "", query)
+}
+
+/// The words a question asks with, which no encyclopedia indexes: "co oznacza
+/// drenching equipment" has to reach Wikipedia as "drenching equipment".
+fn core_terms(query: &str) -> String {
+    // i18n-ok: question words in both languages, matched and never shown.
+    const ASKING: [&str; 28] = [
+        "co", "oznacza", "znaczy", "to", "jest", "czym", "jak", "czy", "gdzie", "kto",
+        "dlaczego", "ile", "what", "does", "do", "is", "are", "the", "a", "an", "mean",
+        "means", "meaning", "of", "in", "on", "for", "about",
+    ];
+    const ASKING_EXTRA: [&str; 2] = ["definition", "define"]; // i18n-ok: same list, kept apart for its length
+    let kept: Vec<&str> = query
+        .split_whitespace()
+        .filter(|word| {
+            let plain = word
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
+            !ASKING.contains(&plain.as_str()) && !ASKING_EXTRA.contains(&plain.as_str())
+        })
+        .collect();
+    if kept.is_empty() {
+        query.trim().to_string()
+    } else {
+        kept.join(" ")
+    }
+}
+
+/// A Polish question goes to the Polish Wikipedia, an English one to the English
+/// one: the search index matches words, so the language has to be right.
+fn looks_polish(query: &str) -> bool {
+    let text = query.trim().to_lowercase();
+    // i18n-ok: diacritics that only Polish (and its neighbours) use, matched and never shown.
+    if text.chars().any(|ch| "ąćęłńóśźż".contains(ch)) {
+        return true;
+    }
+    // i18n-ok: Polish question openers, matched and never shown.
+    ["co ", "jak ", "czym ", "kto ", "gdzie ", "dlaczego ", "czy ", "ile "]
+        .iter()
+        .any(|word| text.starts_with(word))
 }
 
 /// The free path: every keyless engine in turn. Engines on a cooldown are held
@@ -407,8 +551,7 @@ async fn free_search(client: &reqwest::Client, query: &str) -> Result<Vec<Hit>, 
     }
     crate::log::line(format!("web  no engine answered „{query}”: {}", notes.join("; ")));
     // The reasons ride along: they turn "it does not work" into something checkable.
-    // i18n-ok: model-facing tool error; the model says it in the user's own language.
-    Err(format!("Żadna wyszukiwarka teraz nie odpowiada ({}). Powiedz, że spróbujesz za chwilę, albo przeczytaj konkretną stronę przez fetch_url.", notes.join("; ")))
+    Err(notes.join("; "))
 }
 
 /// Form POST against an engine's no-JS page; the status tells a block from an outage
@@ -755,10 +898,25 @@ fn api_error(body: &Value) -> String {
         .collect()
 }
 
+/// A search engine decides who is a robot from the headers, not only the agent:
+/// measured on this client, DuckDuckGo's pages answered an empty 202 and Brave
+/// 429 until Accept and Accept-Language rode along with the User-Agent.
 fn client() -> Result<reqwest::Client, String> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static(
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        ),
+    );
+    headers.insert(
+        reqwest::header::ACCEPT_LANGUAGE,
+        reqwest::header::HeaderValue::from_static("en-US,en;q=0.9,pl;q=0.8"),
+    );
     reqwest::Client::builder()
         .timeout(TIMEOUT)
         .user_agent(USER_AGENT)
+        .default_headers(headers)
         .build()
         .map_err(|e| format!("Could not build the HTTP client: {e}"))
 }
@@ -1627,6 +1785,27 @@ mod tests {
         assert!(is_private_host("localhost"));
         assert!(!is_private_host("example.com"));
         assert!(!is_private_host("172.32.0.1"));
+    }
+
+    #[test]
+    fn a_polish_question_asks_the_polish_wikipedia() {
+        assert!(looks_polish("co oznacza drenching equipment"));
+        assert!(looks_polish("jak naprawić broń"));
+        assert!(!looks_polish("drenching equipment meaning"));
+        assert!(!looks_polish("project zomboid build 42"));
+    }
+
+    #[test]
+    fn the_keyless_chain_has_more_than_the_scraped_engines() {
+        assert!(FREE_BACKENDS.contains(&"wiki"), "the API fallback stays in the chain");
+        assert!(FREE_BACKENDS.contains(&"duckduckgo") && FREE_BACKENDS[0] == "duckduckgo");
+    }
+
+    #[test]
+    fn a_question_reaches_wikipedia_without_its_asking_words() {
+        assert_eq!(core_terms("co oznacza drenching equipment"), "drenching equipment");
+        assert_eq!(core_terms("what is the meaning of drenching"), "drenching");
+        assert_eq!(core_terms("co"), "co");
     }
 
     #[test]

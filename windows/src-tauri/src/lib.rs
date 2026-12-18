@@ -1406,14 +1406,16 @@ pub fn run() {
         return;
     }
 
-    // One search through the model's backends, printed as the hits it would read
+    // One search through the model's backends, printed as the hits it would read;
+    // `--provider duckduckgo` forces one backend, so the keyless path is provable
+    // on a machine that has a key saved
     if let Some(query) = flag_value("--search") {
-        let settings = settings::load();
+        let provider = flag_value("--provider").unwrap_or_else(|| settings::load().search_provider);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("async runtime");
-        match runtime.block_on(web::search(&settings.search_provider, &query)) {
+        match runtime.block_on(web::search(&provider, &query)) {
             Ok(hits) => println!("{}", web::format_hits(&hits)),
             Err(err) => println!("search: {err}"),
         }
