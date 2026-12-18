@@ -2,7 +2,7 @@
 
 import { h, svg, clear, dot } from "./dom";
 import { ICONS } from "./icons";
-import { Bridge, type ResidueAction, type ResidueKind } from "../core/bridge";
+import { Bridge } from "../core/bridge";
 import {
   State,
   HEADERLESS_VIEWS,
@@ -11,7 +11,7 @@ import {
   type GameBarState,
   type StartupEntry,
   type TweakState,
-  type ResidueSizes,
+  type SweepAction,
 } from "../core/state";
 import { washRGBA, type IslandViewName, type Wash } from "../core/layout";
 import { t, type TextKey } from "../core/i18n";
@@ -1256,10 +1256,10 @@ async function loadDebloat() {
     cleanBusy: false,
     cleanNote: previous?.cleanNote ?? null,
     cleanFreed: previous?.cleanFreed ?? null,
-    residue: previous?.residue ?? null,
-    residueBusy: null,
-    residueNote: previous?.residueNote ?? null,
-    residueFreed: previous?.residueFreed ?? null,
+    sweep: previous?.sweep ?? null,
+    sweepBusy: null,
+    sweepNote: previous?.sweepNote ?? null,
+    sweepFreed: previous?.sweepFreed ?? null,
   };
   State.notify();
   // Each reading is its own call and failure, in sequence the window looked dead
@@ -1299,8 +1299,8 @@ async function loadDebloat() {
     .then((clean) => patch({ clean }))
     .catch(() => {});
   // Its own reading, so a folder Windows will not let us measure takes nothing down
-  void Bridge.cleanResidueScan()
-    .then((residue) => patch({ residue }))
+  void Bridge.sweepScan()
+    .then((sweep) => patch({ sweep }))
     .catch(() => {});
 }
 
@@ -1838,105 +1838,76 @@ async function cleanRun() {
   State.notify();
 }
 
-// Update leftovers get their own rows, so the button above is never a surprise
+// Caches and update leftovers: one row per category, one safe button, browser caches on their own
 
-async function residueScan() {
+async function sweepScan() {
   const d = State.debloat;
-  if (!d || d.residueBusy) return;
-  d.residueBusy = "scan";
-  d.residueNote = null;
+  if (!d || d.sweepBusy) return;
+  d.sweepBusy = "scan";
+  d.sweepNote = null;
   State.notify();
   try {
-    d.residue = await Bridge.cleanResidueScan();
-    d.residueNote = { text: t("clean.residueMeasured") };
+    d.sweep = await Bridge.sweepScan();
+    d.sweepNote = { text: t("clean.residueMeasured") };
   } catch (e) {
-    d.residueNote = { text: t("game.failed", e instanceof Error ? e.message : String(e)) };
+    d.sweepNote = { text: t("game.failed", e instanceof Error ? e.message : String(e)) };
   }
-  d.residueBusy = null;
+  d.sweepBusy = null;
   State.notify();
 }
 
-async function residueRun(kind: ResidueAction) {
+async function sweepRun(id: SweepAction) {
   const d = State.debloat;
-  if (!d || d.residueBusy) return;
-  d.residueBusy = kind;
-  d.residueFreed = null;
-  d.residueNote = null;
+  if (!d || d.sweepBusy) return;
+  d.sweepBusy = id;
+  d.sweepFreed = null;
+  d.sweepNote = null;
   State.notify();
   try {
-    d.residueFreed = await Bridge.cleanResidueRun(kind);
-    d.residue = await Bridge.cleanResidueScan().catch(() => d.residue);
-    void Bridge.log(`clean residue: ${kind} swept`);
+    d.sweepFreed = await Bridge.sweepRun(id);
+    // A fresh reading straight after, so the rows show what is really left
+    d.sweep = await Bridge.sweepScan().catch(() => d.sweep);
+    void Bridge.log(`clean sweep: ${id} done`);
   } catch (e) {
     // A refused prompt says so, instead of showing zero freed as if it worked
-    d.residueNote = { text: t("game.failed", e instanceof Error ? e.message : String(e)) };
+    d.sweepNote = { text: t("game.failed", e instanceof Error ? e.message : String(e)) };
   }
-  d.residueBusy = null;
+  d.sweepBusy = null;
   State.notify();
 }
 
-/** One row per pile: its name, the field that measures it, the button that empties it */
-const RESIDUE_ROWS: {
-  kind: ResidueKind;
-  label: TextKey;
-  size: keyof ResidueSizes;
-  note: TextKey;
-  run: TextKey;
-  blind?: boolean;
-}[] = [
-  {
-    kind: "nvidia",
-    label: "clean.nvidia",
-    size: "nvidia",
-    note: "clean.nvidiaSize",
-    run: "clean.nvidiaRun",
-  },
-  {
-    kind: "update",
-    label: "clean.update",
-    size: "update",
-    note: "clean.updateSize",
-    run: "clean.updateRun",
-    blind: true,
-  },
-  {
-    kind: "installer",
-    label: "clean.installer",
-    size: "packageCache",
-    note: "clean.installerSize",
-    run: "clean.installerRun",
-  },
-  {
-    kind: "msi",
-    label: "clean.msi",
-    size: "msi",
-    note: "clean.msiSize",
-    run: "clean.msiRun",
-  },
-  {
-    kind: "dev",
-    label: "clean.dev",
-    size: "dev",
-    note: "clean.devSize",
-    run: "clean.devRun",
-  },
+/** One row per category: its name and the line that explains its size */
+const SWEEP_ROWS: { id: string; label: TextKey; note: TextKey }[] = [
+  { id: "apps", label: "clean.apps", note: "clean.appsSize" },
+  { id: "dev", label: "clean.dev", note: "clean.devSize" },
+  { id: "browsers", label: "clean.browsers", note: "clean.browsersSize" },
+  { id: "nvidia", label: "clean.nvidia", note: "clean.nvidiaSize" },
+  { id: "update", label: "clean.update", note: "clean.updateSize" },
+  { id: "installer", label: "clean.installer", note: "clean.installerSize" },
+  { id: "msi", label: "clean.msi", note: "clean.msiSize" },
 ];
 
-function residueBlock(d: DebloatState): HTMLElement {
+function sweepBlock(d: DebloatState): HTMLElement {
   const block = h(
     "div",
     { class: "tweak-group" },
-    h("div", { class: "game-eyebrow", text: t("clean.residueTitle") }),
+    h("div", { class: "game-eyebrow", text: t("clean.sweepTitle") }),
   );
-  const sizes = d.residue;
-  if (!sizes) {
+  const report = d.sweep;
+  if (!report) {
     block.append(
-      h("div", { class: "game-note", text: d.residueBusy ? t("clean.scanning") : t("debloat.loading") }),
+      h("div", { class: "game-note", text: d.sweepBusy ? t("clean.scanning") : t("debloat.loading") }),
     );
     return block;
   }
-  for (const row of RESIDUE_ROWS) {
-    const text = t(row.note, bytes(sizes[row.size]));
+  for (const row of SWEEP_ROWS) {
+    const found = report.categories.find((c) => c.id === row.id);
+    const bytesNow = found?.bytes ?? 0;
+    const text = found?.blocked
+      ? t("clean.blocked")
+      : found && found.running.length > 0
+        ? t("clean.runningNow", bytes(bytesNow), found.running.join(", "))
+        : t(row.note, bytes(bytesNow));
     block.append(
       h(
         "div",
@@ -1947,22 +1918,27 @@ function residueBlock(d: DebloatState): HTMLElement {
           h("strong", { text: t(row.label) }),
           h("span", { class: "pkg", text }),
         ),
+        found?.tier === "careful" ? h("span", { class: "tier", text: t("debloat.careful") }) : null,
       ),
     );
   }
-  if (d.residueNote) {
-    block.append(h("div", { class: "game-note", text: d.residueNote.text }));
+  if (d.sweepNote) {
+    block.append(h("div", { class: "game-note", text: d.sweepNote.text }));
   }
-  if (d.residueFreed) {
-    const freed = RESIDUE_ROWS.reduce((sum, row) => sum + d.residueFreed![row.size], 0);
+  if (d.sweepFreed) {
+    const f = d.sweepFreed;
+    if (f.error) block.append(h("div", { class: "game-note", text: f.error }));
     block.append(
-      h("div", {
-        class: "game-note",
-        text: t("clean.residueFreed", bytes(freed), bytes(d.residueFreed.skipped)),
-      }),
+      h("div", { class: "game-note", text: t("clean.sweepFreed", bytes(f.freed), bytes(f.left)) }),
     );
+    if (f.locked > 0) {
+      block.append(h("div", { class: "game-note", text: t("clean.leftInUse", bytes(f.locked)) }));
+    }
+    if (f.denied > 0) {
+      block.append(h("div", { class: "game-note", text: t("clean.leftDenied", bytes(f.denied)) }));
+    }
   }
-  if (d.residueBusy === "all") {
+  if (d.sweepBusy === "safe" && !report.elevated) {
     // The one window that will appear is the permission prompt, so say so first
     block.append(h("div", { class: "game-note", text: t("clean.residueAdmin") }));
   }
@@ -1970,28 +1946,25 @@ function residueBlock(d: DebloatState): HTMLElement {
   actions.append(
     h("button", {
       class: "primary",
-      text: d.residueBusy === "all" ? t("clean.residueBusy") : t("clean.residueAll"),
-      disabled: d.residueBusy !== null,
-      onclick: () => void residueRun("all"),
+      text: d.sweepBusy === "safe" ? t("clean.residueBusy") : t("clean.sweepAll"),
+      disabled: d.sweepBusy !== null,
+      onclick: () => void sweepRun("safe"),
     }),
   );
-  for (const row of RESIDUE_ROWS) {
-    // A blind row is always offered, the prompt is the only way to find out
-    actions.append(
-      h("button", {
-        class: "ghost",
-        text: d.residueBusy === row.kind ? t("clean.residueBusy") : t(row.run),
-        disabled: d.residueBusy !== null || (!row.blind && sizes[row.size] === 0),
-        onclick: () => void residueRun(row.kind),
-      }),
-    );
-  }
+  actions.append(
+    h("button", {
+      class: "ghost",
+      text: d.sweepBusy === "browsers" ? t("clean.residueBusy") : t("clean.sweepBrowsers"),
+      disabled: d.sweepBusy !== null || report.carefulBytes === 0,
+      onclick: () => void sweepRun("browsers"),
+    }),
+  );
   actions.append(
     h("button", {
       class: "ghost",
       text: t("clean.rescan"),
-      disabled: d.residueBusy !== null,
-      onclick: () => void residueScan(),
+      disabled: d.sweepBusy !== null,
+      onclick: () => void sweepScan(),
     }),
   );
   block.append(actions);
@@ -2120,10 +2093,10 @@ function buildDebloat(actions: ViewActions): ViewHost {
             d.cleanBusy,
             d.cleanNote?.text ?? null,
             d.cleanFreed ? d.cleanFreed.temp + d.cleanFreed.recycle : "none",
-            d.residue ? `${d.residue.nvidia}:${d.residue.update}` : "none",
-            d.residueBusy,
-            d.residueNote?.text ?? null,
-            d.residueFreed ? d.residueFreed.nvidia + d.residueFreed.update + d.residueFreed.skipped : "none",
+            d.sweep ? JSON.stringify(d.sweep) : "none",
+            d.sweepBusy,
+            d.sweepNote?.text ?? null,
+            d.sweepFreed ? JSON.stringify(d.sweepFreed) : "none",
           ].join(",")
         : "none";
       const next = d
@@ -2205,7 +2178,7 @@ function buildDebloat(actions: ViewActions): ViewHost {
       }
 
       if (d.tab === "clean") {
-        scroll.append(cleanBlock(d), residueBlock(d));
+        scroll.append(cleanBlock(d), sweepBlock(d));
         return;
       }
 
@@ -2809,3 +2782,4 @@ export function buildViews(
   map.set("result", buildPlaceholder(t("view.result"), ""));
   return map;
 }
+

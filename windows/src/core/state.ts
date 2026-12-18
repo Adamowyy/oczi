@@ -1,7 +1,7 @@
 // App state: mirror of AppState.swift, the parts the island needs
 
 import type { BotEmoteName, BotStateName, IslandMode, IslandViewName } from "./layout";
-import type { PricesOffer, ResidueAction, UpdateProgress } from "./bridge";
+import type { PricesOffer, UpdateProgress } from "./bridge";
 import type { EyeShape } from "../bot/engine";
 import type { Lang } from "./i18n";
 
@@ -232,11 +232,11 @@ export interface DebloatState {
   /** A line under the sizes, so a fast scan still shows it ran */
   cleanNote: { text: string } | null;
   cleanFreed: CleanFreed | null;
-  /** Leftovers from drivers, updates and installers, measured apart from temp */
-  residue: ResidueSizes | null;
-  residueBusy: ResidueAction | "scan" | null;
-  residueNote: { text: string } | null;
-  residueFreed: ResidueFreed | null;
+  /** Caches and leftovers, measured apart from temp; null until the first scan lands */
+  sweep: SweepReport | null;
+  sweepBusy: SweepAction | "scan" | null;
+  sweepNote: { text: string } | null;
+  sweepFreed: SweepFreed | null;
 }
 
 /** Game Bar as Windows reports it; policy is null when nobody set one */
@@ -295,21 +295,53 @@ export interface CleanFreed {
   skipped: number;
 }
 
-export interface ResidueSizes {
-  nvidia: number;
-  update: number;
-  packageCache: number;
-  msi: number;
-  dev: number;
+/** Caches and leftovers the cleaning sweep knows, one entry per category. */
+export interface SweepCategory {
+  id: string;
+  bytes: number;
+  files: number;
+  /** `safe` runs under the safe button, `careful` only by its own name */
+  tier: "safe" | "careful";
+  /** Clearing it asks Windows for an administrator once */
+  admin: boolean;
+  /** Could not be measured at all without an administrator */
+  blocked: boolean;
+  /** Apps holding this cache open right now */
+  running: string[];
 }
 
-export interface ResidueFreed {
-  nvidia: number;
-  update: number;
-  packageCache: number;
-  msi: number;
-  dev: number;
-  skipped: number;
+export interface SweepReport {
+  categories: SweepCategory[];
+  safeBytes: number;
+  carefulBytes: number;
+  elevated: boolean;
+}
+
+/** A sweep id: `safe` for every safe category under one prompt, `browsers` for the careful one. */
+export type SweepAction = "safe" | "browsers";
+
+/** What one category's pass did, and why the rest stayed. */
+export interface SweepPart {
+  id: string;
+  freed: number;
+  files: number;
+  locked: number;
+  lockedFiles: number;
+  denied: number;
+  deniedFiles: number;
+  /** What the category still weighs afterwards */
+  left: number;
+}
+
+export interface SweepFreed {
+  parts: SweepPart[];
+  freed: number;
+  files: number;
+  left: number;
+  locked: number;
+  denied: number;
+  /** A refused administrator prompt; the plain part still ran */
+  error: string | null;
 }
 
 /** Both routine report views; the island hides its header for either */

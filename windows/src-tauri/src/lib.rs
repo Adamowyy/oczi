@@ -1257,20 +1257,21 @@ async fn clean_run() -> clean::Freed {
         .unwrap_or_default()
 }
 
-/// Driver and update leftovers, measured apart so the other button leaves them alone
+/// Every cache category the cleaning tab sweeps, with the apps holding one open right now
 #[tauri::command]
-async fn clean_residue_scan() -> clean::Residue {
-    tauri::async_runtime::spawn_blocking(clean::residue_scan)
+async fn sweep_scan() -> clean::SweepReport {
+    tauri::async_runtime::spawn_blocking(clean::sweep_scan)
         .await
         .unwrap_or_default()
 }
 
-/// Clears one of the two piles; the update one needs an administrator
+/// Sweeps one category, or `safe` for all of them under a single prompt, then reports the
+/// measured difference; what stayed comes back split into held open and refused
 #[tauri::command]
-async fn clean_residue_run(kind: String) -> Result<clean::ResidueFreed, String> {
-    tauri::async_runtime::spawn_blocking(move || clean::residue_run(&kind))
+async fn sweep_run(id: String) -> clean::SweepFreed {
+    tauri::async_runtime::spawn_blocking(move || clean::sweep_run(&id))
         .await
-        .unwrap_or_else(|e| Err(e.to_string()))
+        .unwrap_or_default()
 }
 
 /// Shows one of the two PC windows, built on first ask; nothing is kept between visits
@@ -1440,6 +1441,30 @@ pub fn run() {
         return;
     }
 
+    // The sweep's own reading of this machine, category by category, printed for a comparison
+    if std::env::args().any(|arg| arg == "--sweep") {
+        let report = clean::sweep_scan();
+        for category in &report.categories {
+            let mut line = format!(
+                "{:>12} B {:>6} files  {:<10} {}{}",
+                category.bytes,
+                category.files,
+                category.id,
+                category.tier,
+                if category.blocked { " blocked" } else { "" }
+            );
+            if !category.running.is_empty() {
+                line.push_str(&format!("  running: {}", category.running.join(", ")));
+            }
+            println!("{line}");
+        }
+        println!(
+            "safe {} B, careful {} B, elevated {}",
+            report.safe_bytes, report.careful_bytes, report.elevated
+        );
+        return;
+    }
+
     // The debloat catalogue as Windows reports it right now
     if std::env::args().any(|arg| arg == "--debloat") {
         match debloat::list() {
@@ -1598,8 +1623,8 @@ pub fn run() {
             startup_set,
             clean_scan,
             clean_run,
-            clean_residue_scan,
-            clean_residue_run,
+            sweep_scan,
+            sweep_run,
             tweaks_list,
             tweak_set,
             tweak_choose,
