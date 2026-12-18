@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use windows::core::PCWSTR;
@@ -12,7 +12,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::UI::Shell::{
-    IsUserAnAdmin, SHEmptyRecycleBinW, SHQueryRecycleBinW, SHQUERYRBINFO,
+    IsUserAnAdmin, SHFileOperationW, SHFILEOPSTRUCTW, SHEmptyRecycleBinW, SHQueryRecycleBinW,
+    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHQUERYRBINFO,
 };
 
 use crate::log;
@@ -720,6 +721,446 @@ fn update_dirs() -> Vec<PathBuf> {
     out
 }
 
+/// Crash dumps and error reports the user's own account wrote. Not caches: Windows writes them
+/// again after the next crash, and keeping them only helps when someone reads them.
+fn crash_dirs() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(local) = local_app_data() {
+        out.push(local.join("CrashDumps"));
+        out.push(local.join("Microsoft").join("Windows").join("WER"));
+    }
+    out.retain(|path| is_real_dir(path));
+    out
+}
+
+/// A system folder or file only an administrator may clean, and how fresh a file may be to stay
+struct SystemTarget {
+    path: PathBuf,
+    min_age: Duration,
+}
+
+/// Windows' own leftovers: the system temp folder, the Delivery Optimization cache, kernel crash
+/// dumps and the error reports the system account wrote. `Windows.old` stays with Disk Cleanup.
+fn system_targets() -> Vec<SystemTarget> {
+    let root = windows_root();
+    let mut out = vec![
+        SystemTarget {
+            path: root.join("Temp"),
+            min_age: TEMP_MIN_AGE,
+        },
+        SystemTarget {
+            path: root
+                .join("ServiceProfiles")
+                .join("NetworkService")
+                .join("AppData")
+                .join("Local")
+                .join("Microsoft")
+                .join("Windows")
+                .join("DeliveryOptimization")
+                .join("Cache"),
+            min_age: Duration::ZERO,
+        },
+        SystemTarget {
+            path: root.join("Minidump"),
+            min_age: Duration::ZERO,
+        },
+        SystemTarget {
+            path: root.join("MEMORY.DMP"),
+            min_age: Duration::ZERO,
+        },
+    ];
+    if let Some(program) = program_data() {
+        let wer = program.join("Microsoft").join("Windows").join("WER");
+        out.push(SystemTarget {
+            path: wer.join("ReportArchive"),
+            min_age: Duration::ZERO,
+        });
+        out.push(SystemTarget {
+            path: wer.join("ReportQueue"),
+            min_age: Duration::ZERO,
+        });
+    }
+    out.retain(|target| target.path.exists());
+    out
+}
+
+fn measure_target(target: &SystemTarget) -> (u64, u64) {
+    let Ok(meta) = std::fs::metadata(&target.path) else {
+        return (0, 0);
+    };
+    if meta.is_file() {
+        return (meta.len(), 1);
+    }
+    measure(&target.path, target.min_age)
+}
+
+fn system_measure() -> (u64, u64) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    for target in system_targets() {
+        let (b, f) = measure_target(&target);
+        bytes += b;
+        files += f;
+    }
+    (bytes, files)
+}
+
+/// A `Where-Object` clause that keeps only files older than min_age; nothing for a zero age
+fn age_filter(min_age: Duration) -> String {
+    if min_age.is_zero() {
+        String::new()
+    } else {
+        format!(
+            " | Where-Object {{ $_.LastWriteTime -lt (Get-Date).AddSeconds(-{}) }}",
+            min_age.as_secs()
+        )
+    }
+}
+
+/// One administrator statement for a system target: a file goes as it is, a folder keeps itself
+fn system_statement(target: &SystemTarget) -> String {
+    let quoted = ps_quote(&target.path);
+    format!(
+        " if (Test-Path -LiteralPath {quoted} -PathType Leaf) {{ Remove-Item -LiteralPath {quoted} -Force }};\
+          if (Test-Path -LiteralPath {quoted} -PathType Container) {{ Get-ChildItem -LiteralPath {quoted} -Force{} | Remove-Item -Recurse -Force }};",
+        age_filter(target.min_age)
+    )
+}
+
+// ── Folders that outlived their app ──────────────────────────────────────────
+
+const LEFTOVER_MIN_AGE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+const LEFTOVER_MIN_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Folder names that belong to Windows, a driver, a tool or an app the sweep handles elsewhere
+const LEFTOVER_NEVER: &[&str] = &[
+    "microsoft",
+    "microsoft help",
+    "microsoft_corporation",
+    "microsoftedge",
+    "windows",
+    "packages",
+    "temp",
+    "programs",
+    "publishers",
+    "comms",
+    "connecteddevicesplatform",
+    "d3dscache",
+    "crashdumps",
+    "crashpad",
+    "isolatedstorage",
+    "virtualstore",
+    "package cache",
+    "placeholdertilelogofolder",
+    "application data",
+    "history",
+    "nvidia",
+    "nvidia corporation",
+    "amd",
+    "ati",
+    "intel",
+    "realtek",
+    "npm",
+    "npm-cache",
+    "pip",
+    "yarn",
+    "nuget",
+    "pnpm",
+    "node-gyp",
+    "python",
+    "java",
+    "sun",
+    "oracle",
+    "adobe",
+    "google",
+    "mozilla",
+    "bravesoftware",
+    "opera software",
+    "vivaldi",
+    "chromium",
+    "steam",
+    "discord",
+    "discordptb",
+    "discordcanary",
+    "spotify",
+    "slack",
+    "code",
+    "battle.net",
+    "epicgameslauncher",
+    "electronic arts",
+    "ubisoft game launcher",
+    "riot games",
+    "gog.com",
+    "oczi",
+    "hermes",
+    "squirreltemp",
+    "downloaded installations",
+    "elevateddiagnostics",
+];
+
+/// Lowercase letters and digits only, so "My App" and "my-app" compare equal
+fn norm_name(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect()
+}
+
+fn add_installed_name(names: &mut HashSet<String>, text: &str) {
+    let whole = norm_name(text);
+    if whole.len() >= 3 {
+        names.insert(whole);
+    }
+    for word in text.split([' ', '.', '_', '-', '(', ')', ',', '\\', '/']) {
+        let normalized = norm_name(word);
+        if normalized.len() >= 4 {
+            names.insert(normalized);
+        }
+    }
+}
+
+/// Everything Windows knows is installed, as normalized names and words: uninstall entries,
+/// Store packages and whatever sits straight in the install folders
+fn installed_names() -> HashSet<String> {
+    let mut names: HashSet<String> = HashSet::new();
+    let script = "$ErrorActionPreference='SilentlyContinue';\
+         foreach($root in @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')){\
+           foreach($p in (Get-ItemProperty -Path $root -ErrorAction SilentlyContinue)){\
+             if($p.DisplayName){'N|'+[string]$p.DisplayName};\
+             if($p.Publisher){'N|'+[string]$p.Publisher};\
+             if($p.InstallLocation){'L|'+[string]$p.InstallLocation}\
+           }\
+         };";
+    match crate::debloat::powershell(script) {
+        Ok(text) => {
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(location) = line.strip_prefix("L|") {
+                    let leaf = location
+                        .trim_end_matches(['\\', '/'])
+                        .rsplit(['\\', '/'])
+                        .next()
+                        .unwrap_or("");
+                    add_installed_name(&mut names, leaf);
+                } else if let Some(name) = line.strip_prefix("N|") {
+                    add_installed_name(&mut names, name);
+                }
+            }
+        }
+        Err(e) => log::line(format!("clean: the installed list would not come back: {e}")),
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(local) = local_app_data() {
+        dirs.push(local.join("Packages"));
+        dirs.push(local.join("Programs"));
+    }
+    for var in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(root) = std::env::var_os(var) {
+            dirs.push(PathBuf::from(root));
+        }
+    }
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let raw = entry.file_name().to_string_lossy().to_string();
+            // Store packages are named Publisher.Product_hash
+            let base = raw.split('_').next().unwrap_or(&raw);
+            add_installed_name(&mut names, base);
+        }
+    }
+    names
+}
+
+/// True when the folder name could belong to something installed; compared loosely, so a doubtful
+/// folder is never offered
+fn belongs_to_installed(folder: &str, installed: &HashSet<String>) -> bool {
+    let name = norm_name(folder);
+    if name.len() < 4 {
+        return true;
+    }
+    installed
+        .iter()
+        .any(|known| (known.len() >= 4 && name.contains(known.as_str())) || known.contains(name.as_str()))
+}
+
+/// Bytes, file count and newest write under dir, never following a link. The newest time comes
+/// from the files inside, not the folder itself: a folder's own date moves when a file is added.
+fn folder_stats(dir: &Path) -> (u64, u64, Option<SystemTime>) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    let mut newest: Option<SystemTime> = None;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if is_link(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                bytes += meta.len();
+                files += 1;
+                if let Ok(at) = meta.modified() {
+                    if newest.map(|seen| at > seen).unwrap_or(true) {
+                        newest = Some(at);
+                    }
+                }
+            }
+        }
+    }
+    (bytes, files, newest)
+}
+
+/// Folders in the AppData roots that look abandoned: no installed product names them, nothing
+/// inside changed for three months, and they still take real space
+fn leftovers_in(roots: &[PathBuf], installed: &HashSet<String>, now: SystemTime) -> Vec<(PathBuf, u64)> {
+    use std::os::windows::fs::MetadataExt;
+    let mut found: Vec<(PathBuf, u64)> = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name.starts_with('{') {
+                continue;
+            }
+            if LEFTOVER_NEVER.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_dir() || is_link(&meta) || meta.file_attributes() & 0x4 != 0 {
+                continue;
+            }
+            if belongs_to_installed(&name, installed) {
+                continue;
+            }
+            let (bytes, files, newest) = folder_stats(&entry.path());
+            if files == 0 || bytes < LEFTOVER_MIN_BYTES {
+                continue;
+            }
+            let quiet = newest
+                .and_then(|at| now.duration_since(at).ok())
+                .map(|age| age >= LEFTOVER_MIN_AGE)
+                .unwrap_or(false);
+            if !quiet {
+                continue;
+            }
+            found.push((entry.path(), bytes));
+        }
+    }
+    found.sort_by(|a, b| b.1.cmp(&a.1));
+    found
+}
+
+fn leftover_roots() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(local) = local_app_data() {
+        if let Some(parent) = local.parent() {
+            out.push(parent.join("LocalLow"));
+        }
+        out.push(local);
+    }
+    if let Some(roaming) = roaming_app_data() {
+        out.push(roaming);
+    }
+    out.retain(|root| is_real_dir(root));
+    out
+}
+
+fn leftovers() -> Vec<(PathBuf, u64)> {
+    leftovers_in(&leftover_roots(), &installed_names(), SystemTime::now())
+}
+
+// ── Old installers in Downloads ──────────────────────────────────────────────
+
+const INSTALLER_EXT: [&str; 6] = ["exe", "msi", "msix", "msixbundle", "appx", "appxbundle"];
+const INSTALLER_MIN_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+fn downloads_dir() -> Option<PathBuf> {
+    let dir = user_profile()?.join("Downloads");
+    dir.is_dir().then_some(dir)
+}
+
+/// Loose installer files in Downloads and nothing inside a subfolder: an .exe in an extracted
+/// folder is usually a portable app, not a setup
+fn old_installers_in(downloads: &Path, now: SystemTime) -> Vec<(PathBuf, u64)> {
+    let Ok(entries) = std::fs::read_dir(downloads) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() || is_link(&meta) {
+            continue;
+        }
+        let path = entry.path();
+        let ext = path
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !INSTALLER_EXT.contains(&ext.as_str()) {
+            continue;
+        }
+        let latest = [meta.modified().ok(), meta.created().ok()]
+            .into_iter()
+            .flatten()
+            .max();
+        let old = latest
+            .and_then(|at| now.duration_since(at).ok())
+            .map(|age| age >= INSTALLER_MIN_AGE)
+            .unwrap_or(false);
+        if old {
+            out.push((path, meta.len()));
+        }
+    }
+    out
+}
+
+fn old_installers() -> Vec<(PathBuf, u64)> {
+    downloads_dir()
+        .map(|dir| old_installers_in(&dir, SystemTime::now()))
+        .unwrap_or_default()
+}
+
+/// Parks a file or folder in the Recycle Bin through the shell, so Windows refuses what will not
+/// fit and the user can still get it back
+fn move_to_bin(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !is_link(&meta) => {}
+        _ => return false,
+    }
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    wide.push(0);
+    let flags = (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0) as u16;
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: windows::Win32::Foundation::HWND::default(),
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(wide.as_ptr()),
+        pTo: PCWSTR::null(),
+        fFlags: flags,
+        fAnyOperationsAborted: windows::core::BOOL(0),
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: PCWSTR::null(),
+    };
+    let asked = unsafe { SHFileOperationW(&mut op) };
+    asked == 0 && !path.exists()
+}
+
 /// A display driver package Windows keeps in its driver store
 struct DriverPackage {
     /// Four-number version from the INF; the highest is the driver in use
@@ -1056,6 +1497,7 @@ fn elevated_script(
     nvidia: &[PathBuf],
     update: &[PathBuf],
     package_cache: &[PathBuf],
+    system: &[SystemTarget],
     msi: bool,
 ) -> String {
     let mut script = String::from("$ErrorActionPreference='SilentlyContinue';");
@@ -1068,6 +1510,9 @@ fn elevated_script(
         for dir in package_cache {
             script.push_str(&empty_statement(dir));
         }
+    }
+    for target in system {
+        script.push_str(&system_statement(target));
     }
     if msi {
         script.push_str(&msi_sweep());
@@ -1095,7 +1540,7 @@ pub struct SweepCategory {
     pub id: String,
     pub bytes: u64,
     pub files: u64,
-    /// `safe` runs under the one safe button, `careful` only by its own name
+    /// `safe` runs under the one safe button, `manual` only by its own button
     pub tier: String,
     /// Clearing it goes through the administrator prompt
     pub admin: bool,
@@ -1103,6 +1548,8 @@ pub struct SweepCategory {
     pub blocked: bool,
     /// Apps holding this cache open right now
     pub running: Vec<String>,
+    /// Folder or file names a manual category would move, for the row to name them
+    pub items: Vec<String>,
 }
 
 /// What the tab shows before anything is clicked
@@ -1111,7 +1558,7 @@ pub struct SweepCategory {
 pub struct SweepReport {
     pub categories: Vec<SweepCategory>,
     pub safe_bytes: u64,
-    pub careful_bytes: u64,
+    pub manual_bytes: u64,
     pub elevated: bool,
 }
 
@@ -1142,17 +1589,31 @@ pub struct SweepFreed {
     pub left: u64,
     pub locked: u64,
     pub denied: u64,
+    /// Bytes parked in the Recycle Bin by a manual category; not freed until the bin is emptied
+    pub recycled: u64,
     /// A refused administrator prompt or a script that would not start; the local part still ran
     pub error: Option<String>,
 }
 
 /// Every category the sweep knows, in the order the tab lists them
-const SWEEP_IDS: [&str; 7] = ["apps", "dev", "browsers", "nvidia", "update", "installer", "msi"];
+const SWEEP_IDS: [&str; 11] = [
+    "apps",
+    "browsers",
+    "dev",
+    "crash",
+    "system",
+    "nvidia",
+    "update",
+    "installer",
+    "msi",
+    "leftovers",
+    "downloads",
+];
 
-/// How a category is treated: safe ones run under the one safe button, careful ones only by name
+/// How a category is treated: safe ones run under the one safe button, manual ones only by name
 fn tier(id: &str) -> &'static str {
-    if id == "browsers" {
-        "careful"
+    if matches!(id, "leftovers" | "downloads") {
+        "manual"
     } else {
         "safe"
     }
@@ -1160,7 +1621,7 @@ fn tier(id: &str) -> &'static str {
 
 /// Categories whose cleanup goes through the administrator prompt
 fn needs_admin(id: &str) -> bool {
-    matches!(id, "nvidia" | "update" | "installer" | "msi")
+    matches!(id, "nvidia" | "update" | "installer" | "msi" | "system")
 }
 
 /// Bytes and files in a list of folders, and whether any of them refused to be read at all
@@ -1180,17 +1641,31 @@ fn sum_paths(paths: &[PathBuf]) -> (u64, u64, bool) {
     (bytes, files, blocked)
 }
 
+/// File or folder names of a manual category, as the row lists them
+fn entry_names(entries: &[(PathBuf, u64)]) -> Vec<String> {
+    entries
+        .iter()
+        .filter_map(|(path, _)| path.file_name().map(|name| name.to_string_lossy().to_string()))
+        .collect()
+}
+
 /// Measure one category the way the row shows it
 fn category(id: &str) -> SweepCategory {
+    let mut items: Vec<String> = Vec::new();
     let (bytes, files, blocked) = match id {
         "apps" => {
             let paths = app_cache_paths(&app_caches());
             sum_paths(&paths)
         }
-        "dev" => sum_paths(&dev_dirs()),
         "browsers" => {
             let paths = app_cache_paths(&browser_caches());
             sum_paths(&paths)
+        }
+        "dev" => sum_paths(&dev_dirs()),
+        "crash" => sum_paths(&crash_dirs()),
+        "system" => {
+            let (bytes, files) = system_measure();
+            (bytes, files, false)
         }
         "nvidia" => {
             let (bytes, files) = nvidia_measure();
@@ -1202,6 +1677,18 @@ fn category(id: &str) -> SweepCategory {
             let (bytes, files) = msi_orphans();
             (bytes, files, false)
         }
+        "leftovers" => {
+            let found = leftovers();
+            items = entry_names(&found);
+            let bytes = found.iter().map(|(_, size)| *size).sum();
+            (bytes, found.len() as u64, false)
+        }
+        "downloads" => {
+            let found = old_installers();
+            items = entry_names(&found);
+            let bytes = found.iter().map(|(_, size)| *size).sum();
+            (bytes, found.len() as u64, false)
+        }
         _ => (0, 0, false),
     };
     SweepCategory {
@@ -1212,6 +1699,7 @@ fn category(id: &str) -> SweepCategory {
         admin: needs_admin(id),
         blocked,
         running: Vec::new(),
+        items,
     }
 }
 
@@ -1235,20 +1723,20 @@ pub fn sweep_scan() -> SweepReport {
         .filter(|c| c.tier == "safe")
         .map(|c| c.bytes)
         .sum();
-    let careful_bytes: u64 = categories
+    let manual_bytes: u64 = categories
         .iter()
-        .filter(|c| c.tier == "careful")
+        .filter(|c| c.tier == "manual")
         .map(|c| c.bytes)
         .sum();
     let report = SweepReport {
         categories,
         safe_bytes,
-        careful_bytes,
+        manual_bytes,
         elevated: elevated(),
     };
     log::line(format!(
-        "clean sweep scan: {} B safe, {} B careful, elevated {}",
-        report.safe_bytes, report.careful_bytes, report.elevated
+        "clean sweep scan: {} B safe, {} B manual, elevated {}",
+        report.safe_bytes, report.manual_bytes, report.elevated
     ));
     report
 }
@@ -1297,6 +1785,7 @@ fn finish(parts: Vec<SweepPart>, error: Option<String>) -> SweepFreed {
         left,
         locked,
         denied,
+        recycled: 0,
         error,
     }
 }
@@ -1308,7 +1797,7 @@ fn sweep_nvidia() -> (SweepPart, Option<String>) {
     let dirs = nvidia_dirs();
     let mut error = None;
     if !packages.is_empty() || !dirs.is_empty() {
-        let script = elevated_script(&packages, &dirs, &[], &[], false);
+        let script = elevated_script(&packages, &dirs, &[], &[], &[], false);
         if let Err(e) = crate::elevate::run_elevated_wait(&script) {
             error = Some(e);
         }
@@ -1416,20 +1905,97 @@ fn sweep_msi() -> (SweepPart, Option<String>) {
     (part, error)
 }
 
+/// Crash dumps and error reports: plain files the user's own account wrote
+fn sweep_crash() -> SweepFreed {
+    finish(vec![plain_part("crash", &crash_dirs())], None)
+}
+
+/// Windows' own leftovers under one prompt: system temp, Delivery Optimization, kernel dumps
+fn sweep_system() -> (SweepPart, Option<String>) {
+    let targets = system_targets();
+    let (before, _) = system_measure();
+    let mut error = None;
+    if !targets.is_empty() {
+        let mut script = String::from("$ErrorActionPreference='SilentlyContinue';");
+        for target in &targets {
+            script.push_str(&system_statement(target));
+        }
+        if let Err(e) = crate::elevate::run_elevated_wait(&script) {
+            error = Some(e);
+        }
+    }
+    let after = system_measure().0;
+    let part = SweepPart {
+        id: "system".to_string(),
+        freed: before.saturating_sub(after),
+        left: after,
+        ..Default::default()
+    };
+    log::line(format!(
+        "clean system: {} B freed of {before} B in {} targets",
+        part.freed,
+        targets.len()
+    ));
+    (part, error)
+}
+
+/// Parks a manual category's files or folders in the Recycle Bin, so the user can still get them
+/// back and the space is not called freed until the bin is emptied
+fn sweep_to_bin(id: &str, entries: Vec<(PathBuf, u64)>) -> SweepFreed {
+    let mut recycled = 0u64;
+    let mut moved = 0u64;
+    let mut refused = 0u64;
+    let mut refused_bytes = 0u64;
+    for (path, bytes) in &entries {
+        if move_to_bin(path) {
+            recycled += *bytes;
+            moved += 1;
+        } else {
+            refused += 1;
+            refused_bytes += *bytes;
+        }
+    }
+    log::line(format!(
+        "clean {id}: {recycled} B moved to the recycle bin in {moved} items, {refused} refused"
+    ));
+    let part = SweepPart {
+        id: id.to_string(),
+        files: moved,
+        denied: refused_bytes,
+        denied_files: refused,
+        left: refused_bytes,
+        ..Default::default()
+    };
+    SweepFreed {
+        parts: vec![part],
+        files: moved,
+        left: refused_bytes,
+        denied: refused_bytes,
+        recycled,
+        ..Default::default()
+    }
+}
+
 /// Every safe category in one pass: the folders a plain process may empty go first, then one
 /// administrator prompt carries the driver store, NVIDIA's machine folders (the UpdateFramework
-/// copy is gigabytes and used to be left behind), the update payloads, the machine's Package Cache
-/// and the orphaned installers. Never the browser caches and never the temp folder or Recycle Bin.
+/// copy is gigabytes and used to be left behind), the update payloads, the machine's Package Cache,
+/// the system leftovers and the orphaned installers. Never the temp folder, the Recycle Bin or a
+/// name that belongs to the manual categories.
 fn sweep_safe() -> SweepFreed {
     let app_paths = app_cache_paths(&app_caches());
+    let browser_paths = app_cache_paths(&browser_caches());
     let dev_paths = dev_dirs();
+    let crash_paths = crash_dirs();
     let cache_dirs = package_cache_dirs();
     let updates = update_dirs();
     let packages = older_packages();
     let nvidia = nvidia_dirs();
+    let systems = system_targets();
 
     let apps = plain_part("apps", &app_paths);
+    let browsers = plain_part("browsers", &browser_paths);
     let dev = plain_part("dev", &dev_paths);
+    let crash = plain_part("crash", &crash_paths);
 
     let cache_before = measure_dirs(&cache_dirs);
     let mut cache_pass = Pass::default();
@@ -1445,12 +2011,14 @@ fn sweep_safe() -> SweepFreed {
     let nvidia_before = nvidia_measure().0;
     let update_before = measure_dirs(&updates);
     let msi_before = msi_orphans().0;
+    let system_before = system_measure().0;
 
     let mut error = None;
     if !packages.is_empty()
         || !nvidia.is_empty()
         || !updates.is_empty()
         || !machine_cache.is_empty()
+        || !systems.is_empty()
         || msi_before > 0
     {
         let script = elevated_script(
@@ -1458,6 +2026,7 @@ fn sweep_safe() -> SweepFreed {
             &nvidia,
             &updates,
             &machine_cache,
+            &systems,
             msi_before > 0,
         );
         if let Err(e) = crate::elevate::run_elevated_wait(&script) {
@@ -1497,14 +2066,31 @@ fn sweep_safe() -> SweepFreed {
         left: msi_after,
         ..Default::default()
     };
+    let system_after = system_measure().0;
+    let system_part = SweepPart {
+        id: "system".to_string(),
+        freed: system_before.saturating_sub(system_after),
+        left: system_after,
+        ..Default::default()
+    };
     log::line(format!(
         "clean everything: {} old driver packages, {} B held open, {} B refused",
         packages.len(),
-        cache_pass.locked + apps.locked + dev.locked,
-        cache_pass.denied + apps.denied + dev.denied
+        cache_pass.locked + apps.locked + browsers.locked + dev.locked + crash.locked,
+        cache_pass.denied + apps.denied + browsers.denied + dev.denied + crash.denied
     ));
     finish(
-        vec![apps, dev, installer, nvidia_part, update_part, msi_part],
+        vec![
+            apps,
+            browsers,
+            dev,
+            crash,
+            installer,
+            system_part,
+            nvidia_part,
+            update_part,
+            msi_part,
+        ],
         error,
     )
 }
@@ -1514,11 +2100,16 @@ fn sweep_safe() -> SweepFreed {
 pub fn sweep_run(id: &str) -> SweepFreed {
     match id {
         "apps" => finish(vec![plain_part("apps", &app_cache_paths(&app_caches()))], None),
-        "dev" => finish(vec![plain_part("dev", &dev_dirs())], None),
         "browsers" => finish(
             vec![plain_part("browsers", &app_cache_paths(&browser_caches()))],
             None,
         ),
+        "dev" => finish(vec![plain_part("dev", &dev_dirs())], None),
+        "crash" => sweep_crash(),
+        "system" => {
+            let (part, error) = sweep_system();
+            finish(vec![part], error)
+        }
         "nvidia" => {
             let (part, error) = sweep_nvidia();
             finish(vec![part], error)
@@ -1535,6 +2126,8 @@ pub fn sweep_run(id: &str) -> SweepFreed {
             let (part, error) = sweep_msi();
             finish(vec![part], error)
         }
+        "leftovers" => sweep_to_bin("leftovers", leftovers()),
+        "downloads" => sweep_to_bin("downloads", old_installers()),
         "safe" | "all" => sweep_safe(),
         other => finish(
             Vec::new(),
@@ -1818,6 +2411,7 @@ mod tests {
             &[PathBuf::from("C:\\ProgramData\\NVIDIA Corporation\\NVIDIA App\\UpdateFramework")],
             &[],
             &[],
+            &[],
             false,
         );
         assert!(script.contains("UpdateFramework"));
@@ -1849,20 +2443,27 @@ mod tests {
         assert!(sweep_run("").error.is_some());
     }
 
-    /// Careful is the only tier that stays out of the safe button, and a bare category reports
+    /// Manual is the only tier that stays out of the safe button, and a bare category reports
     /// itself with its tier and whether it needs a prompt
     #[test]
-    fn the_tab_orders_the_categories_and_marks_the_careful_one() {
+    fn the_tab_orders_the_categories_and_marks_the_manual_ones() {
         let report = sweep_scan();
         let ids: Vec<&str> = report.categories.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, SWEEP_IDS.to_vec());
-        let careful: Vec<&str> = report
+        let manual: Vec<&str> = report
             .categories
             .iter()
-            .filter(|c| c.tier == "careful")
+            .filter(|c| c.tier == "manual")
             .map(|c| c.id.as_str())
             .collect();
-        assert_eq!(careful, vec!["browsers"], "only browser caches ask first");
+        assert_eq!(manual, vec!["leftovers", "downloads"], "only these ask first");
+        // Browser caches are HTTP cache and nothing else, so they go with the safe button
+        let browsers = report
+            .categories
+            .iter()
+            .find(|c| c.id == "browsers")
+            .expect("the browser row");
+        assert_eq!(browsers.tier, "safe");
         for category in &report.categories {
             assert_eq!(category.admin, needs_admin(&category.id));
         }
@@ -1873,6 +2474,107 @@ mod tests {
             .map(|c| c.bytes)
             .sum();
         assert_eq!(report.safe_bytes, safe);
+        let manual_bytes: u64 = report
+            .categories
+            .iter()
+            .filter(|c| c.tier == "manual")
+            .map(|c| c.bytes)
+            .sum();
+        assert_eq!(report.manual_bytes, manual_bytes);
+    }
+
+    /// A folder is only offered when it is old, big and names nothing installed
+    #[test]
+    fn an_abandoned_folder_is_offered_only_when_old_big_and_unknown() {
+        let root = probe("leftovers");
+        let big = root.join("AbandonedApp");
+        std::fs::create_dir_all(&big).unwrap();
+        std::fs::write(big.join("data.bin"), vec![0u8; 54_000_000]).unwrap();
+        let small = root.join("TinyApp");
+        std::fs::create_dir_all(&small).unwrap();
+        std::fs::write(small.join("data.bin"), vec![0u8; 1000]).unwrap();
+        let known = root.join("Discord");
+        std::fs::create_dir_all(&known).unwrap();
+        std::fs::write(known.join("data.bin"), vec![0u8; 54_000_000]).unwrap();
+
+        let later = SystemTime::now() + Duration::from_secs(200 * 24 * 60 * 60);
+        let empty: HashSet<String> = HashSet::new();
+        // Big enough and long untouched, so both real folders pass the size and age rules
+        let found = leftovers_in(
+            &[root.clone()],
+            &empty,
+            later,
+        );
+        let names: Vec<String> = entry_names(&found);
+        assert!(names.iter().any(|name| name == "AbandonedApp"), "found: {names:?}");
+        assert!(!names.iter().any(|name| name == "TinyApp"), "too small: {names:?}");
+        assert!(!names.iter().any(|name| name == "Discord"), "a known app folder: {names:?}");
+
+        // A folder the installed list knows is never offered
+        let mut installed: HashSet<String> = HashSet::new();
+        installed.insert("abandonedapp".to_string());
+        let named = leftovers_in(&[root.clone()], &installed, later);
+        assert!(named.is_empty(), "an installed app was offered: {named:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A fresh folder is left alone however big it is
+    #[test]
+    fn a_fresh_folder_is_never_a_leftover() {
+        let root = probe("leftovers-fresh");
+        let dir = root.join("JustWritten");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("data.bin"), vec![0u8; 54_000_000]).unwrap();
+        let empty: HashSet<String> = HashSet::new();
+        let found = leftovers_in(&[root.clone()], &empty, SystemTime::now());
+        assert!(found.is_empty(), "a folder written today was offered: {found:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Only loose installer files older than a week; anything in a subfolder is a portable app
+    #[test]
+    fn only_old_loose_installers_are_offered() {
+        let dir = probe("downloads");
+        std::fs::create_dir_all(dir.join("Extracted")).unwrap();
+        std::fs::write(dir.join("setup.exe"), b"x").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.join("Extracted").join("app.exe"), b"x").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(8 * 24 * 60 * 60);
+        let found = old_installers_in(&dir, later);
+        let names = entry_names(&found);
+        assert_eq!(names, vec!["setup.exe"], "found: {names:?}");
+        // Today's download is not an old installer yet
+        assert!(old_installers_in(&dir, SystemTime::now()).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The system sweep names the system temp folder with its day filter and keeps its braces even
+    #[test]
+    fn the_system_sweep_scripts_are_balanced_and_keep_the_age_filter() {
+        let temp = SystemTarget {
+            path: PathBuf::from("C:\\Windows\\Temp"),
+            min_age: Duration::from_secs(24 * 60 * 60),
+        };
+        let script = system_statement(&temp);
+        assert!(script.contains("Get-Date).AddSeconds(-86400)"), "script: {script}");
+        assert!(script.contains("-PathType Leaf") && script.contains("-PathType Container"));
+        assert_eq!(script.matches('{').count(), script.matches('}').count());
+        let fresh = SystemTarget {
+            path: PathBuf::from("C:\\Windows\\Minidump"),
+            min_age: Duration::ZERO,
+        };
+        assert!(!system_statement(&fresh).contains("AddSeconds"));
+    }
+
+    /// Moving to the bin keeps the file recoverable instead of deleting it
+    #[test]
+    fn a_manual_item_goes_to_the_recycle_bin() {
+        let dir = probe("bin");
+        let file = dir.join("old-setup.exe");
+        std::fs::write(&file, vec![0u8; 64]).unwrap();
+        assert!(move_to_bin(&file), "the file did not move to the Recycle Bin");
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

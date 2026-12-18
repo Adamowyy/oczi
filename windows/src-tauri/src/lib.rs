@@ -1457,11 +1457,14 @@ pub fn run() {
             if !category.running.is_empty() {
                 line.push_str(&format!("  running: {}", category.running.join(", ")));
             }
+            if !category.items.is_empty() {
+                line.push_str(&format!("  items: {}", category.items.join(", ")));
+            }
             println!("{line}");
         }
         println!(
-            "safe {} B, careful {} B, elevated {}",
-            report.safe_bytes, report.careful_bytes, report.elevated
+            "safe {} B, manual {} B, elevated {}",
+            report.safe_bytes, report.manual_bytes, report.elevated
         );
         return;
     }
