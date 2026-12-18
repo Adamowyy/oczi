@@ -1989,42 +1989,88 @@ fn sweep_to_bin(id: &str, entries: Vec<(PathBuf, u64)>) -> SweepFreed {
     }
 }
 
+/// The categories a tick in the list may clear, in tab order. The manual ones (folders to the
+/// Recycle Bin, old installers) are never part of a selection or of the everything button.
+const PICKABLE_IDS: [&str; 9] = [
+    "apps",
+    "browsers",
+    "dev",
+    "crash",
+    "system",
+    "nvidia",
+    "update",
+    "installer",
+    "msi",
+];
+
+/// Clears the given safe categories under one administrator prompt; an id outside the list is
+/// refused rather than guessed
+pub fn sweep_selected(ids: &[String]) -> SweepFreed {
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if let Some(unknown) = wanted.iter().find(|id| !PICKABLE_IDS.contains(id)) {
+        return finish(
+            Vec::new(),
+            // i18n-ok: a programming mistake, not a sentence for the window.
+            Some(format!("unknown sweep: {unknown}")),
+        );
+    }
+    sweep_chosen(&wanted)
+}
+
 /// Every safe category in one pass: the folders a plain process may empty go first, then one
 /// administrator prompt carries the driver store, NVIDIA's machine folders (the UpdateFramework
 /// copy is gigabytes and used to be left behind), the update payloads, the machine's Package Cache,
 /// the system leftovers and the orphaned installers. Never the temp folder, the Recycle Bin or a
 /// name that belongs to the manual categories.
-fn sweep_safe() -> SweepFreed {
+fn sweep_chosen(wanted: &HashSet<&str>) -> SweepFreed {
     let app_paths = app_cache_paths(&app_caches());
     let browser_paths = app_cache_paths(&browser_caches());
     let dev_paths = dev_dirs();
     let crash_paths = crash_dirs();
     let cache_dirs = package_cache_dirs();
-    let updates = update_dirs();
-    let packages = older_packages();
-    let nvidia = nvidia_dirs();
-    let systems = system_targets();
+    let updates = if wanted.contains("update") { update_dirs() } else { Vec::new() };
+    let packages = if wanted.contains("nvidia") { older_packages() } else { Vec::new() };
+    let nvidia = if wanted.contains("nvidia") { nvidia_dirs() } else { Vec::new() };
+    let systems = if wanted.contains("system") { system_targets() } else { Vec::new() };
 
-    let apps = plain_part("apps", &app_paths);
-    let browsers = plain_part("browsers", &browser_paths);
-    let dev = plain_part("dev", &dev_paths);
-    let crash = plain_part("crash", &crash_paths);
+    let mut parts: Vec<SweepPart> = Vec::new();
+    let mut plain_locked = 0u64;
+    let mut plain_denied = 0u64;
+    for (id, paths) in [
+        ("apps", &app_paths),
+        ("browsers", &browser_paths),
+        ("dev", &dev_paths),
+        ("crash", &crash_paths),
+    ] {
+        if wanted.contains(id) {
+            let part = plain_part(id, paths);
+            plain_locked += part.locked;
+            plain_denied += part.denied;
+            parts.push(part);
+        }
+    }
 
     let cache_before = measure_dirs(&cache_dirs);
     let mut cache_pass = Pass::default();
-    let machine_cache: Vec<PathBuf> = cache_dirs
-        .iter()
-        .filter(|dir| in_program_data(dir))
-        .cloned()
-        .collect();
-    for dir in cache_dirs.iter().filter(|dir| !in_program_data(dir)) {
-        cache_pass.add(sweep_tree(dir, Duration::ZERO));
+    let machine_cache: Vec<PathBuf> = if wanted.contains("installer") {
+        cache_dirs
+            .iter()
+            .filter(|dir| in_program_data(dir))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if wanted.contains("installer") {
+        for dir in cache_dirs.iter().filter(|dir| !in_program_data(dir)) {
+            cache_pass.add(sweep_tree(dir, Duration::ZERO));
+        }
     }
 
-    let nvidia_before = nvidia_measure().0;
+    let nvidia_before = if wanted.contains("nvidia") { nvidia_measure().0 } else { 0 };
     let update_before = measure_dirs(&updates);
-    let msi_before = msi_orphans().0;
-    let system_before = system_measure().0;
+    let msi_before = if wanted.contains("msi") { msi_orphans().0 } else { 0 };
+    let system_before = if wanted.contains("system") { system_measure().0 } else { 0 };
 
     let mut error = None;
     if !packages.is_empty()
@@ -2047,65 +2093,63 @@ fn sweep_safe() -> SweepFreed {
         }
     }
 
-    let cache_after = measure_dirs(&cache_dirs);
-    let installer = SweepPart {
-        id: "installer".to_string(),
-        freed: cache_before.saturating_sub(cache_after),
-        files: cache_pass.files,
-        locked: cache_pass.locked,
-        locked_files: cache_pass.locked_files,
-        denied: cache_pass.denied,
-        denied_files: cache_pass.denied_files,
-        left: cache_after,
-    };
-    let nvidia_after = nvidia_measure().0;
-    let nvidia_part = SweepPart {
-        id: "nvidia".to_string(),
-        freed: nvidia_before.saturating_sub(nvidia_after),
-        left: nvidia_after,
-        ..Default::default()
-    };
-    let update_after = measure_dirs(&updates);
-    let update_part = SweepPart {
-        id: "update".to_string(),
-        freed: update_before.saturating_sub(update_after),
-        left: update_after,
-        ..Default::default()
-    };
-    let msi_after = msi_orphans().0;
-    let msi_part = SweepPart {
-        id: "msi".to_string(),
-        freed: msi_before.saturating_sub(msi_after),
-        left: msi_after,
-        ..Default::default()
-    };
-    let system_after = system_measure().0;
-    let system_part = SweepPart {
-        id: "system".to_string(),
-        freed: system_before.saturating_sub(system_after),
-        left: system_after,
-        ..Default::default()
-    };
+    if wanted.contains("installer") {
+        let cache_after = measure_dirs(&cache_dirs);
+        parts.push(SweepPart {
+            id: "installer".to_string(),
+            freed: cache_before.saturating_sub(cache_after),
+            files: cache_pass.files,
+            locked: cache_pass.locked,
+            locked_files: cache_pass.locked_files,
+            denied: cache_pass.denied,
+            denied_files: cache_pass.denied_files,
+            left: cache_after,
+        });
+    }
+    if wanted.contains("system") {
+        let system_after = system_measure().0;
+        parts.push(SweepPart {
+            id: "system".to_string(),
+            freed: system_before.saturating_sub(system_after),
+            left: system_after,
+            ..Default::default()
+        });
+    }
+    if wanted.contains("nvidia") {
+        let nvidia_after = nvidia_measure().0;
+        parts.push(SweepPart {
+            id: "nvidia".to_string(),
+            freed: nvidia_before.saturating_sub(nvidia_after),
+            left: nvidia_after,
+            ..Default::default()
+        });
+    }
+    if wanted.contains("update") {
+        let update_after = measure_dirs(&updates);
+        parts.push(SweepPart {
+            id: "update".to_string(),
+            freed: update_before.saturating_sub(update_after),
+            left: update_after,
+            ..Default::default()
+        });
+    }
+    if wanted.contains("msi") {
+        let msi_after = msi_orphans().0;
+        parts.push(SweepPart {
+            id: "msi".to_string(),
+            freed: msi_before.saturating_sub(msi_after),
+            left: msi_after,
+            ..Default::default()
+        });
+    }
     log::line(format!(
-        "clean everything: {} old driver packages, {} B held open, {} B refused",
+        "clean chosen ({:?}): {} old driver packages, {} B held open, {} B refused",
+        wanted,
         packages.len(),
-        cache_pass.locked + apps.locked + browsers.locked + dev.locked + crash.locked,
-        cache_pass.denied + apps.denied + browsers.denied + dev.denied + crash.denied
+        cache_pass.locked + plain_locked,
+        cache_pass.denied + plain_denied
     ));
-    finish(
-        vec![
-            apps,
-            browsers,
-            dev,
-            crash,
-            installer,
-            system_part,
-            nvidia_part,
-            update_part,
-            msi_part,
-        ],
-        error,
-    )
+    finish(parts, error)
 }
 
 /// Clears one category, or every safe one under a single prompt. Never the temp folder, the
@@ -2141,7 +2185,7 @@ pub fn sweep_run(id: &str) -> SweepFreed {
         }
         "leftovers" => sweep_to_bin("leftovers", leftovers()),
         "downloads" => sweep_to_bin("downloads", old_installers()),
-        "safe" | "all" => sweep_safe(),
+        "safe" | "all" => sweep_chosen(&PICKABLE_IDS.iter().copied().collect()),
         other => finish(
             Vec::new(),
             // i18n-ok: a programming mistake, not a sentence for the window.
@@ -2497,6 +2541,26 @@ mod tests {
             .map(|c| c.bytes)
             .sum();
         assert_eq!(report.manual_bytes, manual_bytes);
+    }
+
+    /// A tick selection clears only what is pickable and refuses a name outside the list
+    #[test]
+    fn a_selection_clears_only_pickable_categories() {
+        let empty = sweep_selected(&[]);
+        assert!(empty.parts.is_empty());
+        assert!(empty.error.is_none());
+        // A manual category goes through its own button, never through a selection
+        let manual = sweep_selected(&["leftovers".to_string()]);
+        assert!(manual.error.is_some());
+        assert!(manual.parts.is_empty());
+        let report = sweep_scan();
+        let safe: Vec<String> = report
+            .categories
+            .iter()
+            .filter(|c| c.tier == "safe")
+            .map(|c| c.id.clone())
+            .collect();
+        assert_eq!(safe, PICKABLE_IDS.to_vec());
     }
 
     /// A folder is only offered when it is old, big and names nothing installed

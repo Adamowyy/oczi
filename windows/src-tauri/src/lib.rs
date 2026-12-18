@@ -1274,6 +1274,14 @@ async fn sweep_run(id: String) -> clean::SweepFreed {
         .unwrap_or_default()
 }
 
+/// Sweeps the ticked safe categories under one prompt; a manual category is refused here
+#[tauri::command]
+async fn sweep_selected(ids: Vec<String>) -> clean::SweepFreed {
+    tauri::async_runtime::spawn_blocking(move || clean::sweep_selected(&ids))
+        .await
+        .unwrap_or_default()
+}
+
 /// Shows one of the two PC windows, built on first ask; nothing is kept between visits
 #[tauri::command]
 fn open_pc_window(app: AppHandle, which: String) {
@@ -1628,6 +1636,7 @@ pub fn run() {
             clean_run,
             sweep_scan,
             sweep_run,
+            sweep_selected,
             tweaks_list,
             tweak_set,
             tweak_choose,

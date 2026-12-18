@@ -216,6 +216,9 @@ export const Bridge = {
   /** Sweeps one category, or `safe` for all of them under one prompt; reports what stayed too */
   sweepRun: (id: SweepAction) => callOrThrow<SweepFreed>("sweep_run", { id }),
 
+  /** Sweeps exactly the ticked safe categories under one prompt */
+  sweepSelected: (ids: string[]) => callOrThrow<SweepFreed>("sweep_selected", { ids }),
+
   openPcWindow: (which: "health" | "debloat") => call<void>("open_pc_window", { which }),
 
   listMonitors: () => call<MonitorOption[]>("list_monitors"),

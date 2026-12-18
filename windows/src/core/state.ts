@@ -237,6 +237,8 @@ export interface DebloatState {
   sweepBusy: SweepAction | "scan" | null;
   sweepNote: { text: string } | null;
   sweepFreed: SweepFreed | null;
+  /** Category ids ticked in the sweep list; null means every safe category is ticked */
+  sweepPicked: string[] | null;
 }
 
 /** Game Bar as Windows reports it; policy is null when nobody set one */
@@ -319,8 +321,9 @@ export interface SweepReport {
   elevated: boolean;
 }
 
-/** A sweep id: `safe` for every safe category under one prompt, the rest by their own name. */
-export type SweepAction = "safe" | "browsers" | "leftovers" | "downloads";
+/** A sweep id: `safe` clears every safe category under one prompt, `selected` only the ticked
+ *  ones, and the rest are the manual categories with their own buttons. */
+export type SweepAction = "safe" | "selected" | "leftovers" | "downloads";
 
 /** What one category's pass did, and why the rest stayed. */
 export interface SweepPart {
