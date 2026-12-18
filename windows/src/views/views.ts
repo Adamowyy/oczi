@@ -1260,6 +1260,7 @@ async function loadDebloat() {
     sweepBusy: null,
     sweepNote: previous?.sweepNote ?? null,
     sweepFreed: previous?.sweepFreed ?? null,
+    sweepPicked: previous?.sweepPicked ?? null,
   };
   State.notify();
   // Each reading is its own call and failure, in sequence the window looked dead
@@ -1856,15 +1857,18 @@ async function sweepScan() {
   State.notify();
 }
 
-async function sweepRun(id: SweepAction) {
+async function sweepRun(id: SweepAction, picked?: string[]) {
   const d = State.debloat;
   if (!d || d.sweepBusy) return;
+  if (id === "selected" && (!picked || picked.length === 0)) return;
   d.sweepBusy = id;
   d.sweepFreed = null;
   d.sweepNote = null;
   State.notify();
   try {
-    d.sweepFreed = await Bridge.sweepRun(id);
+    d.sweepFreed = id === "selected"
+      ? await Bridge.sweepSelected(picked ?? [])
+      : await Bridge.sweepRun(id);
     // A fresh reading straight after, so the rows show what is really left
     d.sweep = await Bridge.sweepScan().catch(() => d.sweep);
     void Bridge.log(`clean sweep: ${id} done`);
@@ -1874,6 +1878,11 @@ async function sweepRun(id: SweepAction) {
   }
   d.sweepBusy = null;
   State.notify();
+}
+
+/** Safe category ids ticked in the list; null means all of them are ticked */
+function sweepPicked(d: DebloatState, safeIds: string[]): string[] {
+  return d.sweepPicked === null ? safeIds : safeIds.filter((id) => d.sweepPicked?.includes(id));
 }
 
 /** One row per category: its name and the line that explains its size */
@@ -1912,19 +1921,30 @@ function sweepBlock(d: DebloatState): HTMLElement {
       : found && found.running.length > 0
         ? t("clean.runningNow", bytes(bytesNow), found.running.join(", "))
         : t(row.note, bytes(bytesNow));
-    block.append(
-      h(
-        "div",
-        { class: "game-row" },
-        h(
-          "span",
-          { class: "game-name" },
-          h("strong", { text: t(row.label) }),
-          h("span", { class: "pkg", text }),
-        ),
-        found?.tier === "manual" ? h("span", { class: "tier", text: t("debloat.careful") }) : null,
-      ),
+    const name = h(
+      "span",
+      { class: "game-name" },
+      h("strong", { text: t(row.label) }),
+      h("span", { class: "pkg", text }),
     );
+    // Manual rows (the Recycle Bin ones) stay outside every button and every tick, so no
+    // selection can ever take them by surprise
+    if (found?.tier === "manual") {
+      block.append(h("div", { class: "game-row" }, name));
+    } else {
+      const safeIds = report.categories.filter((c) => c.tier === "safe").map((c) => c.id);
+      const chosen = sweepPicked(d, safeIds);
+      const box = h("input", { type: "checkbox" }) as HTMLInputElement;
+      box.checked = chosen.includes(row.id);
+      box.disabled = d.sweepBusy !== null;
+      box.addEventListener("change", () => {
+        d.sweepPicked = box.checked
+          ? safeIds.filter((id) => id === row.id || chosen.includes(id))
+          : chosen.filter((id) => id !== row.id);
+        State.notify();
+      });
+      block.append(h("label", { class: "game-row sweep-row" }, box, name));
+    }
     if (found && found.items.length > 0) {
       const shown = found.items.slice(0, 8).join(", ");
       const more = found.items.length > 8 ? ` +${found.items.length - 8}` : "";
@@ -1957,6 +1977,8 @@ function sweepBlock(d: DebloatState): HTMLElement {
     block.append(h("div", { class: "game-note", text: t("clean.residueAdmin") }));
   }
   const actions = h("div", { class: "tweaks-actions" });
+  const safeIds = report.categories.filter((c) => c.tier === "safe").map((c) => c.id);
+  const picked = sweepPicked(d, safeIds);
   actions.append(
     h("button", {
       class: "primary",
@@ -1965,7 +1987,15 @@ function sweepBlock(d: DebloatState): HTMLElement {
       onclick: () => void sweepRun("safe"),
     }),
   );
-  // Manual categories each keep their own button: the safe one never touches them by surprise
+  actions.append(
+    h("button", {
+      class: "ghost",
+      text: d.sweepBusy === "selected" ? t("clean.residueBusy") : t("clean.sweepPicked"),
+      disabled: d.sweepBusy !== null || picked.length === 0,
+      onclick: () => void sweepRun("selected", picked),
+    }),
+  );
+  // Manual categories each keep their own button: no tick and no "everything" button touches them
   for (const manual of ["downloads", "leftovers"] as const) {
     const found = report.categories.find((c) => c.id === manual);
     if (!found || found.bytes === 0) continue;
@@ -1989,6 +2019,8 @@ function sweepBlock(d: DebloatState): HTMLElement {
     }),
   );
   block.append(actions);
+  // The quiet promise at the very bottom of the cleaning section
+  block.append(h("div", { class: "game-note", text: t("clean.safeNote") }));
   return block;
 }
 
@@ -2118,6 +2150,7 @@ function buildDebloat(actions: ViewActions): ViewHost {
             d.sweepBusy,
             d.sweepNote?.text ?? null,
             d.sweepFreed ? JSON.stringify(d.sweepFreed) : "none",
+            d.sweepPicked ? d.sweepPicked.join("+") : "all",
           ].join(",")
         : "none";
       const next = d

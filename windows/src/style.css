@@ -3010,6 +3010,20 @@ html.asleep *::after {
 .game-note {
   font: 400 10.5px var(--font);
   color: var(--dim-2);
+  /* A long folder name or note wraps inside the panel instead of running off its edge */
+  overflow-wrap: anywhere;
+  min-width: 0;
+  white-space: normal;
+}
+
+/* A ticked category: the box sits before the name, the row itself is the click target */
+.sweep-row {
+  cursor: pointer;
+}
+
+.sweep-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  margin: 0;
 }
 
 .game-note.bad {
