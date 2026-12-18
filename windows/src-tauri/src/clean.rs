@@ -12,8 +12,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::UI::Shell::{
-    IsUserAnAdmin, SHFileOperationW, SHFILEOPSTRUCTW, SHEmptyRecycleBinW, SHQueryRecycleBinW,
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHQUERYRBINFO,
+    IsUserAnAdmin, SHEmptyRecycleBinW, SHQueryRecycleBinW, SHQUERYRBINFO,
 };
 
 use crate::log;
@@ -1148,32 +1147,6 @@ fn old_installers() -> Vec<(PathBuf, u64)> {
         .unwrap_or_default()
 }
 
-/// Parks a file or folder in the Recycle Bin through the shell, so Windows refuses what will not
-/// fit and the user can still get it back
-fn move_to_bin(path: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if !is_link(&meta) => {}
-        _ => return false,
-    }
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    wide.push(0);
-    wide.push(0);
-    let flags = (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0) as u16;
-    let mut op = SHFILEOPSTRUCTW {
-        hwnd: windows::Win32::Foundation::HWND::default(),
-        wFunc: FO_DELETE,
-        pFrom: PCWSTR(wide.as_ptr()),
-        pTo: PCWSTR::null(),
-        fFlags: flags,
-        fAnyOperationsAborted: windows::core::BOOL(0),
-        hNameMappings: std::ptr::null_mut(),
-        lpszProgressTitle: PCWSTR::null(),
-    };
-    let asked = unsafe { SHFileOperationW(&mut op) };
-    asked == 0 && !path.exists()
-}
-
 /// A display driver package Windows keeps in its driver store
 struct DriverPackage {
     /// Four-number version from the INF; the highest is the driver in use
@@ -1602,8 +1575,6 @@ pub struct SweepFreed {
     pub left: u64,
     pub locked: u64,
     pub denied: u64,
-    /// Bytes parked in the Recycle Bin by a manual category; not freed until the bin is emptied
-    pub recycled: u64,
     /// A refused administrator prompt or a script that would not start; the local part still ran
     pub error: Option<String>,
 }
@@ -1798,7 +1769,6 @@ fn finish(parts: Vec<SweepPart>, error: Option<String>) -> SweepFreed {
         left,
         locked,
         denied,
-        recycled: 0,
         error,
     }
 }
@@ -1952,39 +1922,70 @@ fn sweep_system() -> (SweepPart, Option<String>) {
     (part, error)
 }
 
-/// Parks a manual category's files or folders in the Recycle Bin, so the user can still get them
-/// back and the space is not called freed until the bin is emptied
-fn sweep_to_bin(id: &str, entries: Vec<(PathBuf, u64)>) -> SweepFreed {
-    let mut recycled = 0u64;
-    let mut moved = 0u64;
-    let mut refused = 0u64;
-    let mut refused_bytes = 0u64;
+/// Removes one ticked manual entry for good: a folder's files go one at a time (like a cache
+/// sweep) and the folder itself goes once empty; a loose installer file goes on its own. Whatever
+/// another program holds open stays and comes back counted.
+fn sweep_manual(id: &str, entries: Vec<(PathBuf, u64)>) -> SweepFreed {
+    let before: u64 = entries.iter().map(|(_, bytes)| *bytes).sum();
+    let mut pass = Pass::default();
     for (path, bytes) in &entries {
-        if move_to_bin(path) {
-            recycled += *bytes;
-            moved += 1;
-        } else {
-            refused += 1;
-            refused_bytes += *bytes;
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            continue;
+        };
+        if is_link(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
+            pass.add(sweep_tree(path, Duration::ZERO));
+            // Only succeeds when the folder is empty, which is the whole point
+            let _ = std::fs::remove_dir(path);
+            continue;
+        }
+        let outcome = match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(_) if clear_readonly(path) => std::fs::remove_file(path),
+            Err(e) => Err(e),
+        };
+        match outcome {
+            Ok(()) => pass.files += 1,
+            Err(e) => {
+                if held_open(e.raw_os_error()) {
+                    pass.locked += *bytes;
+                    pass.locked_files += 1;
+                } else {
+                    pass.denied += *bytes;
+                    pass.denied_files += 1;
+                }
+            }
         }
     }
+    let left: u64 = entries
+        .iter()
+        .filter(|(path, _)| path.exists())
+        .map(|(path, _)| size_of(path))
+        .sum();
+    let freed = before.saturating_sub(left);
     log::line(format!(
-        "clean {id}: {recycled} B moved to the recycle bin in {moved} items, {refused} refused"
+        "clean {id}: {freed} B freed in {} files, {} B held open, {} B refused",
+        pass.files, pass.locked, pass.denied
     ));
     let part = SweepPart {
         id: id.to_string(),
-        files: moved,
-        denied: refused_bytes,
-        denied_files: refused,
-        left: refused_bytes,
-        ..Default::default()
+        freed,
+        files: pass.files,
+        locked: pass.locked,
+        locked_files: pass.locked_files,
+        denied: pass.denied,
+        denied_files: pass.denied_files,
+        left,
     };
     SweepFreed {
         parts: vec![part],
-        files: moved,
-        left: refused_bytes,
-        denied: refused_bytes,
-        recycled,
+        freed,
+        files: pass.files,
+        left,
+        locked: pass.locked,
+        denied: pass.denied,
         ..Default::default()
     }
 }
@@ -2046,13 +2047,12 @@ pub fn sweep_selected(ids: &[String]) -> SweepFreed {
         } else {
             old_installers()
         };
-        let moved = sweep_to_bin(id, entries);
+        let moved = sweep_manual(id, entries);
         result.freed += moved.freed;
         result.files += moved.files;
         result.left += moved.left;
         result.locked += moved.locked;
         result.denied += moved.denied;
-        result.recycled += moved.recycled;
         if result.error.is_none() {
             result.error = moved.error;
         }
@@ -2227,8 +2227,8 @@ pub fn sweep_run(id: &str) -> SweepFreed {
             let (part, error) = sweep_msi();
             finish(vec![part], error)
         }
-        "leftovers" => sweep_to_bin("leftovers", leftovers()),
-        "downloads" => sweep_to_bin("downloads", old_installers()),
+        "leftovers" => sweep_manual("leftovers", leftovers()),
+        "downloads" => sweep_manual("downloads", old_installers()),
         "safe" | "all" => sweep_chosen(&PICKABLE_IDS.iter().copied().collect()),
         other => finish(
             Vec::new(),
@@ -2693,14 +2693,24 @@ mod tests {
         assert!(!system_statement(&fresh).contains("AddSeconds"));
     }
 
-    /// Moving to the bin keeps the file recoverable instead of deleting it
+    /// A ticked manual folder goes for good, folder and all, and its bytes come back as freed
     #[test]
-    fn a_manual_item_goes_to_the_recycle_bin() {
-        let dir = probe("bin");
-        let file = dir.join("old-setup.exe");
-        std::fs::write(&file, vec![0u8; 64]).unwrap();
-        assert!(move_to_bin(&file), "the file did not move to the Recycle Bin");
-        assert!(!file.exists());
+    fn a_ticked_manual_folder_is_deleted_for_good() {
+        let dir = probe("manual");
+        let folder = dir.join("Abandoned");
+        std::fs::create_dir_all(folder.join("nested")).unwrap();
+        std::fs::write(folder.join("nested").join("a.bin"), vec![0u8; 512]).unwrap();
+        let freed = sweep_manual("leftovers", vec![(folder.clone(), 512)]);
+        assert!(!folder.exists(), "the folder itself goes too");
+        assert_eq!(freed.freed, 512);
+        assert_eq!(freed.files, 1);
+        assert_eq!(freed.left, 0);
+        // A loose installer file goes the same way
+        let setup = dir.join("old-setup.exe");
+        std::fs::write(&setup, vec![0u8; 64]).unwrap();
+        let freed = sweep_manual("downloads", vec![(setup.clone(), 64)]);
+        assert!(!setup.exists());
+        assert_eq!(freed.freed, 64);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

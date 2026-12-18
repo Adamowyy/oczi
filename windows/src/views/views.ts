@@ -1957,14 +1957,9 @@ function sweepBlock(d: DebloatState): HTMLElement {
   if (d.sweepFreed) {
     const f = d.sweepFreed;
     if (f.error) block.append(h("div", { class: "game-note", text: f.error }));
-    if (f.freed > 0 || f.recycled === 0) {
-      block.append(
-        h("div", { class: "game-note", text: t("clean.sweepFreed", bytes(f.freed), bytes(f.left)) }),
-      );
-    }
-    if (f.recycled > 0) {
-      block.append(h("div", { class: "game-note", text: t("clean.sweepRecycled", bytes(f.recycled)) }));
-    }
+    block.append(
+      h("div", { class: "game-note", text: t("clean.sweepFreed", bytes(f.freed), bytes(f.left)) }),
+    );
     if (f.locked > 0) {
       block.append(h("div", { class: "game-note", text: t("clean.leftInUse", bytes(f.locked)) }));
     }

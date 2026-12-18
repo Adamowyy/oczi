@@ -10,7 +10,7 @@ All notable changes to **Oczi** are recorded here.
 - A quiet line under the buttons says what the tab promises: only junk and leftovers.
 - New rows for crash dumps and error reports, the system's own leftovers (system temp, Delivery Optimization, kernel dumps, the error reports in ProgramData) and the old driver packages, all under the same one administrator prompt.
 - Every row has a tick. The safe ones start ticked, so **Clean everything** and **Clean selected** clear them straight away.
-- The folder rows for uninstalled apps and old installers in Downloads start unticked and are only reached by **Clean selected**: a ticked one goes to the Recycle Bin, never from **Clean everything**, so anything can be brought back.
+- The folder rows for uninstalled apps and old installers in Downloads start unticked and are only reached by **Clean selected**: a ticked one is deleted for good, the same way the other categories are, and **Clean everything** never touches it.
 - The folder check compares against uninstall entries, Store packages and the install folders, skips system folders and anything with a current file inside, so a folder that is still in use is never offered.
 - Epic Games Launcher's web cache is picked up with the other launcher caches.
 
