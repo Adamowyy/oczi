@@ -1998,6 +1998,8 @@ function sweepBlock(d: DebloatState): HTMLElement {
     }),
   );
   block.append(actions);
+  // What each button takes, so the unticked rows cannot surprise anybody
+  block.append(h("div", { class: "game-note", text: t("clean.buttonsNote") }));
   // The quiet promise at the very bottom of the cleaning section
   block.append(h("div", { class: "game-note", text: t("clean.safeNote") }));
   return block;
