@@ -6,6 +6,7 @@ import { Bridge } from "../core/bridge";
 import {
   State,
   HEADERLESS_VIEWS,
+  routineView,
   type AgentTask,
   type DebloatState,
   type GameBarState,
@@ -653,6 +654,73 @@ function buildRoutine(_actions: ViewActions, full: boolean): ViewHost {
         void tick.getBoundingClientRect();
         tick.classList.add("play");
       }
+    },
+  };
+}
+
+/** The missed routine question: do it now, or let this occurrence go for good */
+function settleMissedRoutine(actions: ViewActions, runIt: boolean) {
+  const r = State.routineReport;
+  if (r) {
+    if (runIt) {
+      // No routineDone here: a one-off would leave the list before it could run
+      void Bridge.routineRunNow(r.id).catch((e) =>
+        void Bridge.log(`routine #${r.id} run now failed: ${e}`),
+      );
+      void Bridge.log(`routine #${r.id} missed — running it now`);
+    } else {
+      void Bridge.routineDone(r.id);
+      void Bridge.log(`routine #${r.id} missed — left as it was`);
+    }
+  }
+  State.routineReport = null;
+  State.isPinned = false;
+  const next = State.queuedRoutines.shift() ?? null;
+  if (next) {
+    State.routineReport = next;
+    State.routineShownAt = performance.now();
+    actions.setView(routineView(next));
+    if (next.missed) actions.holdOpen(0);
+    return;
+  }
+  actions.collapse();
+}
+
+/** A missed routine: the report, the time it should have run, and the question */
+function buildRoutineAsk(actions: ViewActions): ViewHost {
+  const kind = h("div", { class: "eyebrow late" });
+  const title = h("div", { class: "title" });
+  const whenEl = h("div", { class: "sub" });
+  const ask = h("div", { class: "sub" });
+  const no = btn(t("routine.dismiss"), "secondary", () => settleMissedRoutine(actions, false));
+  const yes = btn(t("routine.run"), "primary", () => settleMissedRoutine(actions, true));
+  const shell = card(
+    "red",
+    h(
+      "div",
+      { class: "stack", style: "padding:0 18px 0 98px" },
+      kind,
+      title,
+      whenEl,
+      ask,
+      h("div", { class: "actions", style: "margin-top:8px" }, h("div", { class: "grow" }), no, yes),
+    ),
+  );
+  const el = h("div", { class: "view" }, shell);
+  return {
+    el,
+    sync() {
+      const r = State.routineReport;
+      if (!r) return;
+      kind.textContent = t("routine.missedTitle");
+      title.textContent = r.label;
+      const cycle = r.repeat ? cycleLabel(r.repeat) : null;
+      const when = t("rem.at", r.atText);
+      whenEl.textContent = cycle ? `${when} · ${cycle}` : when;
+      ask.textContent = r.opensApp ? t("routine.askApp") : t("routine.ask");
+      // The button names what it does: launch the app, or do the task
+      const label = yes.firstElementChild;
+      if (label) label.textContent = r.opensApp ? t("routine.runApp") : t("routine.run");
     },
   };
 }
@@ -2839,6 +2907,7 @@ export function buildViews(
   map.set("reminder", buildReminder(actions));
   map.set("routine", buildRoutine(actions, false));
   map.set("routineFull", buildRoutine(actions, true));
+  map.set("routineAsk", buildRoutineAsk(actions));
   map.set("whatsnew", buildWhatsNew(actions));
   map.set("settings", buildSettings(actions));
   map.set("prompt", buildPrompt(actions, onChatHeightChange));

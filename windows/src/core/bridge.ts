@@ -372,6 +372,8 @@ export interface RoutineEvent {
   repeat?: "daily" | "weekdays" | "weekly" | "monthly";
   /** One per step, in run order; arg is the name it acted on */
   outcomes: { tool: string; arg: string; ok: boolean }[];
+  /** A missed routine opens a program: the card asks about launching it */
+  opensApp: boolean;
 }
 
 /** Like call, but surfaces the error so the UI can show it */

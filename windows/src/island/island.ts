@@ -434,6 +434,13 @@ export class Island {
       State.isPinned = true;
       this.fsm.pinned = true;
     }
+    // A missed routine waiting on its question keeps the stage the same way
+    if (State.routineReport?.missed && (view === "home" || view === "prompt")) {
+      void Bridge.log(`expand ${view} -> missed routine #${State.routineReport.id}`);
+      view = "routineAsk";
+      State.isPinned = true;
+      this.fsm.pinned = true;
+    }
     this.stopSequenceIfLeaving(view);
     // Tell the FSM first, left in petit it keeps the countdown and folds the open view
     if (this.fsm.state === "greeting") this.greeting.interrupt();
@@ -485,6 +492,13 @@ export class Island {
     State.routineShownAt = performance.now();
     const view = routineView(next);
     void Bridge.log(`routine #${next.id} report shown ${view} (${State.queuedRoutines.length} more)`);
+    if (next.missed) {
+      // It waits for the answer to its question, like a reminder does
+      State.isPinned = true;
+      this.alert(view);
+      this.holdOpen(0);
+      return;
+    }
     this.alert(view);
     this.autoFoldIn(view);
   }
@@ -547,12 +561,14 @@ export class Island {
     }
     // Folding is how a routine report is read, and Rust closes the record right there
     if (ROUTINE_VIEWS.has(State.view)) {
-      if (State.routineReport && performance.now() - State.routineShownAt < REMINDER_GRACE_MS) return;
-      if (State.routineReport) void Bridge.routineDone(State.routineReport.id);
-      void Bridge.log(
-        `routine ${State.routineReport ? `#${State.routineReport.id} report folded away` : "report gone"}`,
-      );
-      State.routineReport = null;
+      if (State.routineReport) {
+        // A missed routine asks a question only its two buttons answer
+        if (State.routineReport.missed) return;
+        if (performance.now() - State.routineShownAt < REMINDER_GRACE_MS) return;
+        void Bridge.routineDone(State.routineReport.id);
+        void Bridge.log(`routine #${State.routineReport.id} report folded away`);
+        State.routineReport = null;
+      }
       State.view = State.defaultView();
     }
     State.isPinned = false;

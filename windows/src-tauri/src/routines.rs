@@ -336,6 +336,13 @@ struct Fired {
     #[serde(skip_serializing_if = "Option::is_none")]
     repeat: Option<rem::Repeat>,
     outcomes: Vec<Outcome>,
+    /// A missed routine opens a program, so the card asks about launching it
+    opens_app: bool,
+}
+
+/// Whether the card has to ask about launching an app rather than doing "it"
+fn opens_app(steps: &[Step]) -> bool {
+    steps.iter().any(|s| s.tool == "launch_app")
 }
 
 static LISTENING: AtomicBool = AtomicBool::new(false);
@@ -597,6 +604,7 @@ fn show(app: &AppHandle, r: &Routine) {
         missed: rep.missed,
         repeat: r.repeat,
         outcomes: rep.outcomes.clone(),
+        opens_app: opens_app(&r.steps),
     };
     let done = rep.outcomes.iter().filter(|o| o.ok).count();
     crate::log::line(format!(
@@ -789,6 +797,19 @@ mod tests {
     fn reads_the_forms_the_tool_documents() {
         assert!(rem::parse_when("+10m").is_ok());
         assert_eq!(rem::parse_repeat("codziennie"), Ok(Some(rem::Repeat::Daily)));
+    }
+
+    #[test]
+    fn a_missed_routine_that_opens_an_app_asks_about_the_app() {
+        let app = vec![step("launch_app", json!({ "target": "notepad" }))];
+        let other = vec![step("run_terminal", json!({ "command": "shutdown /s /t 0" }))];
+        assert!(opens_app(&app));
+        assert!(!opens_app(&other));
+        // Any launch_app among the steps makes it an "open the app" question
+        assert!(opens_app(&[
+            step("kill_process", json!({ "name": "Steam" })),
+            step("launch_app", json!({ "target": "spotify" })),
+        ]));
     }
 
     #[test]

@@ -18,6 +18,7 @@ export type IslandViewName =
   | "reminder"
   | "routine"
   | "routineFull"
+  | "routineAsk"
   | "whatsnew"
   | "update"
   | "settings"
@@ -92,6 +93,8 @@ export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
   routine: { height: 112, botX: 60, botY: 56, botDiameter: 46, agentMode: "none" },
   // the report with something to explain carries kind, time and one line of detail
   routineFull: { height: 176, botX: 60, botY: 88, botDiameter: 50, agentMode: "none" },
+  // a missed routine asks for a decision: kind, time, the question and its two buttons
+  routineAsk: { height: 236, botX: 60, botY: 118, botDiameter: 50, agentMode: "none" },
   whatsnew: { height: 296, botX: 60, botY: null, botDiameter: 50, agentMode: "none" },
   // the installer coming down, header hidden so `botY` is explicit
   update: { height: 104, botX: 60, botY: 52, botDiameter: 44, agentMode: "none" },

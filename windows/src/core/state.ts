@@ -71,6 +71,8 @@ export interface DueRoutine {
   missed: boolean;
   repeat?: string;
   outcomes: RoutineStep[];
+  /** A missed routine opens a program: the card asks about launching it */
+  opensApp: boolean;
 }
 
 /** One thing a health scan found; kind is a token in the language tables */
@@ -358,12 +360,13 @@ export interface SweepFreed {
 }
 
 /** Both routine report views; the island hides its header for either */
-export const ROUTINE_VIEWS: ReadonlySet<IslandViewName> = new Set(["routine", "routineFull"]);
+export const ROUTINE_VIEWS: ReadonlySet<IslandViewName> = new Set(["routine", "routineFull", "routineAsk"]);
 
 /** Views that draw over the whole island and hide the header */
 export const HEADERLESS_VIEWS: ReadonlySet<IslandViewName> = new Set([
   "routine",
   "routineFull",
+  "routineAsk",
   "update",
   "report",
   "debloat",
@@ -373,8 +376,10 @@ export const HEADERLESS_VIEWS: ReadonlySet<IslandViewName> = new Set([
 
 /** Slim card unless a step failed, the run was missed or there are 3+ steps */
 export function routineView(r: DueRoutine): IslandViewName {
+  // A missed routine asks whether to do it now, with its buttons, before anything else
+  if (r.missed) return "routineAsk";
   const failed = r.outcomes.some((o) => !o.ok);
-  return r.missed || failed || r.outcomes.length >= 3 ? "routineFull" : "routine";
+  return failed || r.outcomes.length >= 3 ? "routineFull" : "routine";
 }
 
 const task = (

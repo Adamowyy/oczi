@@ -165,8 +165,15 @@ async function main() {
     State.routineShownAt = performance.now();
     // the slim strip usually, the taller card when there is something to explain
     const view = routineView(r);
-    island.alert(view);
-    island.autoFoldIn(view);
+    if (r.missed) {
+      // A missed routine asks whether to run it now, so it stays until answered
+      State.isPinned = true;
+      island.alert(view);
+      island.holdOpen(0);
+    } else {
+      island.alert(view);
+      island.autoFoldIn(view);
+    }
     void Bridge.log(`routine #${r.id} report shown ${view} mode=${State.mode}`);
   });
 
