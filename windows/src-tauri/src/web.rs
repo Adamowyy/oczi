@@ -271,11 +271,11 @@ enum Attempt {
 
 /// Keyless engines in try order; no single one survives a whole session. DDG's
 /// lite endpoint sits right after the full one because they throttle apart: when
-/// the html page answers 202, lite still has results. Brave's own result page
-/// comes next (it answers a plain client with 200 once it looks like a browser),
-/// and Bing last: to a client without browser headers it serves an unrelated
-/// SERP, which the relevance filter then throws away.
-const FREE_BACKENDS: [&str; 5] = ["duckduckgo", "duckduckgo-lite", "brave", "bing", "wiki"];
+/// the html page answers 202, lite still has results. Brave's page follows (it
+/// answers once the request looks like a browser's), then Bing, then the two
+/// APIs that are meant for programs and do not throttle: Wikipedia and Steam —
+/// Steam is what still answers about a game once every scraped page refuses us.
+const FREE_BACKENDS: [&str; 6] = ["duckduckgo", "duckduckgo-lite", "brave", "bing", "wiki", "steam"];
 
 /// How long a refusing engine is skipped: long enough to matter, short enough to forget
 const BLOCK_COOLDOWN: Duration = Duration::from_secs(300);
@@ -406,6 +406,7 @@ async fn ask(engine: &str, client: &reqwest::Client, query: &str) -> Attempt {
         "brave" => brave_page(client, query).await,
         "duckduckgo-lite" => duckduckgo_lite(client, query).await,
         "wiki" => wiki(client, query).await,
+        "steam" => steam(client, query).await,
         _ => duckduckgo(client, query).await,
     }
 }
@@ -511,6 +512,152 @@ fn core_terms(query: &str) -> String {
     }
 }
 
+/// Steam's store and news API: keyless, built for programs, and the one source
+/// that still answers about a game when the scraped engines throttle this address.
+/// The store finds the game by name, the news feed carries its patch notes.
+async fn steam(client: &reqwest::Client, query: &str) -> Attempt {
+    let lower = query.to_lowercase();
+    let terms = core_terms(query);
+    for term in terms
+        .split_whitespace()
+        .filter(|word| word.chars().filter(|c| c.is_alphanumeric()).count() >= 4)
+        .take(3)
+    {
+        let Some((id, name)) = steam_app(client, term, &lower).await else {
+            continue;
+        };
+        return steam_hits(client, id, &name).await;
+    }
+    Attempt::Empty
+}
+
+/// One app from the store search, taken only when its name really is in the
+/// question: the store answers any word, so a common word would find some
+/// unrelated game and feed its page to the user.
+async fn steam_app(
+    client: &reqwest::Client,
+    term: &str,
+    query_lower: &str,
+) -> Option<(u64, String)> {
+    let body = get_json(
+        client,
+        "https://store.steampowered.com/api/storesearch/",
+        &[("term", term), ("cc", "us"), ("l", "en")],
+    )
+    .await?;
+    for item in body.get("items")?.as_array()? {
+        let Some(name) = item.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(id) = item.get("id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let name_lower = name.to_lowercase();
+        // A long word of the app's name showing up in the question is the match
+        if name_lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.chars().count() >= 4 && query_lower.contains(word))
+        {
+            return Some((id, name.to_string()));
+        }
+    }
+    None
+}
+
+/// The store page and the latest news items as hits
+async fn steam_hits(client: &reqwest::Client, id: u64, name: &str) -> Attempt {
+    let id_text = id.to_string();
+    let mut hits: Vec<Hit> = Vec::new();
+    if let Some(body) = get_json(
+        client,
+        "https://store.steampowered.com/api/appdetails",
+        &[("appids", &id_text), ("l", "en")],
+    )
+    .await
+    {
+        if let Some(about) = body
+            .get(&id_text)
+            .and_then(|v| v.get("data"))
+            .and_then(|d| d.get("short_description"))
+            .and_then(Value::as_str)
+        {
+            let about = one_line(about);
+            if !about.is_empty() {
+                hits.push(Hit {
+                    title: format!("{name} — Steam"),
+                    url: format!("https://store.steampowered.com/app/{id}/"),
+                    snippet: about.chars().take(400).collect(),
+                });
+            }
+        }
+    }
+    if let Some(body) = get_json(
+        client,
+        "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/",
+        &[("appid", &id_text), ("count", "6"), ("maxlength", "400"), ("format", "json")],
+    )
+    .await
+    {
+        if let Some(items) = body.pointer("/appnews/newsitems").and_then(Value::as_array) {
+            for item in items {
+                let Some(title) = item.get("title").and_then(Value::as_str) else {
+                    continue;
+                };
+                let url = item.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+                let raw = item.get("contents").and_then(Value::as_str).unwrap_or("");
+                let snippet: String = one_line(&strip_steam_bits(raw)).chars().take(320).collect();
+                hits.push(Hit {
+                    title: format!("{name}: {title}"),
+                    url,
+                    snippet,
+                });
+            }
+        }
+    }
+    if hits.is_empty() {
+        Attempt::Empty
+    } else {
+        Attempt::Hits(tidy(hits))
+    }
+}
+
+/// Steam's news bodies carry BBCode tags, image tokens and bare links; none of
+/// them is text a person wants to read on a card
+fn strip_steam_bits(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut tag = false;
+    for ch in text.chars() {
+        match ch {
+            '[' => tag = true,
+            ']' => tag = false,
+            _ if !tag => plain.push(ch),
+            _ => {}
+        }
+    }
+    plain
+        .split_whitespace()
+        .filter(|token| {
+            let lower = token.to_lowercase();
+            let image = lower.starts_with("http")
+                && [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+                    .iter()
+                    .any(|ext| lower.ends_with(ext));
+            !lower.contains("{steam_clan") && !image
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One JSON API response, or `None` on anything but a 200 with JSON (the caller
+/// treats that as "this source has nothing", never as a reason to cool it down)
+async fn get_json(client: &reqwest::Client, url: &str, params: &[(&str, &str)]) -> Option<Value> {
+    let response = client.get(url).query(params).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response.json().await.ok()
+}
+
 /// A Polish question goes to the Polish Wikipedia, an English one to the English
 /// one: the search index matches words, so the language has to be right.
 fn looks_polish(query: &str) -> bool {
@@ -560,32 +707,47 @@ async fn post_page(
     url: &'static str,
     query: &str,
 ) -> Result<String, Attempt> {
-    let response = match client
-        .post(url)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .form(&[("q", query), ("kl", "wt-wt")])
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(e) => return Err(Attempt::Failed(format!("did not answer: {e}"))),
-    };
-    let status = response.status();
-    // DDG says "slow down" with an empty 202, never with a body
-    if status == reqwest::StatusCode::ACCEPTED
-        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || status == reqwest::StatusCode::FORBIDDEN
-    {
-        return Err(Attempt::Blocked(format!("answered {status}")));
+    let home = format!("https://{}/", url.split('/').nth(2).unwrap_or("html.duckduckgo.com"));
+    for attempt in 0..2 {
+        let response = match client
+            .post(url)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(reqwest::header::REFERER, &home)
+            .header(reqwest::header::ORIGIN, home.trim_end_matches('/'))
+            .form(&[("q", query), ("kl", "wt-wt")])
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(e) => return Err(Attempt::Failed(format!("did not answer: {e}"))),
+        };
+        let status = response.status();
+        // DDG says "slow down" with an empty 202, never with a body
+        if status == reqwest::StatusCode::ACCEPTED
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        {
+            if attempt == 0 {
+                tokio::time::sleep(RETRY_PAUSE).await;
+                continue;
+            }
+            return Err(Attempt::Blocked(format!("answered {status}")));
+        }
+        if status == reqwest::StatusCode::FORBIDDEN {
+            return Err(Attempt::Blocked(format!("answered {status}")));
+        }
+        let html = match response.text().await {
+            Ok(html) => html,
+            Err(e) => return Err(Attempt::Failed(format!("read error: {e}"))),
+        };
+        if !status.is_success() {
+            return Err(Attempt::Failed(format!("answered {status}")));
+        }
+        if html.trim().is_empty() {
+            return Err(Attempt::Blocked("answered an empty page".to_string()));
+        }
+        return Ok(html);
     }
-    let html = match response.text().await {
-        Ok(html) => html,
-        Err(e) => return Err(Attempt::Failed(format!("read error: {e}"))),
-    };
-    if !status.is_success() {
-        return Err(Attempt::Failed(format!("answered {status}")));
-    }
-    Ok(html)
+    Err(Attempt::Blocked("still throttled after a retry".to_string()))
 }
 
 /// DDG's no-JS endpoint: no key, no setup, and the one that throttles first
@@ -655,41 +817,86 @@ fn lead_with_distinctive(query: &str) -> Option<String> {
     Some(out)
 }
 
-/// Brave's server-rendered page; the API wants a key, this page does not
+/// Brave's server-rendered page; the API wants a key, this page does not.
+/// Measured: the same client got 429 without `source=web` and the browser's
+/// fetch headers and 200 with them, so the page is asked for the way the site's
+/// own search box asks for it.
 async fn brave_page(client: &reqwest::Client, query: &str) -> Attempt {
-    match search_page(client, "https://search.brave.com/search", query).await {
-        Ok(html) => settled(parse_brave(&html), &html, query),
-        Err(attempt) => attempt,
-    }
+    let url = format!(
+        "https://search.brave.com/search?q={}&source=web",
+        urlencode(query)
+    );
+    let html = match get_page(client, &url, Some("https://search.brave.com/")).await {
+        Ok(html) => html,
+        Err(attempt) => return attempt,
+    };
+    settled(parse_brave(&html), &html, query)
 }
 
-/// One GET against a result page; status tells a block from an outage
+/// A 429 or a DDG 202 is a throttle that passes in a moment; one short pause and
+/// a second ask is what separates "rate limited for a second" from a real block.
+const RETRY_PAUSE: Duration = Duration::from_millis(1400);
+
+/// One GET against a result page, with one retry on a throttle
 async fn search_page(client: &reqwest::Client, url: &str, query: &str) -> Result<String, Attempt> {
-    let response = match client
-        .get(url)
-        .query(&[("q", query)])
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(e) => return Err(Attempt::Failed(format!("did not answer: {e}"))),
-    };
-    let status = response.status();
-    // 403 and 429 mean this address, later; DDG says it with an empty 202
-    if status == reqwest::StatusCode::FORBIDDEN
-        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || status == reqwest::StatusCode::ACCEPTED
-    {
-        return Err(Attempt::Blocked(format!("answered {status}")));
+    let target = format!("{url}?q={}", urlencode(query));
+    get_page(client, &target, None).await
+}
+
+/// Fetches one page like a browser would, retrying a throttle once and calling
+/// an empty 200 a block: Brave refuses by answering 200 with nothing in it, and
+/// that read as "no results" instead of "this address is throttled".
+async fn get_page(
+    client: &reqwest::Client,
+    url: &str,
+    referer: Option<&str>,
+) -> Result<String, Attempt> {
+    for attempt in 0..2 {
+        let mut request = client.get(url);
+        if let Some(referer) = referer {
+            request = request.header(reqwest::header::REFERER, referer);
+        }
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(e) => return Err(Attempt::Failed(format!("did not answer: {e}"))),
+        };
+        let status = response.status();
+        let throttled = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || status == reqwest::StatusCode::ACCEPTED;
+        if throttled && attempt == 0 {
+            tokio::time::sleep(RETRY_PAUSE).await;
+            continue;
+        }
+        // 403 and 429 mean this address, later; DDG says it with an empty 202
+        if throttled || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(Attempt::Blocked(format!("answered {status}")));
+        }
+        let html = match response.text().await {
+            Ok(html) => html,
+            Err(e) => return Err(Attempt::Failed(format!("read error: {e}"))),
+        };
+        if !status.is_success() {
+            return Err(Attempt::Failed(format!("answered {status}")));
+        }
+        if html.trim().is_empty() {
+            return Err(Attempt::Blocked("answered an empty page".to_string()));
+        }
+        return Ok(html);
     }
-    let html = match response.text().await {
-        Ok(html) => html,
-        Err(e) => return Err(Attempt::Failed(format!("read error: {e}"))),
-    };
-    if !status.is_success() {
-        return Err(Attempt::Failed(format!("answered {status}")));
+    Err(Attempt::Blocked("still throttled after a retry".to_string()))
+}
+
+/// Percent-encodes a query for a URL; no crate for one small table
+fn urlencode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 3);
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
     }
-    Ok(html)
+    out
 }
 
 /// An empty parse is no results or a block page; only a block earns a cooldown
@@ -899,20 +1106,27 @@ fn api_error(body: &Value) -> String {
 }
 
 /// A search engine decides who is a robot from the headers, not only the agent:
-/// measured on this client, DuckDuckGo's pages answered an empty 202 and Brave
-/// 429 until Accept and Accept-Language rode along with the User-Agent.
+/// measured on this client, DuckDuckGo's pages answered an empty 202, Brave 429
+/// and an empty 200 until the request looked like a browser's — Accept, language,
+/// the client hints and the fetch metadata a navigation carries.
 fn client() -> Result<reqwest::Client, String> {
     let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(
-        reqwest::header::ACCEPT,
-        reqwest::header::HeaderValue::from_static(
-            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        ),
-    );
-    headers.insert(
-        reqwest::header::ACCEPT_LANGUAGE,
-        reqwest::header::HeaderValue::from_static("en-US,en;q=0.9,pl;q=0.8"),
-    );
+    let mut add = |name: &'static str, value: &'static str| {
+        headers.insert(
+            reqwest::header::HeaderName::from_static(name),
+            reqwest::header::HeaderValue::from_static(value),
+        );
+    };
+    add("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+    add("accept-language", "pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7");
+    add("sec-ch-ua", "\"Chromium\";v=\"124\", \"Google Chrome\";v=\"124\", \"Not:A-Brand\";v=\"99\"");
+    add("sec-ch-ua-mobile", "?0");
+    add("sec-ch-ua-platform", "\"Windows\"");
+    add("sec-fetch-dest", "document");
+    add("sec-fetch-mode", "navigate");
+    add("sec-fetch-site", "none");
+    add("sec-fetch-user", "?1");
+    add("upgrade-insecure-requests", "1");
     reqwest::Client::builder()
         .timeout(TIMEOUT)
         .user_agent(USER_AGENT)
@@ -1497,8 +1711,7 @@ mod tests {
         assert!(hits[1].snippet.is_empty());
     }
 
-    /// The one that bricked search: every engine cooling meant the chain asked
-    /// nobody at all, so a single block silenced search until the app restarted.
+    /// The one that bricked search: every engine cooling meant the chain asked    /// nobody at all, so a single block silenced search until the app restarted.
     #[test]
     fn a_chain_with_every_engine_cooling_still_has_engines_to_ask() {
         for engine in FREE_BACKENDS {
@@ -1799,6 +2012,17 @@ mod tests {
     fn the_keyless_chain_has_more_than_the_scraped_engines() {
         assert!(FREE_BACKENDS.contains(&"wiki"), "the API fallback stays in the chain");
         assert!(FREE_BACKENDS.contains(&"duckduckgo") && FREE_BACKENDS[0] == "duckduckgo");
+    }
+
+    #[test]
+    fn steam_news_bodies_lose_their_image_tokens() {
+        let cleaned = strip_steam_bits("{STEAM_CLAN_IMAGE}/41581512/abc.png [b]Server[/b] maintenance is done https://cdn.example.com/big.jpg");
+        assert_eq!(cleaned, "Server maintenance is done");
+    }
+
+    #[test]
+    fn the_keyless_chain_has_a_steam_source_too() {
+        assert!(FREE_BACKENDS.contains(&"steam"), "Steam answers for a game with no key");
     }
 
     #[test]
