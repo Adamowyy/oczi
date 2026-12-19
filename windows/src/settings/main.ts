@@ -138,6 +138,7 @@ function apiSection(present: Record<string, boolean>): HTMLElement {
     if (!next.models.some(([id]) => id === settings.model)) settings.model = next.models[0][0];
     void save();
     draw();
+    syncInternetSection();
   });
 
   draw();
@@ -234,6 +235,14 @@ function webSection(_present: Record<string, boolean>): HTMLElement {
       h("span", { class: "hint", text: t("set.webSearchHint") }),
     ),
   );
+}
+
+// DeepSeek searches on its own server, so the whole Internet section is hidden there:
+// nothing to turn on or off, and a switch nobody understands only invites a bad click.
+let internetSection: HTMLElement | null = null;
+
+function syncInternetSection(): void {
+  if (internetSection) internetSection.style.display = settings.provider === "deepseek" ? "none" : "";
 }
 
 
@@ -672,10 +681,12 @@ async function main() {
   for (const k of keys) present[k] = (await Bridge.secretPresent(k)) ?? false;
 
   clear(root);
+  internetSection = webSection(present);
+  syncInternetSection();
   root.append(
     h("h1", {}, h("span", { text: "Oczi" }), h("span", { class: "version", text: version })),
     apiSection(present),
-    webSection(present),
+    internetSection,
     terminalSection(),
     integrationsSection(present),
     generalSection(),
@@ -684,6 +695,7 @@ async function main() {
 
   void onEvent<Settings>("settings-changed", (s) => {
     settings = { ...settings, ...s };
+    syncInternetSection();
   });
 
   // the page outlives a visit, so the monitor list is re-read when it comes back

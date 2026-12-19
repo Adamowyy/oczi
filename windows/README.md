@@ -103,16 +103,18 @@ Manager, and sent to that provider alone. On Gemini's unpaid quota Google may us
 to improve its products; inside the EEA the paid data terms apply to it anyway, so prompts stay
 out of that — either way, read their terms before sending anything confidential.
 
-**Settings… → Internet** gives the chat live web access, on by default. With DeepSeek the
-search runs on DeepSeek's own server (`deepseek_web_search` and `deepseek_read_url`):
-the model searches, opens the pages it wants and answers with citations — on a
-lookup turn it uses that built-in search instead of the app's own tools. There is no
-search engine to pick and no key to add: when the server-side tool is refused, or with
-Gemini, the app walks its keyless DuckDuckGo chain — DuckDuckGo's `html` and `lite`
-pages, Brave's page, Bing, Wikipedia's search API and Steam's store and news API — so
-one engine throttling this address does not cost the answer. Gemini's own Google Search
-grounding is not available here: the Gemini API rejects `google_search` on its
-OpenAI-compatible endpoint that Oczi calls, and its free tier has no grounding quota.
+With DeepSeek the chat always has live web access and there is no Internet section in
+Settings at all: the search runs on DeepSeek's own server (`deepseek_web_search` and
+`deepseek_read_url`), the model searches, opens the pages it wants and answers with
+citations — on a lookup turn it uses that built-in search instead of the app's own
+tools. There is no search engine to pick and no key to add: when the server-side tool is
+refused, the app walks its keyless DuckDuckGo chain — DuckDuckGo's `html` and `lite`
+pages, Brave's page, Bing, Wikipedia's search API and Steam's store and news API — so one
+engine throttling this address does not cost the answer. Gemini keeps the **Settings…
+→ Internet** section and the **Search the web** switch, because its lookups still run
+through the app's chain; Gemini's own Google Search grounding is not available here: the
+Gemini API rejects `google_search` on its OpenAI-compatible endpoint that Oczi calls,
+and its free tier has no grounding quota.
 When a lookup comes back empty or a page refuses the client, the assistant says in one
 line what it could not check and still answers from its own knowledge, marked as not
 verified. Search results and page text are treated as untrusted data, and `fetch_url`

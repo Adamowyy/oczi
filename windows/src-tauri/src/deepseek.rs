@@ -990,6 +990,13 @@ fn native_web(web: bool, llm: &str) -> bool {
     web && llm == providers::DEEPSEEK.id
 }
 
+/// DeepSeek searches on its own server, so web access is not a switch for it: it is
+/// always on, whatever the stored setting says. Gemini keeps the setting, because its
+/// lookups run through the app's own chain.
+fn effective_web(web: bool, llm: &str) -> bool {
+    web || llm == providers::DEEPSEEK.id
+}
+
 /// A lookup with thinking off cannot mix DeepSeek's server web tools with client
 /// tools — its API answers 400 — so such a turn sends the server tools alone. With
 /// thinking on both are allowed together, and every turn may use them.
@@ -1114,18 +1121,21 @@ pub async fn send(
 
     // `messages` is what the model sees right now; `turn` is what gets appended
     // to the history once the whole turn has succeeded.
+    // DeepSeek's search runs on its own server and has no switch, so the turn always has
+    // web access there; the stored setting only matters for Gemini.
+    let web = effective_web(options.web, options.llm);
     // A question-shaped turn is allowed to answer only from what it read; this is what tells a
     // failed lookup apart from one that came back with something.
-    let lookup_turn = options.web && looks_like_a_lookup(&query);
+    let lookup_turn = web && looks_like_a_lookup(&query);
     // DeepSeek searches on the server, so the app's own web_search is not offered and the
     // prompt names the provider's tools instead of ours; a refusal falls back in the loop.
-    let mut native = native_web_for(options.web, options.llm, options.thinking, lookup_turn);
+    let mut native = native_web_for(web, options.llm, options.thinking, lookup_turn);
     let mut messages = chat.snapshot();
     messages.insert(
         0,
         json!({
             "role": "system",
-            "content": system_prompt(options.web, options.terminal, options.language, native)
+            "content": system_prompt(web, options.terminal, options.language, native)
         }),
     );
     let mut turn: Vec<Value> = Vec::new();
@@ -1153,12 +1163,12 @@ pub async fn send(
         // card sits empty.
         let over_budget = turn_start.elapsed().as_secs() >= TURN_BUDGET_SECS;
         let with_tools =
-            (options.web || options.terminal) && round <= MAX_TOOL_ROUNDS && !over_budget;
+            (web || options.terminal) && round <= MAX_TOOL_ROUNDS && !over_budget;
         let model = options.model;
         let thinking = options.thinking;
         if let Some(slot) = messages.first_mut() {
             slot["content"] = json!(system_prompt(
-                options.web,
+                web,
                 options.terminal,
                 options.language,
                 native
@@ -1170,7 +1180,7 @@ pub async fn send(
         let known = if server_only {
             Vec::new()
         } else {
-            tool_names(options.web, options.terminal, native)
+            tool_names(web, options.terminal, native)
         };
         let mut body = json!({
             "model": model,
@@ -1208,14 +1218,14 @@ pub async fn send(
             warned_empty = true;
             crate::log::line("chat  no lookup came back — the answer may only say so".to_string());
         }
-        if options.web || options.terminal {
+        if web || options.terminal {
             // The tools stay declared on every round so a tool-call message in
             // the history always has its declaration alongside it; on the last
             // round `tool_choice: "none"` is what forces the text answer.
             body["tools"] = if server_only {
                 native_tools()
             } else {
-                tools(options.web, options.terminal, native)
+                tools(web, options.terminal, native)
             };
             if !with_tools {
                 body["tool_choice"] = json!("none");
@@ -1943,6 +1953,10 @@ mod tests {
         assert!(!native_web_for(true, providers::DEEPSEEK.id, false, false));
         assert!(native_web_for(true, providers::DEEPSEEK.id, true, false));
         assert!(native_tools().to_string().contains("deepseek_web_search"));
+        // DeepSeek's web access cannot be switched off; Gemini's still follows the setting
+        assert!(effective_web(false, providers::DEEPSEEK.id));
+        assert!(!effective_web(false, providers::GEMINI.id));
+        assert!(effective_web(true, providers::GEMINI.id));
         // With native search the prompt names DeepSeek's tools and ours are not declared
         let native = system_prompt(true, false, "pl", true);
         assert!(native.contains("deepseek_web_search"));
