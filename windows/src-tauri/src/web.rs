@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::secrets;
-
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// One engine may not hold the turn: a search that takes ten seconds is a search
 /// the user already stopped waiting for
@@ -17,8 +15,6 @@ const ENGINE_TIMEOUT: Duration = Duration::from_secs(7);
 const FREE_BUDGET: Duration = Duration::from_secs(16);
 /// Results per search: enough to cross-check, short enough to stay one paragraph
 const SEARCH_RESULTS: usize = 6;
-/// Body text shipped with each result; enough for a wiki table, six still fit
-const PAGE_IN_SNIPPET: usize = 1200;
 /// Answer farms that rank high and invent answers; the wiki and dev blog do not
 const JUNK_HOSTS: [&str; 6] = [
     "facebook.com",
@@ -63,16 +59,9 @@ const MAX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                           (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
-/// Backends the settings window offers, in display order.
-pub const PROVIDERS: [&str; 3] = ["duckduckgo", "brave", "tavily"];
-
-pub fn provider_key(provider: &str) -> Option<&'static str> {
-    match provider {
-        "brave" => Some("brave-api-key"),
-        "tavily" => Some("tavily-api-key"),
-        _ => None,
-    }
-}
+/// The keyless fallback: with DeepSeek's server-side search as the main path, the app's
+/// own search is DuckDuckGo's keyless chain and nothing a user can point at another engine.
+pub const PROVIDERS: [&str; 1] = ["duckduckgo"];
 
 #[derive(Clone)]
 pub struct Hit {
@@ -81,65 +70,23 @@ pub struct Hit {
     pub snippet: String,
 }
 
-/// One search. `provider` names a backend the settings window can select; an
-/// unknown name, a missing key or a failed call falls back to the keyless chain
-/// rather than failing the turn — but the reason rides along in the error, so the
-/// answer says something true about why nothing was read. A key is optional: the
-/// keyless engines are what an ordinary install searches with.
-pub async fn search(provider: &str, query: &str) -> Result<Vec<Hit>, String> {
+/// One search, always through the keyless chain DuckDuckGo leads: the search engine is
+/// not a setting any more. With a DeepSeek key the model searches on DeepSeek's server
+/// and this runs only when that is refused; with Gemini it is the whole lookup path.
+pub async fn search(_provider: &str, query: &str) -> Result<Vec<Hit>, String> {
     let query = query.trim();
     if query.is_empty() {
         return Err("Puste zapytanie.".to_string());
     }
     let client = client()?;
-
-    // What went wrong with the keyed engine when one was picked; `None` means the
-    // keyless chain was the whole plan
-    let mut keyed_note: Option<String> = None;
-    if let Some(key_name) = provider_key(provider) {
-        match secrets::get(key_name) {
-            Some(key) => {
-                let attempt = match provider {
-                    "brave" => brave(&client, &key, query).await,
-                    _ => tavily(&client, &key, query).await,
-                };
-                match attempt {
-                    Ok(hits) if !hits.is_empty() => {
-                        crate::log::line(format!("web  search {provider} „{query}” → {} hits", hits.len()));
-                        return Ok(hits);
-                    }
-                    Ok(_) => keyed_note = Some(format!("{provider}: no results")),
-                    Err(err) => {
-                        // A stale key or a hiccup at the API should not cost the user
-                        // their answer: log it and use the keyless engines instead.
-                        crate::log::line(format!(
-                            "web  {provider} failed ({err}) — falling back to the free engines"
-                        ));
-                        keyed_note = Some(format!("{provider}: {err}"));
-                    }
-                }
-            }
-            None => {
-                crate::log::line(format!(
-                    "web  no {provider} key stored — using the free engines"
-                ));
-                keyed_note = Some(format!("{provider}: no key set"));
-            }
-        }
-    }
-
     match free_search(&client, query).await {
         Ok(hits) => {
-            crate::log::line(format!("web  search {provider} „{query}” → {} hits", hits.len()));
+            crate::log::line(format!("web  search duckduckgo „{query}” → {} hits", hits.len()));
             Ok(hits)
         }
         Err(free_notes) => {
-            let details = match &keyed_note {
-                Some(note) => format!("{note}; {free_notes}"),
-                None => free_notes,
-            };
             // i18n-ok: model-facing tool error; the model says it in the user's own language.
-            Err(format!("Wyszukiwanie w sieci nie odpowiedziało ({details}). Powiedz krótko, że nie udało się sprawdzić, a prostą definicję podaj z wiedzy z zaznaczeniem, że nie jest sprawdzona. Nie odsyłaj użytkownika do Ustawień ani do wklejania klucza — darmowe wyszukiwanie klucza nie potrzebuje."))
+            Err(format!("Wyszukiwanie w sieci nie odpowiedziało ({free_notes}). Powiedz krótko, że nie udało się sprawdzić, a prostą definicję podaj z wiedzy z zaznaczeniem, że nie jest sprawdzona. Nie odsyłaj użytkownika do Ustawień ani do wklejania klucza — darmowe wyszukiwanie klucza nie potrzebuje."))
         }
     }
 }
@@ -1031,112 +978,6 @@ fn blocked_marker(html: &str) -> Option<&'static str> {
         .find(|needle| find_ci(html, needle).is_some())
 }
 
-async fn brave(client: &reqwest::Client, key: &str, query: &str) -> Result<Vec<Hit>, String> {
-    let count = SEARCH_RESULTS.to_string();
-    let response = client
-        .get("https://api.search.brave.com/res/v1/web/search")
-        .query(&[("q", query), ("count", count.as_str())])
-        .header("accept", "application/json")
-        .header("x-subscription-token", key)
-        .send()
-        .await
-        .map_err(|e| format!("Brave did not answer: {e}"))?;
-    let status = response.status();
-    let body: Value = response
-        .json()
-        .await
-        .map_err(|e| format!("Brave: bad response: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("Brave API {status}: {}", api_error(&body)));
-    }
-    let hits = body
-        .pointer("/web/results")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    Some(Hit {
-                        title: item.get("title")?.as_str()?.to_string(),
-                        url: item.get("url")?.as_str()?.to_string(),
-                        snippet: item
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .map(strip_tags)
-                            .unwrap_or_default(),
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    Ok(tidy(hits).into_iter().take(SEARCH_RESULTS).collect())
-}
-
-async fn tavily(client: &reqwest::Client, key: &str, query: &str) -> Result<Vec<Hit>, String> {
-    let response = client
-        .post("https://api.tavily.com/search")
-        .json(&serde_json::json!({
-            "api_key": key,
-            "query": query,
-            "search_depth": "advanced",
-            "include_raw_content": "markdown",
-            "max_results": SEARCH_RESULTS,
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("Tavily did not answer: {e}"))?;
-    let status = response.status();
-    let body: Value = response
-        .json()
-        .await
-        .map_err(|e| format!("Tavily: bad response: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("Tavily API {status}: {}", api_error(&body)));
-    }
-    let hits = body
-        .get("results")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let lead = item.get("content").and_then(Value::as_str).unwrap_or("");
-                    let page = item.get("raw_content").and_then(Value::as_str).unwrap_or("");
-                    // A snippet is two lines of marketing, often a question rather than an
-                    // answer ("are there bows in B42?"). The page body is what says whether
-                    // there are any, and Tavily fetches it from its own side, so the wiki that
-                    // refuses this client still gets read.
-                    let snippet = if page.is_empty() {
-                        lead.chars().take(400).collect()
-                    } else {
-                        format!(
-                            "{}\n\n{}",
-                            lead.chars().take(300).collect::<String>(),
-                            page.chars().take(PAGE_IN_SNIPPET).collect::<String>()
-                        )
-                    };
-                    Some(Hit {
-                        title: item.get("title")?.as_str()?.to_string(),
-                        url: item.get("url")?.as_str()?.to_string(),
-                        snippet,
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    Ok(tidy(hits).into_iter().take(SEARCH_RESULTS).collect())
-}
-
-fn api_error(body: &Value) -> String {
-    body.get("error")
-        .and_then(|e| e.get("message").or(Some(e)))
-        .and_then(Value::as_str)
-        .unwrap_or("unknown error")
-        .chars()
-        .take(200)
-        .collect()
-}
-
 /// A search engine decides who is a robot from the headers, not only the agent:
 /// measured on this client, DuckDuckGo's pages answered an empty 202, Brave 429
 /// and an empty 200 until the request looked like a browser's — Accept, language,
@@ -1916,15 +1757,10 @@ mod tests {
     }
 
     #[test]
-    fn every_backend_that_needs_a_key_can_store_one() {
-        for provider in PROVIDERS {
-            if let Some(key) = provider_key(provider) {
-                assert!(
-                    crate::secrets::KNOWN_KEYS.contains(&key),
-                    "{provider} needs {key}, which the store refuses"
-                );
-            }
-        }
+    fn the_only_local_search_engine_is_duckduckgo() {
+        assert_eq!(PROVIDERS, ["duckduckgo"]);
+        // No keyed engine is reachable from the settings any more
+        assert!(PROVIDERS.iter().all(|name| !name.contains("brave") && !name.contains("tavily")));
     }
 
     #[test]

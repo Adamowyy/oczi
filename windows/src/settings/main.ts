@@ -153,24 +153,12 @@ function apiSection(present: Record<string, boolean>): HTMLElement {
 }
 
 
-const SEARCH_PROVIDERS: [string, string, TextKey][] = [
-  ["duckduckgo", "DuckDuckGo", "set.noKeyNeeded"],
-  ["brave", "Brave Search", "set.needsKey"],
-  ["tavily", "Tavily", "set.needsKey"],
-];
-
 interface SecretField {
   key: string;
   labelKey: TextKey;
   placeholder: string;
   secret: boolean;
 }
-
-/** Keys only the keyed backends use, DuckDuckGo needs nothing */
-const SEARCH_KEYS: SecretField[] = [
-  { key: "brave-api-key", labelKey: "set.braveKey", placeholder: "BSA…", secret: true },
-  { key: "tavily-api-key", labelKey: "set.tavilyKey", placeholder: "tvly-…", secret: true },
-];
 
 /** One credential row: input, save button, status dot */
 function secretRow(field: SecretField, present: Record<string, boolean>): HTMLElement {
@@ -233,20 +221,9 @@ function secretRow(field: SecretField, present: Record<string, boolean>): HTMLEl
   );
 }
 
-function webSection(present: Record<string, boolean>): HTMLElement {
-  const provider = h("select", {}) as HTMLSelectElement;
-  for (const [id, label, noteKey] of SEARCH_PROVIDERS) {
-    provider.append(h("option", { value: id, text: `${label} — ${t(noteKey)}` }));
-  }
-  provider.value = settings.searchProvider;
-  provider.addEventListener("change", () => {
-    settings.searchProvider = provider.value;
-    void save();
-  });
-
-  const rows = h("div", { style: "display:flex;flex-direction:column;gap:6px;flex:1 1 auto;min-width:0" });
-  for (const field of SEARCH_KEYS) rows.append(secretRow(field, present));
-
+function webSection(_present: Record<string, boolean>): HTMLElement {
+  // The search engine is not a setting: DeepSeek searches on its own server and the
+  // keyless DuckDuckGo chain is the fallback, so there is nothing to pick or key here.
   return h(
     "section",
     {},
@@ -256,12 +233,6 @@ function webSection(present: Record<string, boolean>): HTMLElement {
       toggle(settings.webSearch, (v) => { settings.webSearch = v; void save(); }),
       h("span", { class: "hint", text: t("set.webSearchHint") }),
     ),
-    h("div", { class: "row" },
-      h("label", { text: t("set.searchEngine") }),
-      provider,
-      h("span", { class: "hint", text: t("set.searchKeysHint") }),
-    ),
-    rows,
   );
 }
 
@@ -695,7 +666,6 @@ async function main() {
   // read from the tables that build the rows, a hand-kept copy missed the Games keys
   const keys = [
     ...CHAT_PROVIDERS.map((provider) => provider.key),
-    ...SEARCH_KEYS.map((f) => f.key),
     ...INTEGRATIONS.flatMap((def) => def.fields.map((f) => f.key)),
   ];
   const present: Record<string, boolean> = {};
