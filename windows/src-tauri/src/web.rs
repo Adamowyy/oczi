@@ -526,7 +526,7 @@ async fn steam(client: &reqwest::Client, query: &str) -> Attempt {
         let Some((id, name)) = steam_app(client, term, &lower).await else {
             continue;
         };
-        return steam_hits(client, id, &name).await;
+        return steam_answer(steam_hits(client, id, &name).await, query, &name);
     }
     Attempt::Empty
 }
@@ -562,6 +562,38 @@ async fn steam_app(
         }
     }
     None
+}
+
+/// Steam's store page and news are the same for every question about a game, so
+/// they count only when a hit mentions what was asked about beyond the game's own
+/// name — otherwise the chain ends here rather than feeding the model seven
+/// identical pages, and the answer is written without them.
+fn steam_answer(attempt: Attempt, query: &str, name: &str) -> Attempt {
+    let Attempt::Hits(hits) = attempt else {
+        return attempt;
+    };
+    let name_lower = name.to_lowercase();
+    let extras: Vec<String> = core_terms(query)
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .filter(|word| word.chars().filter(|c| c.is_alphanumeric()).count() >= 4)
+        .filter(|word| !name_lower.contains(word.as_str()))
+        .collect();
+    if extras.is_empty() {
+        return Attempt::Hits(hits);
+    }
+    let kept: Vec<Hit> = hits
+        .into_iter()
+        .filter(|hit| {
+            let text = format!("{} {}", hit.title, hit.snippet).to_lowercase();
+            extras.iter().any(|word| text.contains(word.as_str()))
+        })
+        .collect();
+    if kept.is_empty() {
+        Attempt::Empty
+    } else {
+        Attempt::Hits(kept)
+    }
 }
 
 /// The store page and the latest news items as hits
@@ -2012,6 +2044,27 @@ mod tests {
     fn the_keyless_chain_has_more_than_the_scraped_engines() {
         assert!(FREE_BACKENDS.contains(&"wiki"), "the API fallback stays in the chain");
         assert!(FREE_BACKENDS.contains(&"duckduckgo") && FREE_BACKENDS[0] == "duckduckgo");
+    }
+
+    #[test]
+    fn steam_hits_answer_only_what_was_asked_about() {
+        let page = || -> Attempt {
+            Attempt::Hits(vec![Hit {
+                title: "STALZONE — Steam".to_string(),
+                url: "https://store.steampowered.com/app/1818450/".to_string(),
+                snippet: "open-world MMO shooter".to_string(),
+            }])
+        };
+        // The same store page for "how to equip an armor plate" is not an answer
+        assert!(matches!(
+            steam_answer(page(), "jak zalozyc armor plate w Stalzone", "STALZONE"),
+            Attempt::Empty
+        ));
+        // A question that names only the game itself may take the store page
+        assert!(matches!(
+            steam_answer(page(), "Stalzone", "STALZONE"),
+            Attempt::Hits(_)
+        ));
     }
 
     #[test]

@@ -103,19 +103,20 @@ Manager, and sent to that provider alone. On Gemini's unpaid quota Google may us
 to improve its products; inside the EEA the paid data terms apply to it anyway, so prompts stay
 out of that — either way, read their terms before sending anything confidential.
 
-**Settings… → Internet** gives the chat live web access, on by default. The model
-gets two tools — `web_search` and `fetch_url` — and the app performs the lookups:
-when a question needs today's data (news, prices, weather, releases, anything after
-the model's training cut-off) it searches instead of guessing, and it answers with
-the source URLs. The default backend is **DuckDuckGo**, which needs no account;
-**Brave** and **Tavily** keys are accepted if you prefer their results. With no key
-the app walks a chain of keyless engines — DuckDuckGo's html page, its lighter
-`lite` page, Brave's page, Bing and Wikipedia's search API — so one engine
-throttling this address does not cost the answer. When every lookup comes back
-empty, the assistant says it could not check and still gives a plain definition
-from its own knowledge, marked as not verified. Search
-results and page text are treated as untrusted data, and `fetch_url` refuses
-loopback and LAN addresses.
+**Settings… → Internet** gives the chat live web access, on by default. With DeepSeek the
+search runs on DeepSeek's own server (`deepseek_web_search` and `deepseek_read_url`):
+the model searches, opens the pages it wants and answers with citations — on a
+lookup turn it uses that built-in search instead of the app's own tools. With Gemini,
+or if DeepSeek refuses the server-side tools, the model gets two tools — `web_search`
+and `fetch_url` — and the app performs the lookups: the default backend is
+**DuckDuckGo**, which needs no account; **Brave** and **Tavily** keys are accepted if
+you prefer their results. With no key the app walks a chain of keyless engines —
+DuckDuckGo's html and `lite` pages, Brave's page, Bing, Wikipedia's search API and
+Steam's store and news API — so one engine throttling this address does not cost the
+answer. When a lookup comes back empty or a page refuses the client, the assistant
+says in one line what it could not check and still answers from its own knowledge,
+marked as not verified. Search results and page text are treated as untrusted data,
+and `fetch_url` refuses loopback and LAN addresses.
 
 A dropped file is inlined as text, so the chat can read code, logs and configs.
 Images and PDFs are named but their contents are not attached yet, rather than

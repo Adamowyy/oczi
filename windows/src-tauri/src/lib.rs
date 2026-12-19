@@ -1389,7 +1389,7 @@ pub fn run() {
 
     // The system prompt as assembled, which the source alone cannot show
     if std::env::args().any(|arg| arg == "--prompt") {
-        println!("{}", deepseek::system_prompt(true, true, "pl"));
+        println!("{}", deepseek::system_prompt(true, true, "pl", false));
         return;
     }
 
