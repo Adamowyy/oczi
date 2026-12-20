@@ -7,6 +7,7 @@ import { Sound } from "../core/sound";
 import { State, type ChatMessage } from "../core/state";
 import { t, type TextKey } from "../core/i18n";
 import type { ViewActions, ViewHost } from "./views";
+import { buildDock } from "./controls";
 
 let nextId = 1;
 
@@ -245,8 +246,6 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
   input.addEventListener("mousedown", () => {
     if (State.view === "home") actions.setView("prompt");
   });
-  const dockBtn = (icon: string, title: string, onClick: () => void): HTMLElement =>
-    h("button", { class: "dock-btn", title, onclick: onClick }, svg(icon, 14));
   // a fresh conversation drops it on both sides
   const fresh = h(
     "button",
@@ -255,24 +254,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     h("span", { text: t("chat.new") }),
   );
   const composer = h("div", { class: "a-composer" }, input, send);
-  const dock = h(
-    "div",
-    { class: "dock" },
-    dockBtn(ICONS.eye, t("chat.snipTip"), () => actions.snip()),
-    dockBtn(ICONS.plus, t("tab.add"), () => {
-      actions.blip();
-      actions.setView("upload");
-    }),
-    h("span", { class: "dock-gap" }),
-    dockBtn(ICONS.stack, t("tools.title"), () => {
-      actions.blip();
-      actions.setView("overview");
-    }),
-    dockBtn(ICONS.gear, t("int.tip"), () => {
-      actions.blip();
-      actions.setView("settings");
-    }),
-  );
+  const dock = buildDock(actions);
 
   const el = h(
     "div",

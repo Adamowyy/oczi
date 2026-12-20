@@ -32,17 +32,16 @@ export function svg(path: string, size = 14, opts: { fill?: string; stroke?: num
   el.setAttribute("width", String(size));
   el.setAttribute("height", String(size));
   el.setAttribute("aria-hidden", "true");
+  el.style.overflow = "visible";
   const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
   p.setAttribute("d", path);
-  if (opts.stroke) {
-    p.setAttribute("fill", "none");
-    p.setAttribute("stroke", "currentColor");
-    p.setAttribute("stroke-width", String(opts.stroke));
-    p.setAttribute("stroke-linecap", "round");
-    p.setAttribute("stroke-linejoin", "round");
-  } else {
-    p.setAttribute("fill", opts.fill ?? "currentColor");
-  }
+  // line icons: the stroke carries the weight, thinner the larger the glyph
+  const stroke = opts.stroke ?? (size <= 11 ? 2.4 : size <= 16 ? 1.9 : 1.7);
+  p.setAttribute("fill", opts.fill ?? "none");
+  p.setAttribute("stroke", "currentColor");
+  p.setAttribute("stroke-width", String(stroke));
+  p.setAttribute("stroke-linecap", "round");
+  p.setAttribute("stroke-linejoin", "round");
   el.append(p);
   return el;
 }

@@ -19,6 +19,8 @@ import { washRGBA, type IslandViewName, type Wash } from "../core/layout";
 import { t, type TextKey } from "../core/i18n";
 import { chatKeyFor, chatLabel } from "../core/providers";
 import { buildPrompt, bubble } from "./chat";
+import { buildDock } from "./controls";
+import { createMiniBot, pruneMiniBots } from "../bot/minibots";
 import { buildChoose, buildUpload, buildUploading } from "./upload";
 import { renderIntegrationCard, type IntegrationCardHooks } from "./integrations";
 import { debloatLabel } from "../core/debloat-labels";
@@ -103,6 +105,104 @@ export function buildHeader(actions: ViewActions): ViewHost {
       gearBtn.append(svg(v === "settings" ? ICONS.gearFill : ICONS.gear, 14));
       el.style.opacity = v === "confused" ? "0" : "1";
       el.style.display = HEADERLESS_VIEWS.has(v) ? "none" : "";
+    },
+  };
+}
+
+// ── Home: the deck, with the capsules, the composer and the dock ──────────────
+
+function buildPill(task: AgentTask, actions: ViewActions): HTMLElement {
+  const canvas = createMiniBot(task, 20);
+  const pill = h(
+    "div",
+    {
+      class: "pill",
+      style: `--c:${task.color}`,
+      onclick: () => {
+        actions.blip();
+        actions.setFocus(task.id);
+        if (task.id === "integration_prices") {
+          actions.holdOpen(0);
+          actions.setView("prices");
+          return;
+        }
+        // The PC capsule opens its own screen, not the detail card
+        if (task.id === "integration_pc") {
+          actions.setView("pc");
+          return;
+        }
+        actions.setView("overview");
+      },
+    },
+    canvas,
+    h("span", { class: "lbl", text: task.name }),
+  );
+
+  if (task.pillBadge) {
+    const colors = { finished: "#2bb673", error: "#e5484d" } as const;
+    const icons = { finished: ICONS.check, error: ICONS.xmark } as const;
+    const inner = h(
+      "i",
+      { style: `background:${colors[task.pillBadge]}` },
+      svg(icons[task.pillBadge], 8, { stroke: 2.8 }),
+    );
+    pill.append(h("div", { class: "pill-badge" }, inner));
+  }
+  return pill;
+}
+
+function buildHome(actions: ViewActions): ViewHost {
+  const pills = h("div", { class: "pills" });
+  const input = h("input", {
+    type: "text",
+    class: "a-input",
+    placeholder: t("chat.placeholder"),
+    spellcheck: "false",
+    readonly: true,
+  }) as HTMLInputElement;
+  const composer = h(
+    "div",
+    { class: "a-composer" },
+    input,
+    h("button", { class: "a-send", title: t("chat.send") }, svg(ICONS.arrowUp, 13)),
+  );
+  // the idle bar is a doorway: a click anywhere in it opens the conversation
+  composer.addEventListener("mousedown", () => {
+    actions.blip();
+    actions.setView("prompt");
+  });
+
+  const el = h(
+    "div",
+    { class: "view deck" },
+    h(
+      "div",
+      { class: "card deck-card" },
+      h(
+        "div",
+        { class: "deck-body" },
+        // empty on purpose, Oczi is drawn here by the canvas
+        h("div", { class: "deck-left" }),
+        h("div", { class: "deck-right" }, pills, composer, buildDock(actions)),
+      ),
+    ),
+  );
+  (el.querySelector(".card") as HTMLElement).style.setProperty("--wash", "var(--accent-soft)");
+
+  let pillKey = "";
+  return {
+    el,
+    sync() {
+      // only the capsules the user switched on, in the declared order
+      const shown = State.tasks.slice(0, 4);
+      const key = shown.map((t) => `${t.id}:${t.pillBadge ?? ""}`).join("|");
+      if (key !== pillKey) {
+        pillKey = key;
+        clear(pills);
+        for (const t of shown) pills.append(buildPill(t, actions));
+        pruneMiniBots();
+      }
+      pills.style.display = shown.length === 0 ? "none" : "";
     },
   };
 }
@@ -2943,9 +3043,7 @@ export function buildViews(
   onChatHeightChange: () => void,
 ): Map<IslandViewName, ViewHost> {
   const map = new Map<IslandViewName, ViewHost>();
-  // the idle screen and an open conversation are one surface, so they share a builder
-  const assistant = buildPrompt(actions, onChatHeightChange);
-  map.set("home", assistant);
+  map.set("home", buildHome(actions));
   map.set("overview", buildOverview(actions));
   map.set("empty", buildEmpty(actions));
   map.set("confused", buildConfused());
@@ -2957,7 +3055,7 @@ export function buildViews(
   map.set("routineAsk", buildRoutineAsk(actions));
   map.set("whatsnew", buildWhatsNew(actions));
   map.set("settings", buildSettings(actions));
-  map.set("prompt", assistant);
+  map.set("prompt", buildPrompt(actions, onChatHeightChange));
   map.set("upload", buildUpload());
   map.set("uploading", buildUploading());
   map.set("choose", buildChoose(actions));

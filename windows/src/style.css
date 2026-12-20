@@ -3783,3 +3783,444 @@ html.asleep *::after {
   padding: 10px 4px;
   justify-content: flex-start;
 }
+
+/* ══ Oczi 0.6 redesign: aurora glass, springy entry, glass capsules ══════════ */
+
+/* the island carries a slow aurora behind every card */
+#island {
+  background:
+    radial-gradient(70% 130% at 10% -12%, rgba(90, 209, 230, 0.24), transparent 58%),
+    radial-gradient(66% 130% at 94% 112%, rgba(124, 92, 255, 0.24), transparent 60%),
+    linear-gradient(180deg, #0e1015 0%, #08090c 100%);
+  background-size: 130% 130%;
+  animation: auroraDrift 16s ease-in-out infinite alternate;
+}
+
+@keyframes auroraDrift {
+  0% { background-position: 0% 0%, 100% 100%, 0 0; }
+  100% { background-position: 26% 12%, 74% 84%, 0 0; }
+}
+
+/* glass panels floating over it */
+.card {
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.032);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.075),
+    0 20px 48px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(20px);
+}
+
+.card.wash::after {
+  background: radial-gradient(
+    360px 300px at 50% 132%,
+    var(--wash) 0%,
+    rgba(0, 0, 0, 0) 72%
+  );
+}
+
+/* views drop in from above with a small overshoot */
+.view {
+  opacity: 0;
+  transform: translateY(-16px) scale(0.93);
+  transition: opacity 0.12s ease-in, transform 0.15s ease-in;
+}
+
+.view.on {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity 0.2s ease-out 0.03s,
+    transform 0.48s cubic-bezier(0.2, 1.5, 0.32, 1) 0.03s;
+}
+
+@keyframes popIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.88); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* buttons: one cyan gradient for the primary action */
+.btn {
+  border-radius: 12px;
+  padding: 8px 14px;
+  transition: transform 0.16s cubic-bezier(0.2, 1.5, 0.32, 1), background 0.16s, box-shadow 0.2s;
+}
+
+.btn.primary {
+  background: linear-gradient(180deg, #7fe3f2, #3dbfd8);
+  color: #04222b;
+  box-shadow: 0 6px 16px rgba(61, 191, 216, 0.28);
+}
+
+.btn.primary:hover {
+  box-shadow: 0 8px 22px rgba(61, 191, 216, 0.42);
+}
+
+.btn.secondary {
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.btn.secondary:hover {
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.btn:active {
+  transform: scale(0.95);
+}
+
+/* ── home: the deck ── */
+
+.deck-card {
+  overflow: hidden;
+}
+
+.deck-body {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  display: flex;
+  gap: 12px;
+  padding: 12px 16px 12px 126px;
+}
+
+.deck-right {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.deck .pills {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-auto-rows: 34px;
+  gap: 8px;
+  align-content: center;
+  padding: 0;
+}
+
+/* the capsules: glass with the service colour bleeding in */
+.pill {
+  height: 34px;
+  border-radius: 999px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.085), rgba(255, 255, 255, 0.02)),
+    color-mix(in srgb, var(--c, #8a919d) 14%, rgba(9, 10, 13, 0.7));
+  border: 1px solid color-mix(in srgb, var(--c, #8a919d) 36%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition:
+    transform 0.24s cubic-bezier(0.2, 1.6, 0.32, 1),
+    box-shadow 0.22s,
+    background 0.2s,
+    border-color 0.2s;
+  animation: popIn 0.44s cubic-bezier(0.2, 1.5, 0.32, 1) both;
+}
+
+.pill:nth-child(2) { animation-delay: 0.05s; }
+.pill:nth-child(3) { animation-delay: 0.1s; }
+.pill:nth-child(4) { animation-delay: 0.15s; }
+
+.pill:hover {
+  transform: translateY(-2px) scale(1.03);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03)),
+    color-mix(in srgb, var(--c, #8a919d) 24%, rgba(9, 10, 13, 0.7));
+  border-color: color-mix(in srgb, var(--c, #8a919d) 72%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 8px 22px color-mix(in srgb, var(--c, #8a919d) 32%, transparent);
+}
+
+.pill:hover .lbl {
+  color: var(--ink);
+}
+
+.pill .mini {
+  margin-left: 8px;
+}
+
+.pill .lbl {
+  font: 600 11.5px var(--font);
+  color: var(--ink-2);
+  transition: color 0.16s;
+}
+
+.pill-badge {
+  top: -4px;
+  right: 4px;
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.5);
+}
+
+/* ── composer and dock, shared by the deck and the chat ── */
+
+.a-composer {
+  padding: 6px 6px 6px 14px;
+  background: rgba(6, 7, 10, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.a-composer:focus-within {
+  border-color: rgba(90, 209, 230, 0.55);
+  background: rgba(10, 14, 18, 0.72);
+  box-shadow: 0 0 0 3px rgba(90, 209, 230, 0.12);
+}
+
+.a-send {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #7fe3f2, #3dbfd8);
+  color: #04222b;
+  box-shadow: 0 4px 14px rgba(61, 191, 216, 0.32);
+  transition: transform 0.18s cubic-bezier(0.2, 1.6, 0.32, 1), box-shadow 0.18s;
+}
+
+.a-send:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(61, 191, 216, 0.45);
+}
+
+.dock {
+  gap: 6px;
+}
+
+.dock-btn {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  color: var(--ink-2);
+  transition:
+    transform 0.22s cubic-bezier(0.2, 1.6, 0.32, 1),
+    background 0.16s,
+    color 0.16s,
+    border-color 0.16s;
+}
+
+.dock-btn:hover {
+  transform: translateY(-2px);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--ink);
+}
+
+.dock-btn:active {
+  transform: scale(0.92);
+}
+
+.a-new {
+  height: 26px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  transition: transform 0.2s cubic-bezier(0.2, 1.6, 0.32, 1), background 0.16s, color 0.16s;
+}
+
+.a-new:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.11);
+  color: var(--ink);
+}
+
+/* ── tools: taller glass tiles, staggered entry ── */
+
+.tools-body {
+  padding: 14px 16px 14px 104px;
+}
+
+.tools-title {
+  font: 600 15px var(--font);
+  letter-spacing: -0.015em;
+}
+
+.tile {
+  height: 66px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition:
+    transform 0.24s cubic-bezier(0.2, 1.6, 0.32, 1),
+    box-shadow 0.2s,
+    background 0.16s,
+    border-color 0.16s;
+  animation: popIn 0.42s cubic-bezier(0.2, 1.5, 0.32, 1) both;
+}
+
+.tile:nth-child(2) { animation-delay: 0.04s; }
+.tile:nth-child(3) { animation-delay: 0.08s; }
+.tile:nth-child(4) { animation-delay: 0.12s; }
+.tile:nth-child(5) { animation-delay: 0.16s; }
+.tile:nth-child(6) { animation-delay: 0.2s; }
+
+.tile:hover {
+  transform: translateY(-3px);
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.38);
+}
+
+.tile-badge {
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.04));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  font-size: 11px;
+}
+
+.tools-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.tools-back {
+  height: 26px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+/* ── the PC screen: glass tiles and a bolder score ── */
+
+.pc-tile {
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition:
+    transform 0.24s cubic-bezier(0.2, 1.6, 0.32, 1),
+    box-shadow 0.2s,
+    background 0.16s,
+    border-color 0.16s;
+}
+
+.pc-tile:hover {
+  transform: translateY(-2px);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+}
+
+.pc-tile .big {
+  font-size: 17px;
+  letter-spacing: -0.01em;
+}
+
+.pc-score {
+  letter-spacing: -0.03em;
+}
+
+.pc-watch {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: transform 0.2s cubic-bezier(0.2, 1.6, 0.32, 1), background 0.16s;
+}
+
+.pc-watch:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* ── full-panel views: the report, the debloat list, the watch ── */
+
+.panel-head .title {
+  font: 600 19px var(--font);
+  letter-spacing: -0.02em;
+}
+
+.panel-head .eyebrow {
+  letter-spacing: 0.14em;
+}
+
+.panel-head .sub {
+  color: var(--dim);
+}
+
+.panel-foot .btn,
+.panel-head .ghost,
+.panel-foot button {
+  border-radius: 12px;
+}
+
+.panel-body,
+.panel-list {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+
+/* rows inside the debloat and report lists gain breathing room and a hover lift */
+.panel-list .row,
+.pkg,
+.tweak-group,
+.game-block {
+  border-radius: 12px;
+}
+
+.panel-list .row:hover,
+.pkg:hover,
+.game-row:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.health-line {
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+/* ── prices, reminders, routines, news: same glass language ── */
+
+.pr {
+  border-radius: 18px;
+}
+
+.pr-go {
+  border-radius: 12px;
+  background: linear-gradient(180deg, #7fe3f2, #3dbfd8);
+  color: #04222b;
+}
+
+.pr-big {
+  letter-spacing: -0.02em;
+}
+
+.whatsnew .title,
+.stack .title {
+  letter-spacing: -0.01em;
+}
+
+/* ── the in-island settings view and the upload card ── */
+
+.drop-card {
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.up-card {
+  border-radius: 20px;
+}
+
+.up-fill {
+  background: linear-gradient(90deg, #3dbfd8, #7fe3f2);
+}
+
+/* ── the compact bar capsules keep their little characters ── */
+
+#mini-grid .mini-grid-cells {
+  filter: drop-shadow(0 0 6px rgba(90, 209, 230, 0.25));
+}

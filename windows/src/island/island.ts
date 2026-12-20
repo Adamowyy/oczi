@@ -930,13 +930,13 @@ export class Island {
   private animateGeometry(shrinking: boolean) {
     const { w, h, r } = this.targetSize();
     if (shrinking) {
-      this.width.curveTowards(w);
-      this.height.curveTowards(h);
-      this.radius.curveTowards(r);
+      this.width.curveTowards(w, 250);
+      this.height.curveTowards(h, 250);
+      this.radius.curveTowards(r, 250);
     } else {
-      this.width.springTo(w);
-      this.height.springTo(h);
-      this.radius.springTo(r);
+      this.width.springTo(w, 0.42, 0.62);
+      this.height.springTo(h, 0.42, 0.62);
+      this.radius.springTo(r, 0.42, 0.62);
     }
     this.ensureRunning();
   }

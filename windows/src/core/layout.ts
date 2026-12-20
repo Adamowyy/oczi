@@ -66,15 +66,15 @@ export const COMPACT_W = 288; // NOTCH_W + 104
 export const EXPANDED_W = 640;
 
 export const ROUNDED_CORNER = 12; // hidden / compact
-export const EXPANDED_CORNER = 20;
+export const EXPANDED_CORNER = 22;
 
 /** Invisible hover strip that wakes the island */
 export const WAKE_STRIP_W = 240;
 export const WAKE_STRIP_H = 6;
 
 export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
-  // the default screen: Oczi avatar on the left, the thread and composer beside it
-  home: { height: 244, botX: 60, botY: 68, botDiameter: 56, agentMode: "none" },
+  // the default screen: Oczi on the left, the capsules, composer and dock beside her
+  home: { height: 252, botX: 74, botY: 126, botDiameter: 70, agentMode: "none" },
   overview: { height: 268, botX: 58, botY: 134, botDiameter: 58, agentMode: "none" },
   // the chat shares the home geometry, only the height follows the conversation
   prompt: { height: 244, botX: 60, botY: 68, botDiameter: 56, agentMode: "none" },
@@ -136,7 +136,7 @@ export function islandSize(
       return { w: COMPACT_W, h: NOTCH_H };
     case "expanded": {
       const wanted =
-        view === "prompt" || view === "home" ? chatPromptHeight(chatCount) : VIEW_LAYOUTS[view].height;
+        view === "prompt" ? chatPromptHeight(chatCount) : VIEW_LAYOUTS[view].height;
       // scaling can make the card taller than the screen, so the height is capped
       const room = Math.max(200, window.innerHeight - 20);
       const width = Math.max(340, Math.min(EXPANDED_W, window.innerWidth - 16));
