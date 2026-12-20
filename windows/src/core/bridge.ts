@@ -62,6 +62,12 @@ export interface DebloatRemoved {
   at: number;
 }
 
+/** Memory integrity and hardware virtualization as Windows has them now */
+export interface SecurityState {
+  integrity: boolean;
+  virtualization: boolean;
+}
+
 /** Game Bar and capture switches read from Windows; policy is null when unset */
 export interface GameBarState {
   installed: boolean;
@@ -179,6 +185,9 @@ export const Bridge = {
   gamebarUninstall: () => callOrThrow<GameBarState>("gamebar_uninstall"),
 
   tweaksList: () => callOrThrow<TweakState[]>("tweaks_list"),
+
+  /** Memory integrity and virtualization as Windows has them now */
+  securityStatus: () => callOrThrow<SecurityState>("security_status"),
 
   /** One switch, both directions; the answer is the whole table re-read. */
   tweakSet: (id: string, on: boolean) => callOrThrow<TweakState[]>("tweak_set", { id, on }),

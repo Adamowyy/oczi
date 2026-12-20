@@ -1316,6 +1316,8 @@ async function loadDebloat() {
     gameBusy: null,
     gameNote: previous?.gameNote ?? null,
     tweaks: previous?.tweaks ?? null,
+    security: previous?.security ?? null,
+    securityInfo: null,
     tweakBusy: null,
     tweakNote: previous?.tweakNote ?? null,
     changes: previous?.changes ?? [],
@@ -1363,6 +1365,9 @@ async function loadDebloat() {
   void Bridge.tweaksHistory()
     .then((changes) => patch({ changes: changes ?? [] }))
     .catch(() => {});
+  void Bridge.securityStatus()
+    .then((security) => patch({ security }))
+    .catch(() => patch({ security: null }));
   void Bridge.startupList()
     .then((startup) => patch({ startup }))
     .catch(() => {});
@@ -1501,6 +1506,122 @@ async function gameAction(
   }
   d.gameBusy = null;
   State.notify();
+}
+
+// Two facts this app only reads: what Windows has on, and how to turn it off itself
+const SECURITY_INFO: Record<
+  "integrity" | "virtualization",
+  { name: TextKey; what: TextKey; impact: TextKey; how: TextKey }
+> = {
+  integrity: {
+    name: "sec.integrity",
+    what: "sec.integrityWhat",
+    impact: "sec.integrityImpact",
+    how: "sec.integrityHow",
+  },
+  virtualization: {
+    name: "sec.virtualization",
+    what: "sec.virtualizationWhat",
+    impact: "sec.virtualizationImpact",
+    how: "sec.virtualizationHow",
+  },
+};
+
+function openSecurityInfo(id: "integrity" | "virtualization") {
+  const d = State.debloat;
+  if (!d) return;
+  d.securityInfo = id;
+  void Bridge.log(`debloat security info: ${id}`);
+  State.notify();
+}
+
+function closeSecurityInfo() {
+  const d = State.debloat;
+  if (!d || d.securityInfo === null) return;
+  d.securityInfo = null;
+  State.notify();
+}
+
+function securityBlock(d: DebloatState): HTMLElement {
+  const block = h(
+    "div",
+    { class: "game-block" },
+    h("div", { class: "game-eyebrow", text: t("sec.title") }),
+  );
+  const s = d.security;
+  if (!s) {
+    block.append(h("div", { class: "game-note", text: t("debloat.loading") }));
+    return block;
+  }
+  const row = (id: "integrity" | "virtualization", on: boolean) =>
+    h(
+      "div",
+      { class: "game-row" },
+      h("span", { class: "game-name" }, h("strong", { text: t(SECURITY_INFO[id].name) })),
+      h("span", {
+        class: on ? "game-pill ok" : "game-pill off",
+        text: t(on ? "sec.on" : "sec.off"),
+      }),
+      h("button", {
+        class: "sweep-more",
+        text: t("sec.more"),
+        onclick: () => openSecurityInfo(id),
+      }),
+    );
+  block.append(row("integrity", s.integrity), row("virtualization", s.virtualization));
+  return block;
+}
+
+function securitySheet(d: DebloatState): HTMLElement | null {
+  const id = d.securityInfo;
+  if (!id || !d.security) return null;
+  const info = SECURITY_INFO[id];
+  const on = id === "integrity" ? d.security.integrity : d.security.virtualization;
+  const section = (label: TextKey, key: TextKey) =>
+    h(
+      "div",
+      { class: "sec-section" },
+      h("div", { class: "sec-label", text: t(label) }),
+      h("p", { class: "sec-text", text: t(key) }),
+    );
+  const steps = h(
+    "ol",
+    { class: "sec-steps" },
+    ...t(info.how)
+      .split("\n")
+      .map((step) => h("li", { text: step })),
+  );
+  return h(
+    "div",
+    { class: "sec-sheet", onclick: (e: Event) => e.stopPropagation() },
+    h(
+      "div",
+      { class: "sec-sheet-head" },
+      h(
+        "span",
+        { class: "sec-sheet-title" },
+        h("strong", { text: t(info.name) }),
+        h("span", {
+          class: on ? "game-pill ok" : "game-pill off",
+          text: t(on ? "sec.on" : "sec.off"),
+        }),
+      ),
+      h("button", {
+        class: "sec-close",
+        text: "×",
+        title: t("sec.close"),
+        onclick: () => closeSecurityInfo(),
+      }),
+    ),
+    section("sec.what", info.what),
+    section("sec.impact", info.impact),
+    h(
+      "div",
+      { class: "sec-section" },
+      h("div", { class: "sec-label", text: t("sec.how") }),
+      steps,
+    ),
+  );
 }
 
 // One table in Rust, three groups here: a new setting is one row and two strings
@@ -2203,10 +2324,12 @@ function buildDebloat(actions: ViewActions): ViewHost {
   const head = h("div", { class: "panel-head" });
   const scroll = h("div", { class: "panel-body" });
   const foot = h("div", { class: "panel-foot" });
+  const dialog = h("div", { class: "sec-modal" });
   const el = h(
     "div",
     { class: "view" },
     card(null, h("div", { class: "panel-view" }, head, scroll, foot)),
+    dialog,
   );
   let key = "";
   let asked = false;
@@ -2225,6 +2348,8 @@ function buildDebloat(actions: ViewActions): ViewHost {
             d.tab,
             d.game ? `${d.game.installed}:${d.game.capture}:${d.game.needsAdmin}:${d.gameBusy}:${d.gameNote?.text}` : "none",
             d.tweaks ? d.tweaks.map((tweak) => `${tweak.id}:${tweak.on}:${tweak.needsAdmin}`).join(",") : "none",
+            d.security ? `${d.security.integrity}:${d.security.virtualization}` : "none",
+            d.securityInfo ?? "none",
             d.tweakBusy,
             d.tweakNote?.text,
             d.changes.length,
@@ -2250,6 +2375,10 @@ function buildDebloat(actions: ViewActions): ViewHost {
       clear(head);
       clear(scroll);
       clear(foot);
+      clear(dialog);
+      const sheet = d ? securitySheet(d) : null;
+      dialog.className = sheet ? "sec-modal on" : "sec-modal";
+      if (sheet) dialog.append(sheet);
 
       head.append(
         h(
@@ -2311,7 +2440,7 @@ function buildDebloat(actions: ViewActions): ViewHost {
 
       // The extra settings nobody removes and many people turn off
       if (d.tab === "tweaks") {
-        scroll.append(gameBlock(d), tweaksBlock(d));
+        scroll.append(gameBlock(d), securityBlock(d), tweaksBlock(d));
         return;
       }
 

@@ -221,6 +221,10 @@ export interface DebloatState {
   gameNote: { text: string; bad?: boolean } | null;
   /** Windows settings table, read with the list; null until it lands */
   tweaks: TweakState[] | null;
+  /** Memory integrity and virtualization, read with the settings */
+  security: SecurityState | null;
+  /** Which security info panel is open */
+  securityInfo: "integrity" | "virtualization" | null;
   tweakBusy: string | null;
   tweakNote: { text: string; bad?: boolean } | null;
   /** Changes this app made, newest first: the undo stack */
@@ -243,6 +247,12 @@ export interface DebloatState {
   sweepPicked: string[] | null;
   /** Category ids whose "what it removes" line is open */
   sweepOpen: string[];
+}
+
+/** Memory integrity and hardware virtualization as Windows reports them */
+export interface SecurityState {
+  integrity: boolean;
+  virtualization: boolean;
 }
 
 /** Game Bar as Windows reports it; policy is null when nobody set one */

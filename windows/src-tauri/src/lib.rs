@@ -22,6 +22,7 @@ mod registry;
 mod reminders;
 mod routines;
 mod secrets;
+mod security;
 mod settings;
 mod shell;
 mod snip;
@@ -1147,6 +1148,12 @@ async fn gamebar_uninstall() -> Result<gamebar::GameBar, String> {
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
+/// Memory integrity and hardware virtualization as Windows has them now
+#[tauri::command]
+fn security_status() -> security::Security {
+    security::status()
+}
+
 // ── The tweaks tab ────────────────────────────────────────────────────────────
 // One table of thirteen values, and every command answers with the table re-read
 
@@ -1507,6 +1514,12 @@ pub fn run() {
         return;
     }
 
+    // Memory integrity and virtualization without a window
+    if std::env::args().any(|arg| arg == "--security") {
+        println!("{}", security::describe(&security::status()));
+        return;
+    }
+
     // --health prints what the tool hands the model; --watch 15 samples for fifteen minutes
     if let Some(at) = std::env::args().position(|arg| arg == "--watch") {
         let minutes = std::env::args()
@@ -1637,6 +1650,7 @@ pub fn run() {
             gamebar_policy_elevated,
             gamebar_install,
             gamebar_uninstall,
+            security_status,
             startup_list,
             startup_set,
             clean_scan,
