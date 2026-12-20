@@ -73,9 +73,11 @@ export const WAKE_STRIP_W = 240;
 export const WAKE_STRIP_H = 6;
 
 export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
-  // the default screen: Oczi full size, chat next to it
-  home: { height: 216, botX: 78, botY: null, botDiameter: 64, agentMode: "none" },
-  overview: { height: 228, botX: 68, botY: null, botDiameter: 58, agentMode: "pills" },
+  // the default screen: Oczi avatar on the left, the thread and composer beside it
+  home: { height: 244, botX: 60, botY: 68, botDiameter: 56, agentMode: "none" },
+  overview: { height: 268, botX: 58, botY: 134, botDiameter: 58, agentMode: "none" },
+  // the chat shares the home geometry, only the height follows the conversation
+  prompt: { height: 244, botX: 60, botY: 68, botDiameter: 56, agentMode: "none" },
   empty: { height: 160, botX: 70, botY: null, botDiameter: 62, agentMode: "none" },
   confused: { height: 160, botX: 76, botY: null, botDiameter: 66, agentMode: "column" },
   upload: { height: 176, botX: 140, botY: 104, botDiameter: 62, agentMode: "column" },
@@ -83,7 +85,6 @@ export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
   uploading: { height: 176, botX: 46, botY: 103, botDiameter: 20, agentMode: "none" },
   choose: { height: 176, botX: 60, botY: 101, botDiameter: 52, agentMode: "column" },
   mail: { height: 240, botX: 56, botY: null, botDiameter: 46, agentMode: "column" },
-  prompt: { height: 160, botX: 52, botY: null, botDiameter: 44, agentMode: "column" },
   searching: { height: 160, botX: 52, botY: null, botDiameter: 44, agentMode: "column" },
   result: { height: 160, botX: 52, botY: null, botDiameter: 44, agentMode: "column" },
   note: { height: 160, botX: 60, botY: null, botDiameter: 50, agentMode: "column" },
@@ -119,7 +120,7 @@ export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
 
 /** Chat view grows with the conversation */
 export function chatPromptHeight(messageCount: number): number {
-  return Math.min(300, 240 + messageCount * 40);
+  return Math.min(312, 244 + messageCount * 40);
 }
 
 export function islandSize(
@@ -134,7 +135,8 @@ export function islandSize(
     case "compact":
       return { w: COMPACT_W, h: NOTCH_H };
     case "expanded": {
-      const wanted = view === "prompt" ? chatPromptHeight(chatCount) : VIEW_LAYOUTS[view].height;
+      const wanted =
+        view === "prompt" || view === "home" ? chatPromptHeight(chatCount) : VIEW_LAYOUTS[view].height;
       // scaling can make the card taller than the screen, so the height is capped
       const room = Math.max(200, window.innerHeight - 20);
       const width = Math.max(340, Math.min(EXPANDED_W, window.innerWidth - 16));

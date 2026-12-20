@@ -374,6 +374,9 @@ export const ROUTINE_VIEWS: ReadonlySet<IslandViewName> = new Set(["routine", "r
 
 /** Views that draw over the whole island and hide the header */
 export const HEADERLESS_VIEWS: ReadonlySet<IslandViewName> = new Set([
+  "home",
+  "prompt",
+  "overview",
   "routine",
   "routineFull",
   "routineAsk",

@@ -289,3 +289,63 @@ select option {
   background: rgba(245, 165, 36, 0.13);
   color: var(--warn-text);
 }
+
+/* ── Layout: a sticky nav rail beside one column of sections ─────────────── */
+
+.set-top {
+  display: flex;
+  align-items: baseline;
+}
+
+.set-shell {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.set-nav {
+  position: sticky;
+  top: 20px;
+  flex: 0 0 132px;
+  width: 132px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.set-link {
+  text-align: left;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--dim);
+  font: 500 12.5px var(--font);
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+
+.set-link:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink);
+}
+
+.set-link.on {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.set-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.set-main section {
+  scroll-margin-top: 24px;
+}
+
+.set-privacy {
+  padding-top: 4px;
+}

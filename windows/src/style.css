@@ -3458,3 +3458,328 @@ html.asleep *::after {
   background: #7c7ff5;
   border-color: #7c7ff5;
 }
+
+/* ── 0.6 assistant: one thread, one composer, a quiet dock ─────────────────── */
+
+.assistant-card {
+  overflow: hidden;
+}
+
+.assistant-body {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px 10px 108px;
+}
+
+.a-top {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.a-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dim);
+  font: 500 11px var(--font);
+  cursor: default;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+
+.a-new:hover {
+  background: rgba(255, 255, 255, 0.11);
+  color: var(--ink);
+}
+
+.a-thread {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.a-hints {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+  padding: 0 12px;
+  font: 400 13px var(--font);
+  color: var(--dim-2);
+}
+
+.a-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  transition: border-color var(--dur-fast), background var(--dur-fast);
+}
+
+.a-composer:focus-within {
+  border-color: rgba(90, 209, 230, 0.45);
+  background: var(--surface-3);
+}
+
+.a-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 400 13px var(--font);
+  outline: none;
+  cursor: text;
+}
+
+.a-input::placeholder {
+  color: var(--dim-3);
+}
+
+.a-send {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--bg);
+  display: grid;
+  place-items: center;
+  cursor: default;
+  transition: transform var(--dur-fast) ease-out, background var(--dur-fast);
+}
+
+.a-send:hover {
+  background: #7adff0;
+}
+
+.a-send:active {
+  transform: scale(0.94);
+}
+
+.dock {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dock-gap {
+  flex: 1 1 auto;
+}
+
+.dock-btn {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--dim-2);
+  cursor: default;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+
+.dock-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+}
+
+/* ── 0.6 tools: tiles, and one tool's own card behind a tile ───────────────── */
+
+.tools-card {
+  overflow: hidden;
+}
+
+.tools-body {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px 14px 104px;
+}
+
+.tools-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tools-title {
+  font: 600 14px var(--font);
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.tools-close {
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dim-2);
+  cursor: default;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+
+.tools-close:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--ink);
+}
+
+.tools-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tools-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  align-content: start;
+  scrollbar-width: thin;
+}
+
+.tools-empty {
+  font: 400 12.5px var(--font);
+  color: var(--dim-2);
+}
+
+.tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 62px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--ink);
+  text-align: left;
+  cursor: default;
+  transition: background var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast) ease-out;
+}
+
+.tile:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.tile:active {
+  transform: scale(0.98);
+}
+
+.tile-badge {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+  font: 600 10.5px var(--font);
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+}
+
+.tile-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tile-name {
+  font: 600 12px var(--font);
+  color: var(--ink);
+}
+
+.tile-sub {
+  font: 400 10.5px var(--font);
+  color: var(--dim-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tile-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dim-4);
+  flex: 0 0 6px;
+}
+
+.tile-dot.ok {
+  background: var(--ok);
+}
+
+.tile-dot.bad {
+  background: var(--danger);
+}
+
+.tools-back {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dim);
+  font: 500 11px var(--font);
+  cursor: default;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+
+.tools-back:hover {
+  background: rgba(255, 255, 255, 0.11);
+  color: var(--ink);
+}
+
+.tools-detail {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* the integration card carries the mascot inset of the old layout; the avatar is already here */
+.tools-detail .int-card {
+  padding: 10px 4px;
+  justify-content: flex-start;
+}

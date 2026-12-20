@@ -11,6 +11,7 @@ export const LANGUAGES: { tag: Lang; label: string }[] = [
 const EN = {
   // Settings window
   "set.title": "Oczi — Settings",
+  "set.tabChat": "Chat",
   "set.deepseek": "DeepSeek",
   "set.keyStored": "Key saved in the Windows Credential Manager.",
   "set.keyMissing": "No key yet — the chat needs one.",
@@ -426,6 +427,10 @@ const EN = {
   "tab.home": "Home",
   "tab.ask": "Ask",
   "tab.add": "Add a file",
+  "tools.title": "Tools",
+  "tools.close": "Back to the chat",
+  "tools.empty": "Nothing switched on yet. Pick a tool in Settings.",
+  "tools.ready": "Ready",
   "set.general": "General",
   "set.autoCloseChip": "Auto-close · {}s",
   "set.language": "Language",
@@ -628,6 +633,7 @@ export type TextKey = keyof typeof EN;
 
 const PL: Record<TextKey, string> = {
   "set.title": "Oczi — Ustawienia",
+  "set.tabChat": "Czat",
   "set.deepseek": "DeepSeek",
   "set.keyStored": "Klucz zapisany w menedżerze poświadczeń Windows.",
   "set.keyMissing": "Brak klucza — czat go potrzebuje.",
@@ -1042,6 +1048,10 @@ const PL: Record<TextKey, string> = {
   "tab.home": "Główna",
   "tab.ask": "Pytaj",
   "tab.add": "Dodaj plik",
+  "tools.title": "Narzędzia",
+  "tools.close": "Wróć do czatu",
+  "tools.empty": "Nic jeszcze nie włączone. Wybierz narzędzie w Ustawieniach.",
+  "tools.ready": "Gotowe",
   "set.general": "Ogólne",
   "set.autoCloseChip": "Auto-zamykanie · {}s",
   "set.language": "Język",

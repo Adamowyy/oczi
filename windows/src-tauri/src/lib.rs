@@ -898,8 +898,8 @@ fn ensure_settings_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     match WebviewWindowBuilder::new(app, "settings", settings_page_url(app))
         .additional_browser_args(BROWSER_ARGS)
         .title(settings_title(&language))
-        .inner_size(560.0, 680.0)
-        .min_inner_size(460.0, 480.0)
+        .inner_size(760.0, 720.0)
+        .min_inner_size(560.0, 480.0)
         .resizable(true)
         // Built hidden and unfocused so nothing takes the keyboard from the user
         .focused(false)

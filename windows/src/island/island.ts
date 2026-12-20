@@ -241,7 +241,13 @@ export class Island {
     this.header = buildHeader(actions);
     this.views = buildViews(actions, () => this.animateGeometry(false));
     this.viewsEl = h("div", { id: "views" });
-    for (const v of this.views.values()) this.viewsEl.append(v.el);
+    // home and prompt share one host, so each element is appended once
+    const mounted = new Set<HTMLElement>();
+    for (const v of this.views.values()) {
+      if (mounted.has(v.el)) continue;
+      mounted.add(v.el);
+      this.viewsEl.append(v.el);
+    }
     this.contentEl = h("div", { id: "content" }, this.header.el, this.viewsEl);
 
     // The sequence draws card, bar and its own Oczi under the header
@@ -1653,6 +1659,8 @@ export class Island {
 
     this.header.sync();
     for (const [name, view] of this.views) {
+      // an alias of the active view shares its element and must not toggle it off
+      if (name !== State.view && this.views.get(State.view) === view) continue;
       const on = name === State.view;
       view.el.classList.toggle("on", on);
       if (on) view.sync();
@@ -1660,7 +1668,7 @@ export class Island {
 
     // The chat is the only view with a text field, so the only one that takes focus
     if (this.lastSyncedView !== State.view) {
-      const wasChat = this.lastSyncedView === "prompt";
+      const wasChat = this.lastSyncedView === "prompt" || this.lastSyncedView === "home";
       this.lastSyncedView = State.view;
       if (State.view === "prompt") {
         this.takeKeyboardFocus();

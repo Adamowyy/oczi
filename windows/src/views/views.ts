@@ -18,7 +18,6 @@ import {
 import { washRGBA, type IslandViewName, type Wash } from "../core/layout";
 import { t, type TextKey } from "../core/i18n";
 import { chatKeyFor, chatLabel } from "../core/providers";
-import { createMiniBot, pruneMiniBots } from "../bot/minibots";
 import { buildPrompt, bubble } from "./chat";
 import { buildChoose, buildUpload, buildUploading } from "./upload";
 import { renderIntegrationCard, type IntegrationCardHooks } from "./integrations";
@@ -76,13 +75,10 @@ function btn(
   );
 }
 
-// ── Header ────────────────────────────────────────────────────────────────────
+// ── Header: one way back home and the gear, nothing else ───────────────────────
 
 export function buildHeader(actions: ViewActions): ViewHost {
-  const tabHome = h("button", { class: "tab", title: t("tab.home"), onclick: () => go("home") }, svg(ICONS.house, 13));
-  const tabChat = h("button", { class: "tab", title: t("tab.ask"), onclick: () => go("prompt") }, svg(ICONS.bubble, 13));
-  const tabDrop = h("button", { class: "tab", title: t("tab.add"), onclick: () => go("upload") }, svg(ICONS.plus, 13));
-
+  const homeBtn = h("button", { class: "tab", title: t("tab.home"), onclick: () => go("home") }, svg(ICONS.house, 13));
   const gearBtn = h("button", { title: t("int.tip"), onclick: () => go("settings") }, svg(ICONS.gear, 14));
 
   function go(v: IslandViewName) {
@@ -93,7 +89,7 @@ export function buildHeader(actions: ViewActions): ViewHost {
   const el = h(
     "div",
     { id: "header" },
-    h("div", { class: "tabs" }, tabHome, tabChat, tabDrop),
+    h("div", { class: "tabs" }, homeBtn),
     h("div", { class: "header-actions" }, gearBtn),
   );
 
@@ -101,233 +97,175 @@ export function buildHeader(actions: ViewActions): ViewHost {
     el,
     sync() {
       const v = State.view;
-      tabHome.classList.toggle("on", v === "home" || v === "empty");
-      tabChat.classList.toggle("on", v === "prompt");
-      tabDrop.classList.toggle("on", v === "upload");
+      homeBtn.classList.toggle("on", v === "home");
       gearBtn.classList.toggle("on", v === "settings");
       clear(gearBtn);
       gearBtn.append(svg(v === "settings" ? ICONS.gearFill : ICONS.gear, 14));
       el.style.opacity = v === "confused" ? "0" : "1";
-      // A routine report is a notice: the tabs and gear are hidden and take no room
       el.style.display = HEADERLESS_VIEWS.has(v) ? "none" : "";
     },
   };
 }
 
-// ── Home ──────────────────────────────────────────────────────────────────────
+// ── Tools: a grid of tiles; a tile opens the tool's own card ──────────────────
 
-/** Wipes the conversation on both sides of the IPC, so the model forgets it too. */
-function clearSession(actions: ViewActions) {
-  State.chatHistory = [];
-  State.snip = null;
-  State.droppedFile = null;
-  State.chatLastActivity = Date.now();
-  void Bridge.chatReset();
-  actions.blip();
-  State.notify();
-}
-
-function buildChatBar(actions: ViewActions): { el: HTMLElement; sync(): void } {
-  // The eye works on the screen, so it must not open the chat
-  const eye = h("button", { class: "snip-btn", title: t("chat.snipTip") }, svg(ICONS.eye, 13));
-  eye.addEventListener("mousedown", (e) => {
-    e.stopPropagation();
-    actions.snip();
-  });
-  // The pills card has one line for the bar, so the plus stands alone here
-  const fresh = h(
+function buildOverview(actions: ViewActions): ViewHost {
+  const grid = h("div", { class: "tools-grid" });
+  const empty = h("div", { class: "tools-empty", text: t("tools.empty") });
+  const detail = h("div", { class: "tools-detail" });
+  const back = h(
     "button",
-    { class: "new-chat-btn bare", title: t("chat.newTip") },
-    svg(ICONS.plus, 11),
+    { class: "tools-back", title: t("tools.title"), onclick: () => {
+      detailOpen = false;
+      detailKey = "";
+      State.notify();
+    } },
+    svg(ICONS.chevronLeft, 11),
+    h("span", { text: t("tools.title") }),
   );
-  fresh.addEventListener("mousedown", (e) => {
-    e.stopPropagation();
-    clearSession(actions);
-  });
-
-  const bar = h(
-    "div",
-    { class: "chat-bar home-bar", title: t("chat.openBar") },
-    fresh,
-    eye,
-    h("div", { class: "home-hint", text: t("chat.placeholder") }),
-    h("button", { class: "send-btn" }, svg(ICONS.arrowUp, 11)),
+  const close = h(
+    "button",
+    { class: "tools-close", title: t("tools.close"), onclick: () => actions.setView("home") },
+    svg(ICONS.xmark, 10),
   );
-  bar.addEventListener("mousedown", () => {
-    actions.blip();
-    actions.setView("prompt");
-  });
+  const title = h("span", { class: "tools-title", text: t("tools.title") });
 
-  return {
-    el: bar,
-    sync() {
-      // The new-chat button only means something once there is a conversation
-      const hasSession =
-        State.chatHistory.length > 0 || State.snip != null || State.droppedFile != null;
-      fresh.style.display = hasSession ? "" : "none";
-    },
-  };
-}
-
-/** Home: Oczi, the pills above the bar, and the bar as a doorway to the chat */
-function buildHome(actions: ViewActions): ViewHost {
-  const pills = h("div", { class: "pills" });
-  const chatBar = buildChatBar(actions);
-
-  const shortcuts = h("div", { class: "home-shortcuts" }, h("span", {}));
+  const listPane = h("div", { class: "tools-pane" }, grid, empty);
+  const detailPane = h("div", { class: "tools-pane" }, back, detail);
 
   const el = h(
     "div",
-    { class: "view home" },
-    h("div", { class: "card wash home-card" },
-      h("div", { class: "home-body" },
-        // Empty on purpose, Oczi is drawn here by the canvas
-        h("div", { class: "home-left" }),
-        h("div", { class: "home-right" }, pills, shortcuts, chatBar.el),
+    { class: "view tools" },
+    h(
+      "div",
+      { class: "card tools-card" },
+      h(
+        "div",
+        { class: "tools-body" },
+        h("div", { class: "tools-head" }, title, close),
+        listPane,
+        detailPane,
       ),
     ),
   );
-  (el.querySelector(".card") as HTMLElement).style.setProperty("--wash", "var(--accent-soft)");
 
-  let pillKey = "";
-  return {
-    el,
-    sync() {
-      chatBar.sync();
-
-      // The chord is a setting, so it is read every frame
-      const hint = t("chat.snipHint", State.settings.snipHotkey);
-      if (shortcuts.textContent !== hint) shortcuts.textContent = hint;
-
-      const key = State.tasks.map((t) => `${t.id}:${t.pillBadge ?? ""}`).join("|");
-      if (key !== pillKey) {
-        pillKey = key;
-        clear(pills);
-        for (const t of State.tasks.slice(0, 4)) pills.append(buildPill(t, actions));
-        pruneMiniBots();
-      }
-    },
-  };
-}
-
-// ── Overview ──────────────────────────────────────────────────────────────────
-
-function buildOverview(actions: ViewActions): ViewHost {
-  const leftBody = h("div", { class: "left-body" });
-  const jump = h(
-    "button",
-    { class: "icon-btn jump", title: t("int.tipOpen"), onclick: () => actions.openTarget() },
-    svg(ICONS.arrowUpRight, 8),
-  );
-  const left = card(null, leftBody, jump);
-  const pills = h("div", { class: "pills" });
-  const chatBar = buildChatBar(actions);
-  const right = card(null, pills, chatBar.el);
-
-  const el = h("div", { class: "view overview" },
-    h("div", { class: "left" }, left),
-    // with-bar sits on the column so the pills grid gives up height for the field
-    h("div", { class: "right with-bar" }, right),
-  );
-
-  let pillIds = "";
   let detailOpen = false;
-  let lastFocus: string | null = null;
-  let cardKey = "";
+  let detailKey = "";
+  let tileKey = "";
 
   const hooks: IntegrationCardHooks = {
     get detailOpen() {
-      return detailOpen;
+      return true;
     },
     openDetail() {
-      detailOpen = true;
-      cardKey = "";
       State.notify();
     },
     closeDetail() {
       detailOpen = false;
-      cardKey = "";
+      detailKey = "";
       State.notify();
     },
     openSettings: () => actions.openSettingsWindow(),
   };
 
+  function buildTile(task: AgentTask): HTMLElement {
+    const info = State.integrations[task.id];
+    const running = task.state === "working";
+    const failed = task.pillBadge === "error" || !!info?.error;
+    const configured = info?.configured ?? false;
+    const sub = running
+      ? task.steps[task.stepIndex] ?? ""
+      : failed
+        ? t("int.failed")
+        : configured
+          ? t("tools.ready")
+          : t("int.missingKey");
+    const mono = task.name.length <= 2 ? task.name : task.name.slice(0, 1);
+    return h(
+      "button",
+      {
+        class: "tile",
+        onclick: () => {
+          actions.blip();
+          actions.setFocus(task.id);
+          if (task.id === "integration_prices") {
+            actions.holdOpen(0);
+            actions.setView("prices");
+            return;
+          }
+          // The PC tile opens its own screen, not the detail card
+          if (task.id === "integration_pc") {
+            actions.setView("pc");
+            return;
+          }
+          detailOpen = true;
+          detailKey = "";
+          State.notify();
+        },
+      },
+      h("span", { class: "tile-badge", text: mono }),
+      h(
+        "span",
+        { class: "tile-text" },
+        h("span", { class: "tile-name", text: task.name }),
+        h("span", { class: "tile-sub", text: sub }),
+      ),
+      h("i", { class: failed ? "tile-dot bad" : configured ? "tile-dot ok" : "tile-dot" }),
+    );
+  }
+
   return {
     el,
     sync() {
-      const task = State.focusTask;
-      if (task?.id !== lastFocus) {
-        lastFocus = task?.id ?? null;
-        detailOpen = false;
-        cardKey = "";
-      }
+      listPane.style.display = detailOpen ? "none" : "";
+      detailPane.style.display = detailOpen ? "" : "none";
 
-      if (task) {
-        const info = State.integrations[task.id];
-        const key = [
-          task.id, detailOpen, task.state, task.steps.join("|"),
-          info?.loaded, info?.error, info?.configured,
-          JSON.stringify(info?.data ?? {}),
-        ].join("~");
-        if (key !== cardKey) {
-          cardKey = key;
-          clear(leftBody);
-          leftBody.append(renderIntegrationCard(task, hooks));
+      if (detailOpen) {
+        const task = State.focusTask;
+        if (task) {
+          const info = State.integrations[task.id];
+          const key = [
+            task.id,
+            task.state,
+            task.steps.join("|"),
+            info?.loaded,
+            info?.error,
+            info?.configured,
+            JSON.stringify(info?.data ?? {}),
+          ].join("~");
+          if (key !== detailKey) {
+            detailKey = key;
+            clear(detail);
+            detail.append(renderIntegrationCard(task, hooks));
+          }
+        } else if (detailKey !== "") {
+          detailKey = "";
+          clear(detail);
         }
+        return;
       }
 
-      // The player and the machine have nothing to open, so no open button
-      const opensSomething = task != null && !["integration_music", "integration_pc"].includes(task.id);
-      jump.style.display = detailOpen || !opensSomething ? "none" : "";
-
-      chatBar.sync();
-
-      const others = State.otherTasks.slice(0, 4);
-      const pillKey = others.map((t) => `${t.id}:${t.pillBadge ?? ""}`).join("|");
-      if (pillKey !== pillIds) {
-        pillIds = pillKey;
-        clear(pills);
-        for (const t of others) pills.append(buildPill(t, actions));
-        pruneMiniBots();
+      const tasks = State.tasks;
+      empty.style.display = tasks.length === 0 ? "" : "none";
+      const key = tasks
+        .map((t) =>
+          [
+            t.id,
+            t.state,
+            t.steps[t.stepIndex] ?? "",
+            t.pillBadge ?? "",
+            State.integrations[t.id]?.configured,
+            State.integrations[t.id]?.error,
+          ].join(":"),
+        )
+        .join("|");
+      if (key !== tileKey) {
+        tileKey = key;
+        clear(grid);
+        for (const t of tasks) grid.append(buildTile(t));
       }
     },
   };
-}
-
-function buildPill(task: AgentTask, actions: ViewActions): HTMLElement {
-  const canvas = createMiniBot(task, 24);
-  const pill = h(
-    "div",
-    {
-      class: "pill",
-      // A pill is the doorway to the overview, but a price needs a title typed in
-      onclick: () => {
-        actions.setFocus(task.id);
-        if (task.id === "integration_prices") {
-          actions.holdOpen(0);
-          actions.setView("prices");
-          return;
-        }
-        // The PC pill opens its own screen, not the overview
-        if (task.id === "integration_pc") {
-          actions.setView("pc");
-          return;
-        }
-        actions.setView("overview");
-      },
-    },
-    canvas,
-    h("span", { class: "lbl", text: task.name }),
-  );
-
-  if (task.pillBadge) {
-    const colors = { finished: "#2BB673", error: "#E5484D" } as const;
-    const icons = { finished: ICONS.check, error: ICONS.xmark } as const;
-    const inner = h("i", { style: `background:${colors[task.pillBadge]}` }, svg(icons[task.pillBadge], 6, { stroke: task.pillBadge === "finished" ? 3 : 0 }));
-    const badge = h("div", { class: "pill-badge" }, inner);
-    pill.append(badge);
-  }
-  return pill;
 }
 
 // ── Empty ─────────────────────────────────────────────────────────────────────
@@ -3005,7 +2943,9 @@ export function buildViews(
   onChatHeightChange: () => void,
 ): Map<IslandViewName, ViewHost> {
   const map = new Map<IslandViewName, ViewHost>();
-  map.set("home", buildHome(actions));
+  // the idle screen and an open conversation are one surface, so they share a builder
+  const assistant = buildPrompt(actions, onChatHeightChange);
+  map.set("home", assistant);
   map.set("overview", buildOverview(actions));
   map.set("empty", buildEmpty(actions));
   map.set("confused", buildConfused());
@@ -3017,7 +2957,7 @@ export function buildViews(
   map.set("routineAsk", buildRoutineAsk(actions));
   map.set("whatsnew", buildWhatsNew(actions));
   map.set("settings", buildSettings(actions));
-  map.set("prompt", buildPrompt(actions, onChatHeightChange));
+  map.set("prompt", assistant);
   map.set("upload", buildUpload());
   map.set("uploading", buildUploading());
   map.set("choose", buildChoose(actions));

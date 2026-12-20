@@ -683,15 +683,47 @@ async function main() {
   clear(root);
   internetSection = webSection(present);
   syncInternetSection();
+  const sections: { id: string; label: string; el: HTMLElement }[] = [
+    { id: "set-chat", label: t("set.tabChat"), el: apiSection(present) },
+    { id: "set-internet", label: t("set.internet"), el: internetSection },
+    { id: "set-terminal", label: t("set.terminal"), el: terminalSection() },
+    { id: "set-integrations", label: t("set.integrations"), el: integrationsSection(present) },
+    { id: "set-general", label: t("set.general"), el: generalSection() },
+  ];
+  const nav = h("nav", { class: "set-nav" });
+  const links: HTMLElement[] = [];
+  const mainCol = h("div", { class: "set-main" });
+  for (const s of sections) {
+    s.el.id = s.id;
+    const link = h("button", {
+      class: "set-link",
+      text: s.label,
+      onclick: () => s.el.scrollIntoView({ behavior: "smooth", block: "start" }),
+    });
+    links.push(link);
+    nav.append(link);
+    mainCol.append(s.el);
+  }
+  // the link for the section nearest the top stays lit while the page scrolls
+  const lightNav = () => {
+    const at = window.scrollY + 96;
+    let active = 0;
+    sections.forEach((s, i) => {
+      if (s.el.offsetTop <= at) active = i;
+    });
+    links.forEach((l, i) => l.classList.toggle("on", i === active));
+  };
+  window.addEventListener("scroll", lightNav, { passive: true });
   root.append(
-    h("h1", {}, h("span", { text: "Oczi" }), h("span", { class: "version", text: version })),
-    apiSection(present),
-    internetSection,
-    terminalSection(),
-    integrationsSection(present),
-    generalSection(),
-    h("div", { class: "hint", text: t("set.privacy") }),
+    h(
+      "div",
+      { class: "set-top" },
+      h("h1", {}, h("span", { text: "Oczi" }), h("span", { class: "version", text: version })),
+    ),
+    h("div", { class: "set-shell" }, nav, mainCol),
+    h("div", { class: "hint set-privacy", text: t("set.privacy") }),
   );
+  requestAnimationFrame(lightNav);
 
   void onEvent<Settings>("settings-changed", (s) => {
     settings = { ...settings, ...s };

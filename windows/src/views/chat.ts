@@ -233,40 +233,64 @@ function dropAttachment() {
 export function buildPrompt(actions: ViewActions, onHeightChange: () => void): ViewHost {
   const chipRow = h("div", { class: "chip-row" });
   const log = h("div", { class: "chat-log" });
+  const hints = h("div", { class: "a-hints" });
   const input = h("input", {
     type: "text",
-    class: "chat-input",
+    class: "a-input",
     placeholder: t("chat.placeholder"),
     spellcheck: "false",
   }) as HTMLInputElement;
-  const send = h("button", { class: "send-btn", title: t("chat.send") }, svg(ICONS.arrowUp, 11));
-  const snip = h(
-    "button",
-    { class: "snip-btn", title: t("chat.snipTip") },
-    svg(ICONS.eye, 13),
-  );
-  snip.addEventListener("click", () => actions.snip());
-  // a fresh conversation drops it on both sides, a bare plus reads as add a file
+  const send = h("button", { class: "a-send", title: t("chat.send") }, svg(ICONS.arrowUp, 12));
+  // A click in the idle screen's field hands the island the keyboard
+  input.addEventListener("mousedown", () => {
+    if (State.view === "home") actions.setView("prompt");
+  });
+  const dockBtn = (icon: string, title: string, onClick: () => void): HTMLElement =>
+    h("button", { class: "dock-btn", title, onclick: onClick }, svg(icon, 14));
+  // a fresh conversation drops it on both sides
   const fresh = h(
     "button",
-    { class: "new-chat-btn", title: t("chat.newTip") },
-    svg(ICONS.plus, 11),
+    { class: "a-new", title: t("chat.newTip") },
+    svg(ICONS.plus, 10),
     h("span", { text: t("chat.new") }),
   );
-  const bar = h("div", { class: "chat-bar" }, fresh, snip, input, send);
-  /** The rotating suggestions in the empty space */
-  const hints = h("div", { class: "chat-hints" });
+  const composer = h("div", { class: "a-composer" }, input, send);
+  const dock = h(
+    "div",
+    { class: "dock" },
+    dockBtn(ICONS.eye, t("chat.snipTip"), () => actions.snip()),
+    dockBtn(ICONS.plus, t("tab.add"), () => {
+      actions.blip();
+      actions.setView("upload");
+    }),
+    h("span", { class: "dock-gap" }),
+    dockBtn(ICONS.stack, t("tools.title"), () => {
+      actions.blip();
+      actions.setView("overview");
+    }),
+    dockBtn(ICONS.gear, t("int.tip"), () => {
+      actions.blip();
+      actions.setView("settings");
+    }),
+  );
 
   const el = h(
     "div",
-    { class: "view" },
+    { class: "view assistant" },
     h(
       "div",
-      { class: "card wash chat-card" },
-      h("div", { class: "chat-body" }, chipRow, log, hints, bar),
+      { class: "card assistant-card" },
+      h(
+        "div",
+        { class: "assistant-body" },
+        h("div", { class: "a-top" }, fresh),
+        h("div", { class: "a-thread" }, chipRow, log, hints),
+        composer,
+        dock,
+      ),
     ),
   );
-  (el.querySelector(".card") as HTMLElement).style.setProperty("--wash", "rgba(99,102,241,0.5)");
+  (el.querySelector(".card") as HTMLElement).style.setProperty("--wash", "var(--accent-soft)");
 
   let sending = false;
   let renderedCount = -1;
@@ -277,6 +301,8 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
   async function submit() {
     const query = input.value.trim();
     if (!query || sending) return;
+    // typing happens on the prompt state, which keeps the island awake for the answer
+    if (State.view === "home") actions.setView("prompt");
     if (State.chatHistory.length > 0 && Date.now() - State.chatLastActivity > SESSION_TTL_MS) {
       State.chatHistory = [];
       State.snip = null;
@@ -380,8 +406,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
           ? t("chat.placeholder")
           : t("chat.placeholderContinue");
 
-      const emptyChat =
-        State.chatHistory.length === 0 && !State.snip && !State.droppedFile;
+      const emptyChat = State.chatHistory.length === 0 && !State.snip && !State.droppedFile;
       if (emptyChat) {
         const now = performance.now();
         if (hintAt === 0) hintAt = now;
@@ -395,7 +420,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       }
       hints.style.display = emptyChat ? "" : "none";
       input.disabled = sending;
-      // nothing to clear yet, so the button keeps out of the bar
+      // nothing to clear yet, so the button keeps out of the card
       const hasSession =
         State.chatHistory.length > 0 || State.snip != null || State.droppedFile != null;
       fresh.style.display = hasSession ? "" : "none";
