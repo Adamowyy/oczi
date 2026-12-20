@@ -7,7 +7,7 @@ import { Sound } from "../core/sound";
 import { State, type ChatMessage } from "../core/state";
 import { t, type TextKey } from "../core/i18n";
 import type { ViewActions, ViewHost } from "./views";
-import { buildDock } from "./controls";
+import { buildFieldActions, buildTopCluster } from "./controls";
 
 let nextId = 1;
 
@@ -242,10 +242,6 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     spellcheck: "false",
   }) as HTMLInputElement;
   const send = h("button", { class: "a-send", title: t("chat.send") }, svg(ICONS.arrowUp, 12));
-  // A click in the idle screen's field hands the island the keyboard
-  input.addEventListener("mousedown", () => {
-    if (State.view === "home") actions.setView("prompt");
-  });
   // a fresh conversation drops it on both sides
   const fresh = h(
     "button",
@@ -253,8 +249,8 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     svg(ICONS.plus, 10),
     h("span", { text: t("chat.new") }),
   );
-  const composer = h("div", { class: "a-composer" }, input, send);
-  const dock = buildDock(actions);
+  const composer = h("div", { class: "a-composer" }, ...buildFieldActions(actions), input, send);
+  const top = buildTopCluster(actions, [fresh]);
 
   const el = h(
     "div",
@@ -265,10 +261,9 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       h(
         "div",
         { class: "assistant-body" },
-        h("div", { class: "a-top" }, fresh),
+        top,
         h("div", { class: "a-thread" }, chipRow, log, hints),
         composer,
-        dock,
       ),
     ),
   );

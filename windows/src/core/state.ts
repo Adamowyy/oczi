@@ -552,6 +552,8 @@ class AppState {
   chatHistory: ChatMessage[] = [];
   /** Wall-clock ms of the last chat turn; drives the one-hour session timeout */
   chatLastActivity = 0;
+  /** A capsule asked for one tool: the tools view opens its card straight away */
+  toolDetail = false;
 
   integrations: Record<string, IntegrationInfo> = {};
 

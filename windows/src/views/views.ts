@@ -19,7 +19,7 @@ import { washRGBA, type IslandViewName, type Wash } from "../core/layout";
 import { t, type TextKey } from "../core/i18n";
 import { chatKeyFor, chatLabel } from "../core/providers";
 import { buildPrompt, bubble } from "./chat";
-import { buildDock } from "./controls";
+import { buildFieldActions, buildTopCluster } from "./controls";
 import { createMiniBot, pruneMiniBots } from "../bot/minibots";
 import { buildChoose, buildUpload, buildUploading } from "./upload";
 import { renderIntegrationCard, type IntegrationCardHooks } from "./integrations";
@@ -80,8 +80,8 @@ function btn(
 // ── Header: one way back home and the gear, nothing else ───────────────────────
 
 export function buildHeader(actions: ViewActions): ViewHost {
-  const homeBtn = h("button", { class: "tab", title: t("tab.home"), onclick: () => go("home") }, svg(ICONS.house, 13));
-  const gearBtn = h("button", { title: t("int.tip"), onclick: () => go("settings") }, svg(ICONS.gear, 14));
+  const homeBtn = h("button", { class: "tab", title: t("tab.home"), onclick: () => go("home") }, svg(ICONS.house, 16));
+  const gearBtn = h("button", { title: t("int.tip"), onclick: () => go("settings") }, svg(ICONS.gear, 16));
 
   function go(v: IslandViewName) {
     actions.blip();
@@ -102,7 +102,7 @@ export function buildHeader(actions: ViewActions): ViewHost {
       homeBtn.classList.toggle("on", v === "home");
       gearBtn.classList.toggle("on", v === "settings");
       clear(gearBtn);
-      gearBtn.append(svg(v === "settings" ? ICONS.gearFill : ICONS.gear, 14));
+      gearBtn.append(svg(v === "settings" ? ICONS.gearFill : ICONS.gear, 16));
       el.style.opacity = v === "confused" ? "0" : "1";
       el.style.display = HEADERLESS_VIEWS.has(v) ? "none" : "";
     },
@@ -131,6 +131,7 @@ function buildPill(task: AgentTask, actions: ViewActions): HTMLElement {
           actions.setView("pc");
           return;
         }
+        State.toolDetail = true;
         actions.setView("overview");
       },
     },
@@ -163,6 +164,7 @@ function buildHome(actions: ViewActions): ViewHost {
   const composer = h(
     "div",
     { class: "a-composer" },
+    ...buildFieldActions(actions),
     input,
     h("button", { class: "a-send", title: t("chat.send") }, svg(ICONS.arrowUp, 13)),
   );
@@ -183,7 +185,7 @@ function buildHome(actions: ViewActions): ViewHost {
         { class: "deck-body" },
         // empty on purpose, Oczi is drawn here by the canvas
         h("div", { class: "deck-left" }),
-        h("div", { class: "deck-right" }, pills, composer, buildDock(actions)),
+        h("div", { class: "deck-right" }, buildTopCluster(actions), pills, composer),
       ),
     ),
   );
@@ -317,6 +319,12 @@ function buildOverview(actions: ViewActions): ViewHost {
   return {
     el,
     sync() {
+      // a capsule opened this view for one tool: show that tool's card at once
+      if (State.toolDetail) {
+        State.toolDetail = false;
+        detailOpen = true;
+        detailKey = "";
+      }
       listPane.style.display = detailOpen ? "none" : "";
       detailPane.style.display = detailOpen ? "" : "none";
 
