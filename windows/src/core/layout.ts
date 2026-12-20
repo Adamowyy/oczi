@@ -65,8 +65,8 @@ export const NOTCH_H = 32;
 export const COMPACT_W = 288; // NOTCH_W + 104
 export const EXPANDED_W = 640;
 
-export const ROUNDED_CORNER = 14; // hidden / compact
-export const EXPANDED_CORNER = 22;
+export const ROUNDED_CORNER = 12; // hidden / compact
+export const EXPANDED_CORNER = 20;
 
 /** Invisible hover strip that wakes the island */
 export const WAKE_STRIP_W = 240;
@@ -223,19 +223,19 @@ export type Wash = "red" | "green" | "pink" | "amber" | "cyan" | "indigo" | "sof
 export function washRGBA(wash: Wash): string {
   switch (wash) {
     case "red":
-      return "rgba(244,80,94,0.55)";
+      return "rgba(229,72,77,0.26)";
     case "green":
-      return "rgba(52,211,153,0.5)";
+      return "rgba(43,182,115,0.24)";
     case "pink":
-      return "rgba(244,114,182,0.55)";
+      return "rgba(244,114,182,0.24)";
     case "amber":
-      return "rgba(245,165,36,0.42)";
+      return "rgba(224,161,38,0.22)";
     case "cyan":
-      return "rgba(34,211,238,0.38)";
+      return "rgba(90,209,230,0.20)";
     case "indigo":
-      return "rgba(99,102,241,0.5)";
+      return "rgba(99,102,241,0.22)";
     case "soft":
-      return "rgba(255,255,255,0.08)";
+      return "rgba(255,255,255,0.05)";
     default:
       return "rgba(0,0,0,0)";
   }

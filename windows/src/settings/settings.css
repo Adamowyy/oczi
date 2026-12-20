@@ -1,21 +1,16 @@
-/* Settings window — same palette as the island, laid out as a normal window. */
+/* Settings window — built on the same tokens as the island. */
+
+@import "../tokens.css";
 
 :root {
-  /* Makes Windows render the native dropdown and scrollbars dark — without it
-     the <select> popup is white text on white. */
-  color-scheme: dark;
-
-  --font: system-ui, "Segoe UI Variable Text", "Segoe UI", sans-serif;
-  --mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
-  --ink: #f5f6f8;
-  --dim: #9398a1;
-  --dim-2: #6b7079;
-  --bg: #0b0c0e;
-  --card: #141518;
-  --hairline: rgba(255, 255, 255, 0.07);
-  --green: #22c55e;
-  --red: #f4505e;
-  --amber: #f5a524;
+  --ink: var(--text);
+  --dim: var(--text-2);
+  --dim-2: var(--text-3);
+  --card: var(--surface);
+  --hairline: var(--border);
+  --green: var(--ok);
+  --red: var(--danger);
+  --amber: var(--warn);
 }
 
 * {
@@ -33,16 +28,16 @@ body.settings-window {
 }
 
 #settings-root {
-  padding: 22px 24px 32px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--s4);
   max-width: 720px;
   margin: 0 auto;
 }
 
 h1 {
-  font: 600 17px var(--font);
+  font: 600 var(--t-lead) var(--font);
   letter-spacing: -0.01em;
 }
 
@@ -55,11 +50,11 @@ h1 .version {
 section {
   background: var(--card);
   border: 1px solid var(--hairline);
-  border-radius: 14px;
+  border-radius: var(--r-card);
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--s3);
 }
 
 section > h2 {
@@ -76,7 +71,7 @@ section > h2 {
 
 /* The recorder's own refusal: it has to be read, not skimmed past. */
 .hint.strongly {
-  color: #fbc06a;
+  color: var(--warn-text);
   min-height: 15px;
 }
 
@@ -86,8 +81,8 @@ section > h2 {
   min-width: 150px;
   padding: 7px 12px;
   border: 1px solid var(--hairline);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.07);
+  border-radius: var(--r-control);
+  background: var(--surface-2);
   color: var(--ink);
   text-align: center;
 }
@@ -99,7 +94,7 @@ section > h2 {
 .hotkey-field.recording {
   border-color: var(--amber);
   background: rgba(245, 165, 36, 0.13);
-  color: #fbc06a;
+  color: var(--warn-text);
   font-family: var(--font);
 }
 
@@ -130,17 +125,17 @@ section > h2 {
 
 button {
   font: 500 12.5px var(--font);
-  padding: 7px 14px;
+  padding: 7px 13px;
   border: 0;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.09);
+  border-radius: var(--r-control);
+  background: rgba(255, 255, 255, 0.07);
   color: var(--ink);
   cursor: pointer;
-  transition: background 0.14s, transform 0.08s;
+  transition: background var(--dur-fast), transform var(--dur-fast);
 }
 
 button:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.13);
 }
 
 button:active:not(:disabled) {
@@ -148,17 +143,17 @@ button:active:not(:disabled) {
 }
 
 button.primary {
-  background: var(--ink);
-  color: #0b0c0e;
+  background: var(--accent);
+  color: var(--bg);
 }
 
 button.primary:hover:not(:disabled) {
-  background: #fff;
+  background: #7adff0;
 }
 
 button.danger {
   background: rgba(244, 80, 94, 0.16);
-  color: #ff8d97;
+  color: var(--danger-text);
 }
 
 button:disabled {
@@ -226,11 +221,11 @@ input[type="text"],
 input[type="password"],
 select {
   font: 400 12.5px var(--font);
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--surface-2);
   border: 1px solid var(--hairline);
-  border-radius: 8px;
+  border-radius: var(--r-control);
   color: var(--ink);
-  padding: 5px 8px;
+  padding: 6px 10px;
 }
 
 input::placeholder {
@@ -246,13 +241,13 @@ select:focus {
 /* The popup is drawn by the OS: give it an explicit pair of colours rather than
    inheriting white on white. */
 select option {
-  background-color: #1a1c20;
+  background-color: var(--surface-2);
   color: var(--ink);
 }
 
 .diff {
   font: 400 11.5px/1.5 var(--mono);
-  background: #08090b;
+  background: var(--bg);
   border: 1px solid var(--hairline);
   border-radius: 10px;
   padding: 10px 12px;
@@ -263,11 +258,11 @@ select option {
 }
 
 .diff .add {
-  color: #86efac;
+  color: var(--ok-text);
 }
 
 .diff .del {
-  color: #ff8d97;
+  color: var(--danger-text);
 }
 
 .diff .ctx {
@@ -282,15 +277,15 @@ select option {
 
 .notice.ok {
   background: rgba(34, 197, 94, 0.12);
-  color: #86efac;
+  color: var(--ok-text);
 }
 
 .notice.err {
   background: rgba(244, 80, 94, 0.14);
-  color: #ff8d97;
+  color: var(--danger-text);
 }
 
 .notice.warn {
   background: rgba(245, 165, 36, 0.13);
-  color: #fbc06a;
+  color: var(--warn-text);
 }

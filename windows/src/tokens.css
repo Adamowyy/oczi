@@ -1,0 +1,58 @@
+/* Oczi 0.6 design tokens. One source of truth for the island, settings and PC windows.
+   Spacing is a 4 pt scale, radii three levels plus pills, colour semantic. */
+
+:root {
+  color-scheme: dark;
+
+  --font: "Segoe UI Variable Text", system-ui, "Segoe UI", "Segoe UI Emoji", sans-serif;
+  --mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+  /* space */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+
+  /* radii */
+  --r-panel: 20px;
+  --r-card: 16px;
+  --r-control: 10px;
+  --r-pill: 999px;
+  --r-compact: 12px;
+
+  /* type */
+  --t-meta: 11px;
+  --t-body: 12.5px;
+  --t-title: 14px;
+  --t-lead: 20px;
+  --t-hero: 28px;
+
+  /* surfaces and text */
+  --bg: #0a0b0d;
+  --surface: #121317;
+  --surface-2: #191b20;
+  --surface-3: #23262d;
+  --border: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --text: #f2f4f7;
+  --text-2: #9aa1ac;
+  --text-3: #5f6672;
+
+  /* one accent, three states */
+  --accent: #5ad1e6;
+  --accent-soft: rgba(90, 209, 230, 0.14);
+  --ok: #2bb673;
+  --ok-text: #7fe3b4;
+  --warn: #e0a126;
+  --warn-text: #fbc06a;
+  --danger: #e5484d;
+  --danger-text: #ff8d97;
+
+  /* motion */
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 260ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.3, 1);
+}

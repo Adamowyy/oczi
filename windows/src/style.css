@@ -1,29 +1,25 @@
-/* Oczi — same palette, sizes and type scale as the macOS island.
-   Every colour below is copied from the Swift views. */
+/* Oczi island — 0.6 look, built on tokens.css plus the names the views use. */
+
+@import "./tokens.css";
 
 :root {
-  color-scheme: dark;
-
-  --font: system-ui, "Segoe UI Variable Text", "Segoe UI", "Segoe UI Emoji", sans-serif;
-  --mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
-
-  --ink: #f5f6f8;        /* primary text */
-  --ink-2: #f1f2f4;
-  --dim: #9398a1;
-  --dim-2: #8e939c;
-  --dim-3: #6b7079;
-  --dim-4: #5f646d;
-  --dim-5: #4b5563;
-  --card: #141518;
-  --card-flat: #0e0f11;
-  --tab-on: #1d1f23;
-  --hairline: rgba(255, 255, 255, 0.035);
-  --red: #f4505e;
-  --red-text: #ff8d97;
-  --green: #22c55e;
+  --ink: var(--text);
+  --ink-2: #e4e8ef;
+  --dim: var(--text-2);
+  --dim-2: #8a919d;
+  --dim-3: #737a86;
+  --dim-4: #59606b;
+  --dim-5: #464c56;
+  --card: var(--surface);
+  --card-flat: #0d0e11;
+  --tab-on: var(--surface-3);
+  --hairline: var(--border);
+  --red: var(--danger);
+  --red-text: var(--danger-text);
+  --green: var(--ok);
   --green-2: #34d399;
-  --amber: #f5a524;
-  --cyan: #22d3ee;
+  --amber: var(--warn);
+  --cyan: var(--accent);
   --indigo: #6366f1;
   --pink: #f472b6;
 }
@@ -73,8 +69,8 @@ body {
   position: absolute;
   top: 0;
   left: 50%;
-  background: #000;
-  border-radius: 0 0 14px 14px;
+  background: var(--bg);
+  border-radius: 0 0 var(--r-compact) var(--r-compact);
   overflow: visible;
   will-change: width, height, transform;
 }
@@ -343,20 +339,20 @@ body {
 }
 
 .tab {
-  width: 30px;
-  height: 22px;
+  width: 28px;
+  height: 26px;
   display: grid;
   place-items: center;
   border: 0;
   background: transparent;
-  border-radius: 11px;
+  border-radius: calc(var(--r-control) - 2px);
   color: var(--dim-2);
   cursor: default;
 }
 
 .tab:hover {
-  background: rgba(255, 255, 255, 0.07);
-  color: #b0b5be;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--dim);
 }
 
 .tab.on {
@@ -411,7 +407,7 @@ body {
 .card {
   position: relative;
   height: 100%;
-  border-radius: 20px;
+  border-radius: var(--r-card);
   background: var(--card);
   border: 1px solid var(--hairline);
   overflow: hidden;
@@ -445,14 +441,14 @@ body {
 
 .btn {
   font: 500 12.5px var(--font);
-  padding: 7px 13px;
+  padding: 7px 12px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   cursor: default;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  transition: transform 0.08s ease-out, background 0.12s ease-out;
+  transition: transform var(--dur-fast) ease-out, background var(--dur-fast) ease-out;
 }
 
 .btn:active {
@@ -460,8 +456,8 @@ body {
 }
 
 .btn.primary {
-  background: var(--ink);
-  color: #0b0c0e;
+  background: var(--accent);
+  color: var(--bg);
 }
 
 .btn.secondary {
@@ -672,14 +668,14 @@ body {
 .pill {
   position: relative;
   height: 28px;
-  border-radius: 999px;
-  background: var(--card-flat);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--r-control);
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
   display: flex;
   align-items: center;
   cursor: default;
-  transition: transform 0.2s cubic-bezier(0.3, 1.2, 0.4, 1), background 0.18s, border-color 0.18s,
-    box-shadow 0.18s, filter 0.18s;
+  transition: transform var(--dur-base) cubic-bezier(0.3, 1.2, 0.4, 1), background 0.18s,
+    border-color 0.18s;
 }
 
 .pill .mini {
@@ -709,8 +705,9 @@ body {
 }
 
 .pill:hover {
-  transform: scale(1.04);
-  filter: brightness(1.06);
+  transform: scale(1.03);
+  background: var(--surface-3);
+  border-color: var(--border-strong);
 }
 
 .pill-badge {
@@ -1307,8 +1304,8 @@ html.asleep *::after {
   flex: 0 0 28px;
   border: 0;
   border-radius: 50%;
-  background: var(--ink);
-  color: #0b0c0e;
+  background: var(--accent);
+  color: var(--bg);
   display: grid;
   place-items: center;
   cursor: default;

@@ -400,19 +400,19 @@ const task = (
 
 /** Same ids, names and colours as macOS */
 export const INTEGRATION_AGENTS: AgentTask[] = [
-  task("integration_resend", "Resend", "#22C55E"),
-  task("integration_n8n", "n8n", "#F29B38"),
-  task("integration_vercel", "Vercel", "#7C5CFF"),
-  task("integration_github", "GitHub", "#F4505E"),
-  task("integration_notion", "Notion", "#8C8C8C"),
-  task("integration_calcom", "Cal.com", "#C9956A"),
-  task("integration_stripe", "Stripe", "#0570DE"),
-  // The machine itself: no account, no key, no request
+  // The machine itself: no account, no key, no request, so it leads the list
   task("integration_pc", "PC", "#4CC2FF"),
-  // Game prices through gg.deals, with the user key, found by title through Steam
-  task("integration_prices", "Games", "#E4A11B"),
   // One pill for whatever player Windows says is playing; see media.rs
   task("integration_music", "Music", "#F472B6"),
+  // Game prices through gg.deals, with the user key, found by title through Steam
+  task("integration_prices", "Games", "#E4A11B"),
+  task("integration_stripe", "Stripe", "#0570DE"),
+  task("integration_github", "GitHub", "#F4505E"),
+  task("integration_vercel", "Vercel", "#7C5CFF"),
+  task("integration_n8n", "n8n", "#F29B38"),
+  task("integration_resend", "Resend", "#22C55E"),
+  task("integration_notion", "Notion", "#8C8C8C"),
+  task("integration_calcom", "Cal.com", "#C9956A"),
 ];
 
 export const INTEGRATION_IDS = INTEGRATION_AGENTS.map((t) => t.id);

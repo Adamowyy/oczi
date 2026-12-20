@@ -1,20 +1,17 @@
-/* The two PC windows — the health report and the debloat list — same palette as the
-   settings window, laid out as a normal application window rather than a card. */
+/* The two PC windows — the health report and the debloat list — same tokens as the island. */
+
+@import "../tokens.css";
 
 :root {
-  color-scheme: dark;
-  --font: system-ui, "Segoe UI Variable Text", "Segoe UI", sans-serif;
-  --mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
-  --ink: #f5f6f8;
-  --dim: #9398a1;
-  --dim-2: #6b7079;
-  --bg: #0b0c0e;
-  --card: #141518;
-  --card-2: #1b1c20;
-  --hairline: rgba(255, 255, 255, 0.07);
-  --green: #22c55e;
-  --red: #f4505e;
-  --amber: #f5a524;
+  --ink: var(--text);
+  --dim: var(--text-2);
+  --dim-2: var(--text-3);
+  --card: var(--surface);
+  --card-2: var(--surface-2);
+  --hairline: var(--border);
+  --green: var(--ok);
+  --red: var(--danger);
+  --amber: var(--warn);
 }
 
 * {
@@ -73,8 +70,8 @@ h2 {
 section {
   background: var(--card);
   border: 1px solid var(--hairline);
-  border-radius: 14px;
-  padding: 16px 18px;
+  border-radius: var(--r-card);
+  padding: 16px;
 }
 
 button {
@@ -82,25 +79,25 @@ button {
   color: var(--ink);
   background: var(--card-2);
   border: 1px solid var(--hairline);
-  border-radius: 10px;
+  border-radius: var(--r-control);
   padding: 7px 13px;
   cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
 button:hover {
-  background: #23252a;
-  border-color: rgba(255, 255, 255, 0.16);
+  background: var(--surface-3);
+  border-color: var(--border-strong);
 }
 
 button.primary {
-  background: #2f6df6;
-  border-color: #2f6df6;
-  color: #fff;
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--bg);
 }
 
 button.primary:hover {
-  background: #3f7bff;
+  background: #7adff0;
 }
 
 button.ghost {
@@ -277,7 +274,7 @@ button:disabled {
 .app input {
   width: 15px;
   height: 15px;
-  accent-color: #2f6df6;
+  accent-color: var(--accent);
   cursor: pointer;
 }
 
