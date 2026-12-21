@@ -409,6 +409,10 @@ export const INTEGRATION_AGENTS: AgentTask[] = [
   task("integration_music", "Music", "#F472B6"),
   // Game prices through gg.deals, with the user key, found by title through Steam
   task("integration_prices", "Games", "#E4A11B"),
+  // Live Claude Code sessions from its hooks, see agents.rs
+  task("integration_claude", "Claude", "#D97757"),
+  // Hermes Agent sessions from the plugin the card writes, see agents.rs
+  task("integration_hermes", "Hermes", "#A3E635"),
   task("integration_stripe", "Stripe", "#0570DE"),
   task("integration_github", "GitHub", "#F4505E"),
   task("integration_vercel", "Vercel", "#7C5CFF"),

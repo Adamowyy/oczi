@@ -70,6 +70,9 @@ pub fn start(app: AppHandle) {
     spawn(app.clone(), "integration_github", 7, 300, poll_github);
     spawn(app.clone(), "integration_calcom", 8, 300, poll_calcom);
     spawn(app.clone(), "integration_notion", 9, 300, poll_notion);
+    // Local agent sessions, no network: cheap enough to keep fresh every few seconds
+    spawn(app.clone(), "integration_claude", 2, 5, crate::agents::poll);
+    spawn(app.clone(), "integration_hermes", 2, 5, crate::agents::poll);
     // The machine poller walks every process, so it runs on its own cadence.
     spawn_pc(app);
 }
@@ -152,6 +155,7 @@ pub async fn poll_once(app: AppHandle, id: &str) {
         "integration_notion" => poll_notion(app).await,
         "integration_calcom" => poll_calcom(app).await,
         "integration_pc" => poll_pc(app).await,
+        "integration_claude" | "integration_hermes" => crate::agents::poll(app).await,
         _ => {}
     }
 }

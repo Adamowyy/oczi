@@ -268,7 +268,7 @@ function notionCard(): HTMLElement {
       ),
     );
   }
-  return h("div", { class: "int-card" }, header("#E8E8E8", "Notion", "Ostatnie"), rows);
+  return h("div", { class: "int-card" }, header("#E8E8E8", "Notion", t("int.recent")), rows);
 }
 
 
@@ -290,11 +290,11 @@ function calcomCard(): HTMLElement {
         { class: "int-row" },
         dot("#C9956A", 4),
         h("span", { class: "int-time", text: `${day} ${time}` }),
-        h("span", { class: "int-name", text: String(b.title ?? "Spotkanie") }),
+        h("span", { class: "int-name", text: String(b.title ?? t("int.meeting")) }),
       ),
     );
   }
-  return h("div", { class: "int-card" }, header("#C9956A", "Cal.com", "Harmonogram"), rows);
+  return h("div", { class: "int-card" }, header("#C9956A", "Cal.com", t("int.schedule")), rows);
 }
 
 
@@ -341,7 +341,7 @@ function n8nDetail(task: AgentTask, onBack: () => void): HTMLElement {
       h("span", {
         class: "int-badge",
         style: `color:${accent};background:${accent}24`,
-        text: success ? "Sukces" : "Niepowodzenie",
+        text: success ? t("int.success") : t("int.failure"),
       }),
     ),
     detail
@@ -435,6 +435,157 @@ function pcCard(): HTMLElement {
 }
 
 
+
+// ── coding agents: Claude Code and Hermes sessions, fed by agents.rs ──────
+
+const STATE_COLOR: Record<string, string> = {
+  thinking: "#F5A524",
+  working: "#5AD1E6",
+  done: "#22C55E",
+  error: "#F4505E",
+  idle: "#6B7079",
+};
+
+type StateKey = "int.state.thinking" | "int.state.working" | "int.state.done" | "int.state.error" | "int.state.idle";
+
+const STATE_KEY: Record<string, StateKey> = {
+  thinking: "int.state.thinking",
+  working: "int.state.working",
+  done: "int.state.done",
+  error: "int.state.error",
+  idle: "int.state.idle",
+};
+
+/** Whatever is worth a second line under the project name */
+function sessionLine(s: Record<string, unknown>): string {
+  const state = String(s.state ?? "idle");
+  const action = String(s.action ?? "");
+  if (state === "working" && action) return action;
+  if (state === "error" && action) return action;
+  const prompt = String(s.prompt ?? "");
+  if (state === "thinking" && prompt) return prompt;
+  return t(STATE_KEY[state] ?? "int.state.idle");
+}
+
+function agentSessionsCard(id: string, task: AgentTask): HTMLElement {
+  const sessions = arr(id, "sessions");
+  const rows = h("div", { class: "int-rows" });
+  if (sessions.length === 0) rows.append(h("div", { class: "int-empty", text: t("int.noSessions") }));
+  sessions.slice(0, 3).forEach((s, i) => {
+    const state = String(s.state ?? "idle");
+    const accent = STATE_COLOR[state] ?? "#6B7079";
+    const edits = Number(s.edits ?? 0);
+    const cells: Node[] = [
+      h("span", { class: "int-name", text: String(s.project ?? task.name) }),
+      h("span", { class: "int-ago", text: timeAgo(s.updated) }),
+      h("span", { class: "int-sub", text: sessionLine(s) }),
+    ];
+    if (i === 0 && edits > 0) cells.push(h("span", { class: "int-ago", text: t("int.edits", String(edits)) }));
+    rows.append(listRow(accent, i === 0, ...cells));
+  });
+  return h("div", { class: "int-card" }, header(task.color, task.name, t("int.sessions")), rows);
+}
+
+/** The last install/remove result, shown under the card until the next click */
+const agentMessages: Record<string, string> = {};
+
+async function claudeHooks(install: boolean) {
+  try {
+    if (install) {
+      const r = await Bridge.claudeHooksInstall();
+      agentMessages["integration_claude"] = t("int.hooksAdded", String(r.added));
+    } else {
+      const r = await Bridge.claudeHooksRemove();
+      agentMessages["integration_claude"] = t("int.hooksRemoved", String(r.removed));
+    }
+  } catch (e) {
+    agentMessages["integration_claude"] = String(e);
+  }
+  State.notify();
+}
+
+function claudeCard(task: AgentTask): HTMLElement {
+  const card = agentSessionsCard("integration_claude", task);
+  const installed = get("integration_claude").installed === true;
+  const foot = h("div", { class: "int-install" });
+  if (installed) {
+    foot.append(
+      h(
+        "div",
+        { class: "int-actions" },
+        h("span", { class: "int-msg", text: t("int.hooksInstalled") }),
+        h("button", {
+          class: "link-btn",
+          style: `color:${task.color}d9`,
+          text: t("int.removeHooks"),
+          onclick: () => void claudeHooks(false),
+        }),
+      ),
+    );
+  } else {
+    foot.append(
+      h("span", { class: "int-msg", text: t("int.hooksMissing") }),
+      h(
+        "div",
+        { class: "int-actions" },
+        h("button", {
+          class: "link-btn",
+          style: `color:${task.color}d9`,
+          text: t("int.installHooks"),
+          onclick: () => void claudeHooks(true),
+        }),
+      ),
+    );
+  }
+  const msg = agentMessages["integration_claude"];
+  if (msg) foot.append(h("span", { class: "int-msg", text: msg }));
+  card.append(foot);
+  return card;
+}
+
+async function hermesPlugin() {
+  try {
+    await Bridge.hermesPluginInstall();
+    agentMessages["integration_hermes"] = "";
+  } catch (e) {
+    agentMessages["integration_hermes"] = String(e);
+  }
+  State.notify();
+}
+
+function hermesCard(task: AgentTask): HTMLElement {
+  const card = agentSessionsCard("integration_hermes", task);
+  const data = get("integration_hermes");
+  const installed = data.installed === true;
+  const foot = h("div", { class: "int-install" });
+  if (installed) {
+    foot.append(
+      h("span", { class: "int-msg", text: t("int.pluginInstalled") }),
+      h("span", { class: "int-msg", text: t("int.enablePlugin") }),
+      h("code", { class: "int-cmd", text: String(data.enableCommand ?? "hermes plugins enable oczi") }),
+    );
+  } else {
+    foot.append(
+      h("span", { class: "int-msg", text: t("int.pluginMissing") }),
+      h(
+        "div",
+        { class: "int-actions" },
+        h("button", {
+          class: "link-btn",
+          style: `color:${task.color}d9`,
+          text: t("int.installPlugin"),
+          onclick: () => void hermesPlugin(),
+        }),
+      ),
+    );
+  }
+  const msg = agentMessages["integration_hermes"];
+  if (msg) foot.append(h("span", { class: "int-msg", text: msg }));
+  card.append(foot);
+  return card;
+}
+
+
 export interface IntegrationCardHooks {
   detailOpen: boolean;
   openDetail(): void;
@@ -464,6 +615,10 @@ export function hasIntegrationData(id: string): boolean {
       return info.loaded;
     case "integration_music":
       // anything the OS reports is worth a card, including nothing playing
+      return info.loaded;
+    case "integration_claude":
+    case "integration_hermes":
+      // empty is still a card: it carries the install button
       return info.loaded;
     default:
       return false;
@@ -499,6 +654,10 @@ export function renderIntegrationCard(task: AgentTask, hooks: IntegrationCardHoo
       // inside the overview it keeps the integration padding, on home it takes the pills' slot
       return h("div", { class: "int-card" }, buildMusicCard());
     }
+    case "integration_claude":
+      return claudeCard(task);
+    case "integration_hermes":
+      return hermesCard(task);
     default:
       return idleCard(task, hooks.openSettings);
   }

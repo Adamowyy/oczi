@@ -4505,3 +4505,28 @@ html.asleep *::after {
 .reply {
   color: #d5dae2;
 }
+
+/* ── agent cards install/status footer ───────────────────────────────────── */
+
+.int-install {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.int-msg {
+  font-size: 11px;
+  color: #9aa1ac;
+}
+
+.int-cmd {
+  align-self: flex-start;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+  color: #d5dae2;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 6px;
+  padding: 3px 6px;
+}

@@ -304,6 +304,18 @@ export const Bridge = {
 
   // ── Integrations ──────────────────────────────────────────────────────────
   refreshIntegration: (id: string) => call<void>("refresh_integration", { id }),
+
+  /** Writes Oczi's hooks into ~/.claude/settings.json (backup taken, user's hooks untouched) */
+  claudeHooksInstall: () =>
+    callOrThrow<{ added: number; backup: string | null; settingsPath: string }>("claude_hooks_install"),
+
+  /** Removes only Oczi's hook entries again */
+  claudeHooksRemove: () =>
+    callOrThrow<{ removed: number; settingsPath: string }>("claude_hooks_remove"),
+
+  /** Writes the small Hermes plugin that reports sessions to Oczi */
+  hermesPluginInstall: () =>
+    callOrThrow<{ path: string; enableCommand: string }>("hermes_plugin_install"),
   /** Opens the configured n8n instance in the browser. */
   openN8n: () => call<void>("open_n8n"),
 

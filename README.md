@@ -40,11 +40,20 @@ insist, and does the small jobs without pulling you out of what you were doing.
 
 **Capsules and Tools.** On the home card sit up to four capsules, each with its own little
 coloured Oczi: **PC** (the three tools above, plus CPU, RAM, disks and battery), **Music**
-(whatever Windows is playing, with play/pause and skip), **Games**, plus **Stripe**, **n8n**,
-**GitHub**, **Vercel**, **Resend**, **Notion** and **Cal.com**. PC and Music need no key and
-come switched on. Settings takes up to six tools; the **Tools** card shows them all with a
-little Oczi each, dragging a tile reorders the list, and the first four become the home
-capsules.
+(whatever Windows is playing, with play/pause and skip), **Games**, plus **Claude**,
+**Hermes**, **Stripe**, **n8n**, **GitHub**, **Vercel**, **Resend**, **Notion** and
+**Cal.com**. PC and Music need no key and come switched on. Settings takes up to six tools;
+the **Tools** card shows them all with a little Oczi each, dragging a tile reorders the list,
+and the first four become the home capsules.
+
+**Coding agents.** **Claude** watches Claude Code sessions live: the card installs Oczi's
+hooks into `~/.claude/settings.json` once (a dated backup is taken first, your own hooks are
+never touched, and removing them deletes only Oczi's entries) and then shows each session,
+its project, what the agent is doing right now and how many files it edited. **Hermes** does
+the same for Hermes Agent through a small plugin the card writes into the Hermes profile
+(`hermes plugins enable oczi` once). A hook that cannot reach Oczi exits in under a second
+and never blocks the agent. Claude is also a chat provider now: pick it in Settings and paste
+an Anthropic API key.
 
 Everything under the hood (the runtime, the terminal, the log, the layout) is in
 [`windows/README.md`](windows/README.md).

@@ -318,6 +318,8 @@ interface IntegrationDef {
   color: string;
   /** Credential Manager keys, in the order they are shown */
   fields: SecretField[];
+  /** What to show instead of the generic no-key line */
+  hintKey?: "set.claudeHint" | "set.hermesHint";
 }
 
 // the keyless pills first, then the keyed ones with Games at the top
@@ -333,6 +335,10 @@ const INTEGRATIONS: IntegrationDef[] = [
       // the region decides the currency, empty follows the interface language
       { key: "ggdeals-region", labelKey: "set.ggdealsRegion", placeholder: "pl", secret: false },
     ] },
+  // no key: hooks in Claude Code's settings.json, installed from the card
+  { id: "integration_claude", name: "Claude", color: "#D97757", fields: [], hintKey: "set.claudeHint" },
+  // no key: the Hermes plugin written from the card
+  { id: "integration_hermes", name: "Hermes", color: "#A3E635", fields: [], hintKey: "set.hermesHint" },
   { id: "integration_stripe", name: "Stripe", color: "#0570DE",
     fields: [{ key: "stripe-api-key", labelKey: "set.secretKey", placeholder: "sk_live_…", secret: true }] },
   { id: "integration_github", name: "GitHub", color: "#F4505E",
@@ -382,7 +388,7 @@ function integrationsSection(present: Record<string, boolean>): HTMLElement {
     const rows = h("div", { style: "display:flex;flex-direction:column;gap:6px;flex:1 1 auto;min-width:0" });
     for (const field of def.fields) rows.append(secretRow(field, present));
     // an integration with nothing to fill in says so
-    if (def.fields.length === 0) rows.append(h("div", { class: "hint", text: t("set.noKeyNeeded") }));
+    if (def.fields.length === 0) rows.append(h("div", { class: "hint", text: t(def.hintKey ?? "set.noKeyNeeded") }));
 
     list.append(
       h("div", { style: "display:flex;gap:12px;align-items:flex-start" },

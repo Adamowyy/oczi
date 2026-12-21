@@ -36,7 +36,7 @@ export async function refreshConfigured() {
     const info = State.integrations[id] ?? { data: {}, error: null, loaded: false, configured: false };
     State.integrations[id] = { ...info, configured: present };
   }
-  for (const id of ["integration_pc", "integration_music"]) {
+  for (const id of ["integration_pc", "integration_music", "integration_claude", "integration_hermes"]) {
     const info = State.integrations[id] ?? { data: {}, error: null, loaded: false, configured: false };
     State.integrations[id] = { ...info, configured: true };
   }

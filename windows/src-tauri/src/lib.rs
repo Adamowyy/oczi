@@ -1,5 +1,6 @@
 // Oczi, app wiring and the commands the island calls.
 
+mod agents;
 mod clean;
 mod clipboard;
 mod crash;
@@ -1332,6 +1333,12 @@ fn flag_value(flag: &str) -> Option<String> {
 }
 
 pub fn run() {
+    // Claude Code's hook relay: JSON on stdin, one line to the running island, exit 0
+    if std::env::args().skip(1).any(|a| a == "--hook") {
+        agents::run_hook_cli();
+        return;
+    }
+
     // The network half of play_video alone: resolves, opens and prints what it picked
     if let Some(query) = flag_value("--play") {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1620,6 +1627,9 @@ pub fn run() {
             secret_set,
             secret_clear,
             refresh_integration,
+            agents::claude_hooks_install,
+            agents::claude_hooks_remove,
+            agents::hermes_plugin_install,
             media_control,
             open_n8n,
             reminders_list,
@@ -1734,6 +1744,7 @@ pub fn run() {
                 }
             });
             integrations::start(handle.clone());
+            agents::start(handle.clone());
             media::start(handle.clone());
             // Reminders are the app's own promise, watched here and not by the user
             reminders::start(handle.clone());
