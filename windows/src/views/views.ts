@@ -258,7 +258,9 @@ function buildOverview(actions: ViewActions): ViewHost {
   let detailOpen = false;
   let detailKey = "";
   let tileKey = "";
-  let dragId: string | null = null;
+  let dragMoved = false;
+  let press: { id: string; el: HTMLElement; x: number; y: number } | null = null;
+  let suppressClick = 0;
 
   const hooks: IntegrationCardHooks = {
     get detailOpen() {
@@ -275,14 +277,14 @@ function buildOverview(actions: ViewActions): ViewHost {
     openSettings: () => actions.openSettingsWindow(),
   };
 
-  /** Drag a tile onto another: the moved one lands in its place, the home takes the first four */
+  /** Drag a tile onto another: the two trade places, and the home takes the first four */
   function reorder(fromId: string, toId: string) {
     const list = State.settings.activeIntegrations.slice();
     const from = list.indexOf(fromId);
     const to = list.indexOf(toId);
     if (from < 0 || to < 0 || from === to) return;
-    list.splice(from, 1);
-    list.splice(to, 0, fromId);
+    list[from] = toId;
+    list[to] = fromId;
     State.settings.activeIntegrations = list;
     State.loadIntegrationTasks();
     void Bridge.saveSettings(State.settings);
@@ -290,44 +292,76 @@ function buildOverview(actions: ViewActions): ViewHost {
     State.notify();
   }
 
+  function tiles(): HTMLElement[] {
+    return Array.from(grid.querySelectorAll(".tile")) as HTMLElement[];
+  }
+
   function clearDragMarks() {
-    for (const node of Array.from(grid.querySelectorAll(".tile"))) {
-      node.classList.remove("dragging", "drop");
+    for (const node of tiles()) node.classList.remove("dragging", "drop");
+  }
+
+  /** The tile under the cursor, with a little slack so the gaps between tiles do not break a drag */
+  function tileAt(x: number, y: number): HTMLElement | null {
+    let best: HTMLElement | null = null;
+    let bestDist = Infinity;
+    for (const node of tiles()) {
+      const r = node.getBoundingClientRect();
+      const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+      const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= 14 && dist < bestDist) {
+        best = node;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  // Pointer events, not HTML5 drag: Tauri's file-drop handler owns dragstart inside the island
+  function tilePointerDown(e: PointerEvent, id: string) {
+    if (e.button !== 0) return;
+    press = { id, el: e.currentTarget as HTMLElement, x: e.clientX, y: e.clientY };
+    dragMoved = false;
+    window.addEventListener("pointermove", tilePointerMove);
+    window.addEventListener("pointerup", tilePointerUp);
+    window.addEventListener("pointercancel", tilePointerUp);
+  }
+
+  function tilePointerMove(e: PointerEvent) {
+    if (!press) return;
+    if (!dragMoved) {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6) return;
+      dragMoved = true;
+      press.el.classList.add("dragging");
+      document.body.classList.add("tile-dragging");
+    }
+    e.preventDefault();
+    const over = tileAt(e.clientX, e.clientY);
+    for (const node of tiles()) {
+      node.classList.toggle("drop", node === over && node !== press.el);
     }
   }
 
-  function dragStart(e: Event, id: string) {
-    const de = e as DragEvent;
-    dragId = id;
-    (de.currentTarget as HTMLElement).classList.add("dragging");
-    de.dataTransfer?.setData("text/plain", id);
-    if (de.dataTransfer) de.dataTransfer.effectAllowed = "move";
-  }
-
-  function dragOver(e: Event, id: string) {
-    if (!dragId || dragId === id) return;
-    const de = e as DragEvent;
-    de.preventDefault();
-    if (de.dataTransfer) de.dataTransfer.dropEffect = "move";
-    (de.currentTarget as HTMLElement).classList.add("drop");
-  }
-
-  function dragLeave(e: Event) {
-    ((e as DragEvent).currentTarget as HTMLElement).classList.remove("drop");
-  }
-
-  function dropOn(e: Event, id: string) {
-    const de = e as DragEvent;
-    de.preventDefault();
-    const moved = dragId ?? de.dataTransfer?.getData("text/plain") ?? "";
+  function tilePointerUp(e: PointerEvent) {
+    window.removeEventListener("pointermove", tilePointerMove);
+    window.removeEventListener("pointerup", tilePointerUp);
+    window.removeEventListener("pointercancel", tilePointerUp);
+    const from = press?.id ?? null;
+    const moved = dragMoved;
+    press = null;
+    dragMoved = false;
+    document.body.classList.remove("tile-dragging");
+    if (!moved) {
+      clearDragMarks();
+      return;
+    }
+    // a drag ends with a click; it must not open the card under it
+    suppressClick = Date.now() + 250;
+    const over = tileAt(e.clientX, e.clientY);
     clearDragMarks();
-    dragId = null;
-    if (moved && moved !== id) reorder(moved, id);
-  }
-
-  function dragEnd() {
-    dragId = null;
-    clearDragMarks();
+    const targetId = over?.dataset.id;
+    if (from && targetId && targetId !== from) reorder(from, targetId);
+    else State.notify();
   }
 
   function buildTile(task: AgentTask): HTMLElement {
@@ -346,8 +380,9 @@ function buildOverview(actions: ViewActions): ViewHost {
       "button",
       {
         class: "tile",
-        draggable: "true",
+        "data-id": task.id,
         onclick: () => {
+          if (Date.now() < suppressClick) return;
           actions.blip();
           actions.setFocus(task.id);
           if (task.id === "integration_prices") {
@@ -364,11 +399,7 @@ function buildOverview(actions: ViewActions): ViewHost {
           detailKey = "";
           State.notify();
         },
-        ondragstart: (e) => dragStart(e, task.id),
-        ondragover: (e) => dragOver(e, task.id),
-        ondragleave: dragLeave,
-        ondrop: (e) => dropOn(e, task.id),
-        ondragend: dragEnd,
+        onpointerdown: (e) => tilePointerDown(e as PointerEvent, task.id),
       },
       h("span", { class: "tile-avatar" }, createMiniBot(task, 24)),
       h(
@@ -884,6 +915,23 @@ function buildSettings(actions: ViewActions): ViewHost {
   );
   // The key can only be asked about, never read, so the badge comes from Rust
   const keyBadge = h("span", { class: "status-badge" });
+  const updateStatus = h("span", { class: "grow" });
+  let updateBusy = false;
+  let updateMessage = "";
+  async function checkUpdates() {
+    if (updateBusy) return;
+    updateBusy = true;
+    updateMessage = t("update.checking");
+    State.notify();
+    try {
+      const out = await Bridge.checkUpdateNow();
+      updateMessage = out.status === "current" ? t("update.upToDate", out.version) : "";
+    } catch (e) {
+      updateMessage = t("update.checkFailed", String(e));
+    }
+    updateBusy = false;
+    State.notify();
+  }
   let hasKey = false;
   let lastKeyCheck = -Infinity;
   async function refreshKey() {
@@ -912,6 +960,17 @@ function buildSettings(actions: ViewActions): ViewHost {
     ),
     h(
       "div",
+      { class: "settings-row" },
+      svg(ICONS.refresh, 12),
+      updateStatus,
+      h(
+        "button",
+        { class: "btn secondary", onclick: () => void checkUpdates() },
+        document.createTextNode(t("set.checkUpdates")),
+      ),
+    ),
+    h(
+      "div",
       { class: "settings-row", style: "gap:14px" },
       keyBadge,
       h("div", { class: "grow" }),
@@ -935,6 +994,7 @@ function buildSettings(actions: ViewActions): ViewHost {
       notchButtons.forEach((b, i) => b.classList.toggle("on", s.notchHideInterval === [5, 30, 60][i]));
       // Polled so a key saved in the settings window shows without a restart
       if (performance.now() - lastKeyCheck > 1500) void refreshKey();
+      updateStatus.textContent = updateMessage || t("set.updates");
       clear(keyBadge);
       keyBadge.append(dot(hasKey ? "#22C55E" : "#F4505E", 6), h("span", { text: chatLabel(State.settings.provider) }));
     },

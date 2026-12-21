@@ -1,7 +1,7 @@
 // settings window, where anything that writes to disk is confirmed
 
 import "./settings.css";
-import { Bridge, onEvent, type UpdateProgress } from "../core/bridge";
+import { Bridge, onEvent } from "../core/bridge";
 import { DEFAULT_SETTINGS, type Settings } from "../core/state";
 import { CHAT_PROVIDERS, chatProvider, chatKeyFor } from "../core/providers";
 import { LANGUAGES, isLang, setLang, t, type TextKey } from "../core/i18n";
@@ -517,106 +517,6 @@ async function listMonitors(select: HTMLSelectElement) {
   select.value = wanted;
 }
 
-// ── Check for updates: a modal with the same progress the island card shows ──
-
-let updateModal: HTMLElement | null = null;
-let modalTitle: HTMLElement | null = null;
-let modalDetail: HTMLElement | null = null;
-let modalBar: HTMLElement | null = null;
-let modalFill: HTMLElement | null = null;
-let modalActions: HTMLElement | null = null;
-
-function closeUpdateModal() {
-  updateModal?.remove();
-  updateModal = null;
-  modalTitle = modalDetail = modalBar = modalFill = modalActions = null;
-}
-
-function modalButtons(state: "none" | "close" | "restart") {
-  if (!modalActions) return;
-  clear(modalActions);
-  if (state === "close") {
-    modalActions.append(h("button", { class: "primary", text: t("news.dismiss"), onclick: closeUpdateModal }));
-  } else if (state === "restart") {
-    modalActions.append(
-      h("button", { text: t("news.dismiss"), onclick: closeUpdateModal }),
-      h("button", { class: "primary", text: t("update.restartNow"), onclick: () => void Bridge.installNow() }),
-    );
-  }
-}
-
-function openUpdateModal() {
-  closeUpdateModal();
-  const title = h("div", { class: "u-title", text: t("update.checking") });
-  const detail = h("div", { class: "u-detail", text: "" });
-  const fill = h("i", { class: "u-fill" });
-  const bar = h("div", { class: "u-bar unknown" }, fill);
-  const actions = h("div", { class: "u-actions" });
-  const card = h("div", { class: "modal-card" }, title, detail, bar, actions);
-  const back = h("div", { class: "modal-back" }, card);
-  back.addEventListener("click", (e) => {
-    if (e.target === back) closeUpdateModal();
-  });
-  modalTitle = title;
-  modalDetail = detail;
-  modalBar = bar;
-  modalFill = fill;
-  modalActions = actions;
-  updateModal = back;
-  document.body.append(back);
-}
-
-function showUpdateProgress(p: UpdateProgress) {
-  if (!updateModal || !modalTitle || !modalDetail || !modalBar || !modalFill || !modalActions) return;
-  if (p.done && p.received > 0) {
-    modalTitle.textContent = t("update.ready");
-    modalDetail.textContent = p.version;
-    modalBar.style.display = "none";
-    modalButtons("restart");
-    return;
-  }
-  if (p.done) {
-    modalTitle.textContent = t("update.checkFailed", t("update.downloadFailed"));
-    modalDetail.textContent = "";
-    modalBar.style.display = "none";
-    modalButtons("close");
-    return;
-  }
-  modalTitle.textContent = t("update.downloading", p.version);
-  const share = p.total > 0 ? Math.min(1, p.received / p.total) : 0;
-  modalDetail.textContent =
-    p.total > 0
-      ? `${Math.round(share * 100)}% · ${(p.received / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(1)} MB`
-      : "";
-  modalBar.style.display = "";
-  modalBar.classList.toggle("unknown", p.total === 0);
-  modalFill.style.width = p.total > 0 ? `${share * 100}%` : "100%";
-  clear(modalActions);
-}
-
-async function checkForUpdates() {
-  openUpdateModal();
-  try {
-    const out = await Bridge.checkUpdateNow();
-    if (!updateModal) return;
-    if (out.status === "current") {
-      if (modalTitle) modalTitle.textContent = t("update.upToDate", version);
-      if (modalDetail) modalDetail.textContent = "";
-      if (modalBar) modalBar.style.display = "none";
-      modalButtons("close");
-    } else if (out.status === "downloaded") {
-      showUpdateProgress({ version: out.version, received: 1, total: 1, done: true });
-    }
-    // "busy": another download is running; the progress events drive the modal
-  } catch (e) {
-    if (!updateModal) return;
-    if (modalTitle) modalTitle.textContent = t("update.checkFailed", String(e));
-    if (modalDetail) modalDetail.textContent = "";
-    if (modalBar) modalBar.style.display = "none";
-    modalButtons("close");
-  }
-}
-
 function generalSection(): HTMLElement {
   const language = h("select", {}) as HTMLSelectElement;
   for (const { tag, label } of LANGUAGES) language.append(h("option", { value: tag, text: label }));
@@ -751,11 +651,6 @@ function generalSection(): HTMLElement {
     hotkeyNote,
     message,
     h("div", { class: "row" },
-      h("label", { text: t("set.updates") }),
-      h("button", { class: "primary", text: t("set.checkUpdates"), onclick: () => void checkForUpdates() }),
-      h("span", { class: "hint", text: `Oczi ${version}` }),
-    ),
-    h("div", { class: "row" },
       h("label", { text: t("set.autostart") }),
       toggle(settings.autostart, (v) => { settings.autostart = v; void save(); }),
     ),
@@ -840,8 +735,6 @@ async function main() {
     settings = { ...settings, ...s };
     syncInternetSection();
   });
-
-  void onEvent<UpdateProgress>("update-progress", (p) => showUpdateProgress(p));
 
   // the page outlives a visit, so the monitor list is re-read when it comes back
   void onEvent<null>("settings-shown", () => {

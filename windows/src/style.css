@@ -4530,3 +4530,14 @@ html.asleep *::after {
   border-radius: 6px;
   padding: 3px 6px;
 }
+
+/* pointer drag in Tools: no text selection, cursor stays a hand while moving */
+.tile {
+  user-select: none;
+  touch-action: none;
+}
+
+body.tile-dragging,
+body.tile-dragging * {
+  cursor: grabbing !important;
+}
