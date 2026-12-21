@@ -1587,6 +1587,7 @@ pub fn run() {
             boot,
             list_monitors,
             check_update,
+            update::check_update_now,
             mark_version_seen,
             save_settings,
             set_intervals,

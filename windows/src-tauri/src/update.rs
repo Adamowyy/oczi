@@ -1,6 +1,7 @@
 // is there a newer release, one GitHub call, its installer applied after Oczi exits
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -185,7 +186,9 @@ pub struct Progress {
 }
 
 fn emit_progress(app: &AppHandle, progress: Progress) {
-    let _ = app.emit_to(crate::island::WINDOW_LABEL, "update-progress", progress);
+    // the island card and the modal inside the settings window listen to the same events
+    let _ = app.emit_to(crate::island::WINDOW_LABEL, "update-progress", progress.clone());
+    let _ = app.emit_to("settings", "update-progress", progress);
 }
 
 /// Downloads the installer, refusing a checksum or size that does not match
@@ -363,15 +366,142 @@ pub fn pending() -> Option<Ready> {
     best
 }
 
-/// Called once from `setup`, off the UI thread, offline and dev builds do nothing
-pub fn start(app: tauri::AppHandle) {
-    // OCZI_UPDATE_FROM pretends this is an older version, to watch the bar on a dev build
-    let forced = std::env::var("OCZI_UPDATE_FROM")
+/// True while an installer is coming down: one download at a time
+static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+
+/// The version a release is compared against; OCZI_UPDATE_FROM pretends an older one
+fn current_marker() -> String {
+    std::env::var("OCZI_UPDATE_FROM")
         .ok()
         .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-    if installed_exe().is_none() && forced.is_none() {
-        // a build run from target is somebody's own copy
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// What the Check for updates button gets back
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outcome {
+    /// current | busy | downloaded
+    pub status: String,
+    pub version: String,
+}
+
+/// A build run from target is somebody's own copy: nothing to swap into
+fn can_replace() -> bool {
+    installed_exe().is_some()
+        || std::env::var("OCZI_UPDATE_FROM")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+}
+
+/// Settings → General → Check for updates: asks GitHub and downloads at once.
+/// Progress leaves as update-progress events so both the settings modal and the island card move.
+pub async fn check_now(app: &tauri::AppHandle) -> Result<Outcome, String> {
+    // a copy run from target still checks and downloads; only the swap needs an installed one
+    let current = current_marker();
+    fetch_and_download(app, &current).await
+}
+
+async fn fetch_and_download(app: &tauri::AppHandle, current: &str) -> Result<Outcome, String> {
+    if DOWNLOADING.swap(true, Ordering::SeqCst) {
+        return Ok(Outcome {
+            status: "busy".into(),
+            version: String::new(),
+        });
+    }
+    let result = fetch_and_download_inner(app, current).await;
+    DOWNLOADING.store(false, Ordering::SeqCst);
+    result
+}
+
+async fn fetch_and_download_inner(app: &tauri::AppHandle, current: &str) -> Result<Outcome, String> {
+    let body = release_json()
+        .await
+        .ok_or_else(|| "could not reach GitHub".to_string())?;
+    let tag = body.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
+    let version = version_of_tag(tag);
+    if !is_newer(&version, current) {
+        return Ok(Outcome {
+            status: "current".into(),
+            version: current.to_string(),
+        });
+    }
+    let Some(asset) = installer_of(&body, &version) else {
+        crate::log::line(format!("update: {version} carries no installer with a checksum"));
+        return Err("the release carries no installer with a checksum".into());
+    };
+    crate::log::line(format!("update: {version} found, downloading"));
+    // the bar is on screen before the first byte lands, so nobody stares at nothing
+    emit_progress(
+        app,
+        Progress {
+            version: version.clone(),
+            received: 0,
+            total: 0,
+            done: false,
+        },
+    );
+    let reporter = app.clone();
+    let reported = version.clone();
+    let Some(ready) = download(&version, &asset, move |received, total| {
+        emit_progress(
+            &reporter,
+            Progress {
+                version: reported.clone(),
+                received,
+                total,
+                done: false,
+            },
+        );
+    })
+    .await
+    else {
+        // a failed download leaves the bar mid-way, take the card away
+        emit_progress(
+            app,
+            Progress {
+                version: version.clone(),
+                received: 0,
+                total: 0,
+                done: true,
+            },
+        );
+        return Err("the download failed".into());
+    };
+    crate::log::line(format!(
+        "update: {} downloaded ({} B) — installs after exit",
+        ready.version, asset.size
+    ));
+    emit_progress(
+        app,
+        Progress {
+            version: ready.version.clone(),
+            received: asset.size,
+            total: asset.size,
+            done: true,
+        },
+    );
+    // so the card can say the app already has it
+    let _ = app.emit_to(crate::island::WINDOW_LABEL, "update-ready", ready.clone());
+    if arm(&ready) {
+        crate::log::line("update: swap armed".to_string());
+    }
+    Ok(Outcome {
+        status: "downloaded".into(),
+        version: ready.version,
+    })
+}
+
+/// The command behind Settings → General → Check for updates
+#[tauri::command]
+pub async fn check_update_now(app: AppHandle) -> Result<Outcome, String> {
+    check_now(&app).await
+}
+
+/// Called once from `setup`, off the UI thread, offline and dev builds do nothing
+pub fn start(app: tauri::AppHandle) {
+    if !can_replace() {
         return;
     }
     tauri::async_runtime::spawn(async move {
@@ -382,67 +512,9 @@ pub fn start(app: tauri::AppHandle) {
                 crate::log::line(format!("update: {} waits for the next exit", ready.version));
             }
         }
-        let current = forced.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-        let current = current.as_str();
-        let Some(body) = release_json().await else {
-            return;
-        };
-        let tag = body.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
-        let version = version_of_tag(tag);
-        if !is_newer(&version, current) {
-            return;
-        }
-        let Some(asset) = installer_of(&body, &version) else {
-            crate::log::line(format!(
-                "update: {version} carries no installer with a checksum"
-            ));
-            return;
-        };
-        crate::log::line(format!("update: {version} found, downloading"));
-        let reporter = app.clone();
-        let reported = version.clone();
-        let Some(ready) = download(&version, &asset, move |received, total| {
-            emit_progress(
-                &reporter,
-                Progress {
-                    version: reported.clone(),
-                    received,
-                    total,
-                    done: false,
-                },
-            );
-        })
-        .await
-        else {
-            // a failed download leaves the bar mid-way, take the card away
-            emit_progress(
-                &app,
-                Progress {
-                    version: version.clone(),
-                    received: 0,
-                    total: 0,
-                    done: true,
-                },
-            );
-            return;
-        };
-        crate::log::line(format!(
-            "update: {} downloaded ({} B) — installs after exit",
-            ready.version, asset.size
-        ));
-        emit_progress(
-            &app,
-            Progress {
-                version: ready.version.clone(),
-                received: asset.size,
-                total: asset.size,
-                done: true,
-            },
-        );
-        // so the card can say the app already has it
-        let _ = app.emit_to(crate::island::WINDOW_LABEL, "update-ready", ready.clone());
-        if arm(&ready) {
-            crate::log::line("update: swap armed".to_string());
+        let current = current_marker();
+        if let Err(e) = fetch_and_download(&app, &current).await {
+            crate::log::line(format!("update: {e}"));
         }
     });
 }

@@ -227,14 +227,17 @@ async function main() {
     if (changed) show(t("news.title", version), t(changed));
     const update = await Bridge.checkUpdate();
     if (!update) return;
-    const line = t("news.updateLine", update.version, update.url);
-    // a card already up takes the update line as one more
-    if (changed) {
-      if (!State.newsMessage) return;
-      show(State.newsMessage.title, `${State.newsMessage.body}\n${line}`, true);
-      return;
-    }
-    show(t("news.updateTitle"), line, true);
+    // download at once: the update card shows the loading bar, then the Restart prompt
+    void Bridge.checkUpdateNow().catch(() => {
+      // no download could start (dev copy, offline): keep the plain notice
+      const line = t("news.updateLine", update.version, update.url);
+      if (changed) {
+        if (!State.newsMessage) return;
+        show(State.newsMessage.title, `${State.newsMessage.body}\n${line}`, true);
+        return;
+      }
+      show(t("news.updateTitle"), line, true);
+    });
   }
   void announce();
 

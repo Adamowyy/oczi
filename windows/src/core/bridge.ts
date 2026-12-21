@@ -235,6 +235,10 @@ export const Bridge = {
   /** A newer release than the running one, or null; checked once per launch */
   checkUpdate: () => call<UpdateInfo>("check_update"),
 
+  /** Checks and downloads right away; progress arrives as update-progress events */
+  checkUpdateNow: () =>
+    callOrThrow<{ status: string; version: string }>("check_update_now"),
+
   /** Records that this version's card has been shown, so it appears once. */
   markVersionSeen: (version: string) => call<void>("mark_version_seen", { version }),
 
