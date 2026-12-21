@@ -209,7 +209,7 @@ function buildHome(actions: ViewActions): ViewHost {
   };
 }
 
-// ── Tools: a grid of tiles; a tile opens the tool's own card ──────────────────
+// ── Tools: a grid of tiles; a tile opens the tool's own card, dragging reorders him ──
 
 function buildOverview(actions: ViewActions): ViewHost {
   const grid = h("div", { class: "tools-grid" });
@@ -217,11 +217,15 @@ function buildOverview(actions: ViewActions): ViewHost {
   const detail = h("div", { class: "tools-detail" });
   const back = h(
     "button",
-    { class: "tools-back", title: t("tools.title"), onclick: () => {
-      detailOpen = false;
-      detailKey = "";
-      State.notify();
-    } },
+    {
+      class: "tools-back",
+      title: t("tools.title"),
+      onclick: () => {
+        detailOpen = false;
+        detailKey = "";
+        State.notify();
+      },
+    },
     svg(ICONS.chevronLeft, 11),
     h("span", { text: t("tools.title") }),
   );
@@ -254,6 +258,7 @@ function buildOverview(actions: ViewActions): ViewHost {
   let detailOpen = false;
   let detailKey = "";
   let tileKey = "";
+  let dragId: string | null = null;
 
   const hooks: IntegrationCardHooks = {
     get detailOpen() {
@@ -270,6 +275,61 @@ function buildOverview(actions: ViewActions): ViewHost {
     openSettings: () => actions.openSettingsWindow(),
   };
 
+  /** Drag a tile onto another: the moved one lands in its place, the home takes the first four */
+  function reorder(fromId: string, toId: string) {
+    const list = State.settings.activeIntegrations.slice();
+    const from = list.indexOf(fromId);
+    const to = list.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    list.splice(from, 1);
+    list.splice(to, 0, fromId);
+    State.settings.activeIntegrations = list;
+    State.loadIntegrationTasks();
+    void Bridge.saveSettings(State.settings);
+    tileKey = "";
+    State.notify();
+  }
+
+  function clearDragMarks() {
+    for (const node of Array.from(grid.querySelectorAll(".tile"))) {
+      node.classList.remove("dragging", "drop");
+    }
+  }
+
+  function dragStart(e: Event, id: string) {
+    const de = e as DragEvent;
+    dragId = id;
+    (de.currentTarget as HTMLElement).classList.add("dragging");
+    de.dataTransfer?.setData("text/plain", id);
+    if (de.dataTransfer) de.dataTransfer.effectAllowed = "move";
+  }
+
+  function dragOver(e: Event, id: string) {
+    if (!dragId || dragId === id) return;
+    const de = e as DragEvent;
+    de.preventDefault();
+    if (de.dataTransfer) de.dataTransfer.dropEffect = "move";
+    (de.currentTarget as HTMLElement).classList.add("drop");
+  }
+
+  function dragLeave(e: Event) {
+    ((e as DragEvent).currentTarget as HTMLElement).classList.remove("drop");
+  }
+
+  function dropOn(e: Event, id: string) {
+    const de = e as DragEvent;
+    de.preventDefault();
+    const moved = dragId ?? de.dataTransfer?.getData("text/plain") ?? "";
+    clearDragMarks();
+    dragId = null;
+    if (moved && moved !== id) reorder(moved, id);
+  }
+
+  function dragEnd() {
+    dragId = null;
+    clearDragMarks();
+  }
+
   function buildTile(task: AgentTask): HTMLElement {
     const info = State.integrations[task.id];
     const running = task.state === "working";
@@ -282,11 +342,11 @@ function buildOverview(actions: ViewActions): ViewHost {
         : configured
           ? t("tools.ready")
           : t("int.missingKey");
-    const mono = task.name.length <= 2 ? task.name : task.name.slice(0, 1);
     return h(
       "button",
       {
         class: "tile",
+        draggable: "true",
         onclick: () => {
           actions.blip();
           actions.setFocus(task.id);
@@ -304,8 +364,13 @@ function buildOverview(actions: ViewActions): ViewHost {
           detailKey = "";
           State.notify();
         },
+        ondragstart: (e) => dragStart(e, task.id),
+        ondragover: (e) => dragOver(e, task.id),
+        ondragleave: dragLeave,
+        ondrop: (e) => dropOn(e, task.id),
+        ondragend: dragEnd,
       },
-      h("span", { class: "tile-badge", text: mono }),
+      h("span", { class: "tile-avatar" }, createMiniBot(task, 24)),
       h(
         "span",
         { class: "tile-text" },
@@ -345,6 +410,7 @@ function buildOverview(actions: ViewActions): ViewHost {
             detailKey = key;
             clear(detail);
             detail.append(renderIntegrationCard(task, hooks));
+            pruneMiniBots();
           }
         } else if (detailKey !== "") {
           detailKey = "";
@@ -371,6 +437,7 @@ function buildOverview(actions: ViewActions): ViewHost {
         tileKey = key;
         clear(grid);
         for (const t of tasks) grid.append(buildTile(t));
+        pruneMiniBots();
       }
     },
   };

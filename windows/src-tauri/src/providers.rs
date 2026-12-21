@@ -9,6 +9,8 @@ pub enum Reasoning {
     ThinkingSwitch,
     /// Gemini can only pick a level, `low` is the floor since some models reject `minimal`
     EffortLevel,
+    /// Claude's OpenAI layer ignores reasoning fields and 400s on a temperature
+    Plain,
 }
 
 pub struct Provider {
@@ -49,7 +51,18 @@ pub const GEMINI: Provider = Provider {
     reasoning: Reasoning::EffortLevel,
 };
 
-pub const PROVIDERS: [&Provider; 2] = [&DEEPSEEK, &GEMINI];
+/// Claude through Anthropic's OpenAI compatibility layer; thinking is on by default there
+pub const CLAUDE: Provider = Provider {
+    id: "claude",
+    label: "Claude",
+    endpoint: "https://api.anthropic.com/v1/chat/completions",
+    key_name: "claude-api-key",
+    models: &["claude-sonnet-5-5", "claude-haiku-5-5"],
+    default_model: "claude-sonnet-5-5",
+    reasoning: Reasoning::Plain,
+};
+
+pub const PROVIDERS: [&Provider; 3] = [&DEEPSEEK, &GEMINI, &CLAUDE];
 
 /// The provider a fresh install talks to
 pub const DEFAULT_PROVIDER: &str = DEEPSEEK.id;
@@ -89,6 +102,8 @@ pub fn apply_reasoning(body: &mut Value, provider: &Provider, thinking: bool) {
             let _ = thinking;
             body["reasoning_effort"] = json!("minimal");
         }
+        // nothing to send: the compatibility layer ignores reasoning fields
+        Reasoning::Plain => {}
     }
 }
 

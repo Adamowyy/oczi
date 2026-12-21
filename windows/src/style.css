@@ -4464,3 +4464,44 @@ html.asleep *::after {
 .int-back:hover {
   color: var(--ink);
 }
+
+/* ── 0.6 tools: a little Oczi per tile, and drag to reorder ──────────────── */
+
+.tile {
+  cursor: grab;
+}
+
+.tile:active {
+  cursor: grabbing;
+}
+
+.tile-avatar {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.04)),
+    rgba(255, 255, 255, 0.02);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.tile.dragging {
+  opacity: 0.4;
+  cursor: grabbing;
+}
+
+.tile.drop {
+  border-color: rgba(90, 209, 230, 0.7);
+  box-shadow:
+    inset 0 0 0 1px rgba(90, 209, 230, 0.5),
+    0 10px 24px rgba(0, 0, 0, 0.35);
+  background: rgba(90, 209, 230, 0.09);
+}
+
+/* the answer text sits a step brighter than the muted labels around it */
+.reply {
+  color: #d5dae2;
+}

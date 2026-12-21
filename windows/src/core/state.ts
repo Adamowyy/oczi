@@ -616,16 +616,17 @@ class AppState {
     this.notify();
   }
 
-  /** Only the pills switched on in settings */
+  /** Only the pills switched on in settings, in the order the user arranged them */
   loadIntegrationTasks() {
-    for (const proto of INTEGRATION_AGENTS) {
-      const shouldLoad = this.settings.activeIntegrations.includes(proto.id);
-      const idx = this.tasks.findIndex((t) => t.id === proto.id);
-      if (shouldLoad && idx < 0) this.tasks.push({ ...proto, steps: [] });
-      if (!shouldLoad && idx >= 0) this.tasks.splice(idx, 1);
+    const next: AgentTask[] = [];
+    for (const id of this.settings.activeIntegrations) {
+      const proto = INTEGRATION_AGENTS.find((a) => a.id === id);
+      if (!proto) continue;
+      const existing = this.tasks.find((t) => t.id === id);
+      next.push(existing ?? { ...proto, steps: [] });
     }
-    // Keep the declared order so pills never shuffle.
-    this.tasks.sort((a, b) => INTEGRATION_IDS.indexOf(a.id) - INTEGRATION_IDS.indexOf(b.id));
+    // Same array instance, reordered in place: the tools drag and the home capsules read it
+    this.tasks.splice(0, this.tasks.length, ...next);
     if (!this.focusId || !this.tasks.some((t) => t.id === this.focusId)) {
       this.focusId = this.tasks[0]?.id ?? null;
     }
@@ -637,7 +638,7 @@ class AppState {
     if (active.includes(id)) {
       this.settings.activeIntegrations = active.filter((x) => x !== id);
     } else {
-      if (active.length >= 4) return;
+      if (active.length >= 6) return;
       this.settings.activeIntegrations = [...active, id];
     }
     this.loadIntegrationTasks();

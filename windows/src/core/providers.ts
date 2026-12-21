@@ -40,6 +40,17 @@ export const CHAT_PROVIDERS: ChatProvider[] = [
     ],
     note: "set.freeTier",
   },
+  {
+    id: "claude",
+    label: "Claude",
+    key: "claude-api-key",
+    placeholder: "sk-ant…",
+    keyUrl: "https://platform.claude.com/keys/api-keys",
+    models: [
+      ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
+      ["claude-haiku-5-5", "Claude Haiku 5.5"],
+    ],
+  },
 ];
 
 /** Falls back to the first provider, same as `providers::get` */

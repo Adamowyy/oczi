@@ -27,10 +27,6 @@ const BOT_OVERHANG = 40;
 /** Same margin as the Rust hit test in island.rs */
 const HIT_MARGIN = 14;
 
-/** Floor a corner drag may leave; Rust clamps the same pair in island::set_panel */
-const RESIZE_MIN_W = 320;
-const RESIZE_MIN_H = 96;
-
 /** A click this soon after the card appears is one already on its way */
 const REMINDER_GRACE_MS = 3000;
 /** Idle rate; the engine is clock-driven, so it looks the same at any rate */
@@ -916,10 +912,12 @@ export class Island {
   private targetSize(): { w: number; h: number; r: number } {
     // A dragged size wins, and is not clamped by the window that follows a call behind
     if (State.mode === "expanded" && this.resize) {
-      const maxW = Math.max(EXPANDED_W, window.screen.availWidth - 24);
-      const maxH = Math.max(RESIZE_MIN_H + 40, window.screen.availHeight - 80);
-      const w = clamp(this.resize.w, RESIZE_MIN_W, maxW);
-      const h = clamp(this.resize.h, RESIZE_MIN_H, maxH);
+      // the island can be pulled bigger for a moment, never smaller than its own size
+      const floor = islandSize("expanded", State.view, State.chatHistory.length);
+      const maxW = Math.max(floor.w, EXPANDED_W, window.screen.availWidth - 24);
+      const maxH = Math.max(floor.h + 40, window.screen.availHeight - 80);
+      const w = clamp(this.resize.w, floor.w, maxW);
+      const h = clamp(this.resize.h, floor.h, maxH);
       return { w, h, r: EXPANDED_CORNER };
     }
     const { w, h } = islandSize(State.mode, State.view, State.chatHistory.length);
@@ -1487,10 +1485,12 @@ export class Island {
       // The island is centred, so twice the pointer's travel keeps the corner under it
       const wantedW = startW + (e.screenX - fromX) * 2;
       const wantedH = startH + (e.screenY - fromY);
-      const maxW = Math.max(EXPANDED_W, window.screen.availWidth - 24);
-      const maxH = Math.max(RESIZE_MIN_H + 40, window.screen.availHeight - 80);
-      const w = Math.round(clamp(wantedW, RESIZE_MIN_W, maxW));
-      const h = Math.round(clamp(wantedH, RESIZE_MIN_H, maxH));
+      // shrinking is locked at the island's own size; growing stays free
+      const floor = islandSize("expanded", State.view, State.chatHistory.length);
+      const maxW = Math.max(floor.w, EXPANDED_W, window.screen.availWidth - 24);
+      const maxH = Math.max(floor.h + 40, window.screen.availHeight - 80);
+      const w = Math.round(clamp(wantedW, floor.w, maxW));
+      const h = Math.round(clamp(wantedH, floor.h, maxH));
       if (this.resize && this.resize.w === w && this.resize.h === h) return;
       this.resize = { w, h };
       this.animateGeometry(false);

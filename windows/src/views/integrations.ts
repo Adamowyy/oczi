@@ -98,7 +98,7 @@ function idleCard(task: AgentTask, openSettings: () => void): HTMLElement {
   return h(
     "div",
     { class: "int-card" },
-    header(task.color, task.name, "Integracja"),
+    header(task.color, task.name, t("int.kind")),
     h("div", { class: "int-status" }, dot(statusColor, 5), h("span", { text: label })),
     actions,
   );
@@ -135,7 +135,7 @@ function vercelDetail(onBack: () => void): HTMLElement {
   if (d.commitMessage) body.append(h("div", { class: "int-commit", text: String(d.commitMessage) }));
   const meta = h("div", { class: "int-meta" });
   if (d.branch) meta.append(h("span", { text: String(d.branch) }));
-  meta.append(h("span", { text: `${timeAgo(d.createdAt)} temu` }));
+  meta.append(h("span", { text: t("int.ago", timeAgo(d.createdAt)) }));
   body.append(meta);
   if (d.url) {
     body.append(
@@ -182,7 +182,7 @@ function resendCard(): HTMLElement {
     if (i === 0 && e.subject) cells.push(h("span", { class: "int-sub", text: String(e.subject) }));
     rows.append(listRow(accent, i === 0, ...cells));
   });
-  return h("div", { class: "int-card" }, header("#22C55E", "Resend", "E-maile", extra), rows);
+  return h("div", { class: "int-card" }, header("#22C55E", "Resend", t("int.emails"), extra), rows);
 }
 
 
@@ -209,7 +209,7 @@ function githubCard(): HTMLElement {
       "div",
       { class: "int-stats" },
       statRow(ICONS.star, "#F5A524", t("int.starsTotal"), fmt(stars)),
-      statRow(ICONS.stack, "#6B7079", "Repozytoria", String(repos)),
+      statRow(ICONS.stack, "#6B7079", t("int.repos"), String(repos)),
     ),
   );
 }

@@ -8,6 +8,7 @@ const SERVICE: &str = "oczi";
 pub const KNOWN_KEYS: &[&str] = &[
     "deepseek-api-key",
     "gemini-api-key",
+    "claude-api-key",
     "n8n-url",
     "n8n-api-key",
     "vercel-token",

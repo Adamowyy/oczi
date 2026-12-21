@@ -1077,7 +1077,8 @@ fn server_search_report(message: &Value) -> (usize, bool) {
 /// The sampling knobs every request carries, so all three bodies sample alike
 fn tune(body: &mut Value, provider: &Provider, thinking: bool) {
     body["max_tokens"] = json!(if thinking { MAX_TOKENS_THINKING } else { MAX_TOKENS });
-    if !thinking {
+    // Claude 4.7 and later answer 400 to a temperature below 1, so it is omitted there
+    if !thinking && !matches!(provider.reasoning, providers::Reasoning::Plain) {
         body["temperature"] = json!(TEMPERATURE);
     }
     providers::apply_reasoning(body, provider, thinking);
@@ -1880,6 +1881,14 @@ mod tests {
         tune(&mut gemini, &providers::GEMINI, false);
         assert_eq!(gemini["temperature"], json!(TEMPERATURE));
         assert_eq!(gemini["reasoning_effort"], json!("minimal"));
+
+        // Claude gets no temperature and no reasoning field, its layer 400s on them
+        let mut claude = json!({});
+        tune(&mut claude, &providers::CLAUDE, false);
+        assert!(claude.get("temperature").is_none());
+        assert!(claude.get("thinking").is_none());
+        assert!(claude.get("reasoning_effort").is_none());
+        assert_eq!(claude["max_tokens"], json!(MAX_TOKENS));
     }
 
     #[test]
