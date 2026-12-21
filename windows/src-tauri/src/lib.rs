@@ -802,6 +802,17 @@ fn media_control(action: String) {
     media::control(&action);
 }
 
+/// Master volume, the music card's slider reads it on build and writes it on drag
+#[tauri::command]
+fn media_volume_get() -> Option<u8> {
+    media::volume()
+}
+
+#[tauri::command]
+fn media_volume(percent: f64) {
+    media::set_volume(percent as f32);
+}
+
 /// Lets the island write to the same log as the Rust side
 #[tauri::command]
 fn log_line(message: String) {
@@ -1647,6 +1658,8 @@ pub fn run() {
             agents::claude_hooks_remove,
             agents::hermes_plugin_install,
             media_control,
+            media_volume_get,
+            media_volume,
             open_n8n,
             reminders_list,
             reminder_add,

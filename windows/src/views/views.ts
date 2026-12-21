@@ -23,6 +23,7 @@ import { buildFieldActions, buildTopCluster } from "./controls";
 import { createMiniBot, pruneMiniBots } from "../bot/minibots";
 import { buildChoose, buildUpload, buildUploading } from "./upload";
 import { renderIntegrationCard, type IntegrationCardHooks } from "./integrations";
+import { buildMusicCard, musicKey, musicPlaying } from "./music";
 import { debloatLabel } from "../core/debloat-labels";
 
 export interface ViewActions {
@@ -219,16 +220,21 @@ function buildHome(actions: ViewActions): ViewHost {
   return {
     el,
     sync() {
-      // only the capsules the user switched on, in the declared order
+      // while something plays the now-playing card takes the capsules' slot, the composer stays
+      const player = musicPlaying();
       const shown = State.tasks.slice(0, 4);
-      const key = shown.map((t) => `${t.id}:${t.pillBadge ?? ""}`).join("|");
+      const key = player
+        ? `music:${musicKey()}`
+        : shown.map((t) => `${t.id}:${t.pillBadge ?? ""}`).join("|");
       if (key !== pillKey) {
         pillKey = key;
         clear(pills);
-        for (const t of shown) pills.append(buildPill(t, actions));
+        pills.classList.toggle("player", player);
+        if (player) pills.append(buildMusicCard());
+        else for (const t of shown) pills.append(buildPill(t, actions));
         pruneMiniBots();
       }
-      pills.style.display = shown.length === 0 ? "none" : "";
+      pills.style.display = !player && shown.length === 0 ? "none" : "";
     },
   };
 }

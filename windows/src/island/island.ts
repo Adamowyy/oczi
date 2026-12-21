@@ -1054,9 +1054,11 @@ export class Island {
       Sound.resume();
       State.lastActivity = performance.now();
       if (State.mode !== "expanded") {
-        // A click on the compact island opens what is worth looking at
-        if (musicPlaying()) State.setFocus("integration_music");
-        this.revealOrOpen(musicPlaying() ? "overview" : State.defaultView());
+        // A click on the compact island opens what is worth looking at: with music on
+        // that is home, where the now-playing card sits beside the chat field
+        const player = musicPlaying();
+        if (player) State.setFocus("integration_music");
+        this.revealOrOpen(player ? "home" : State.defaultView());
         return;
       }
       if (this.isBotHit(e.clientX, e.clientY)) {

@@ -330,6 +330,10 @@ export const Bridge = {
   mediaControl: (action: "toggle" | "next" | "prev") =>
     call<void>("media_control", { action }),
 
+  /** Master system volume, 0–100, for the music card's slider */
+  mediaVolumeGet: () => call<number | null>("media_volume_get"),
+  mediaVolume: (percent: number) => call<void>("media_volume", { percent }),
+
   /** Stops the integration pollers, not just the island */
   setPaused: (paused: boolean) => call<void>("set_paused", { paused }),
 

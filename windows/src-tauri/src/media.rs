@@ -11,6 +11,9 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager, GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
 use crate::integrations;
@@ -31,6 +34,30 @@ pub fn control(action: &str) {
             let _ = tx.send(action.to_string());
         }
     }
+}
+
+/// The default render endpoint's volume knob, the same one the taskbar slider drives
+fn endpoint() -> Option<IAudioEndpointVolume> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        device.Activate(CLSCTX_ALL, None).ok()
+    }
+}
+
+/// Master volume as a whole percent, read on demand by the music card
+pub fn volume() -> Option<u8> {
+    let endpoint = endpoint()?;
+    let scalar = unsafe { endpoint.GetMasterVolumeLevelScalar().ok()? };
+    Some((scalar.clamp(0.0, 1.0) * 100.0).round() as u8)
+}
+
+/// Sets the master volume, called from the slider; failures just leave it where it was
+pub fn set_volume(percent: f32) {
+    let Some(endpoint) = endpoint() else { return };
+    let scalar = (percent / 100.0).clamp(0.0, 1.0);
+    let _ = unsafe { endpoint.SetMasterVolumeLevelScalar(scalar, std::ptr::null()) };
 }
 
 /// True while the island is folded away with nothing near it
@@ -265,5 +292,22 @@ fn player_name(source: &str) -> String {
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{set_volume, volume};
+
+    /// The slider's whole backing: a machine with a sound card reports 0–100 and a
+    /// round trip leaves it where it was; a machine without one must not panic.
+    #[test]
+    fn the_master_volume_round_trips() {
+        let Some(before) = volume() else { return };
+        assert!(before <= 100);
+        set_volume(before as f32);
+        let after = volume().expect("volume still readable after a write");
+        assert!(after.abs_diff(before) <= 1, "{before} -> {after}");
     }
 }

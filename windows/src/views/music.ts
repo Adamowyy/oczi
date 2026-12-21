@@ -28,6 +28,9 @@ export function musicKey(): string {
   return [d.playing, d.status, d.title, d.artist, d.app, d.durationSecs, d.canPrev, d.canNext, d.canToggle].join("|");
 }
 
+/** Last volume the slider saw, so a rebuilt card does not jump before the read lands */
+let lastVolume: number | null = null;
+
 function fmt(secs: number): string {
   if (!Number.isFinite(secs) || secs <= 0) return "0:00";
   const total = Math.floor(secs);
@@ -77,6 +80,9 @@ function pump() {
   }
 }
 
+function paintRange(range: HTMLInputElement, value: number) {
+  range.style.setProperty("--val", `${Math.max(0, Math.min(100, value))}%`);
+}
 
 export function buildMusicCard(): HTMLElement {
   const d = data();
@@ -92,11 +98,12 @@ export function buildMusicCard(): HTMLElement {
     action: "prev" | "toggle" | "next",
     label: string,
     enabled: boolean,
+    size = 13,
   ) => {
     const el = h(
       "button",
       { class: "music-btn", title: label, onclick: () => void Bridge.mediaControl(action) },
-      svg(icon, 11),
+      svg(icon, size, { stroke: 2.1 }),
     ) as HTMLButtonElement;
     // disabled not hidden, the row keeps its shape and the player says it cannot skip
     el.disabled = !enabled;
@@ -112,9 +119,37 @@ export function buildMusicCard(): HTMLElement {
       title: playing ? t("int.pause") : t("int.play"),
       onclick: () => void Bridge.mediaControl("toggle"),
     },
-    svg(playing ? ICONS.pause : ICONS.play, 11),
+    svg(playing ? ICONS.pause : ICONS.play, 15, { stroke: 2.4 }),
   ) as HTMLButtonElement;
   toggle.disabled = d.canToggle !== true;
+
+  // master volume: read once per card, written as the knob moves
+  const range = h("input", {
+    type: "range",
+    class: "music-range",
+    min: "0",
+    max: "100",
+    step: "1",
+    title: t("int.volume"),
+  }) as HTMLInputElement;
+  range.value = String(lastVolume ?? 50);
+  paintRange(range, lastVolume ?? 50);
+  range.addEventListener("input", () => {
+    const value = Number(range.value);
+    lastVolume = value;
+    paintRange(range, value);
+    void Bridge.mediaVolume(value);
+  });
+  void Bridge.mediaVolumeGet()
+    .then((value) => {
+      if (value == null) return;
+      lastVolume = value;
+      if (!range.matches(":active")) {
+        range.value = String(value);
+        paintRange(range, value);
+      }
+    })
+    .catch(() => {});
 
   // one fact per line, sharing one is what cut both off
   const meta = h("div", { class: "music-meta" });
@@ -129,7 +164,18 @@ export function buildMusicCard(): HTMLElement {
     h("div", { class: "music-title", text: title }),
     app || artist ? meta : null,
     h("div", { class: "music-track" }, fill),
-    h("div", { class: "music-controls" }, button(ICONS.prev, "prev", t("int.prev"), d.canPrev === true), toggle, button(ICONS.next, "next", t("int.next"), d.canNext === true)),
+    h(
+      "div",
+      { class: "music-controls" },
+      h(
+        "div",
+        { class: "music-transport" },
+        button(ICONS.prev, "prev", t("int.prev"), d.canPrev === true),
+        toggle,
+        button(ICONS.next, "next", t("int.next"), d.canNext === true),
+      ),
+      h("div", { class: "music-vol" }, svg(ICONS.speakerOn, 13), range),
+    ),
   );
 
   const entry: Live = { el: card, at: performance.now(), position, duration, playing };
