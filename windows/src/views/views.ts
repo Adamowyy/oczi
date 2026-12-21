@@ -81,7 +81,31 @@ function btn(
 
 export function buildHeader(actions: ViewActions): ViewHost {
   const homeBtn = h("button", { class: "tab", title: t("tab.home"), onclick: () => go("home") }, svg(ICONS.house, 16));
+  const updateBtn = h("button", { title: t("set.checkUpdates") }, svg(ICONS.refresh, 14));
   const gearBtn = h("button", { title: t("int.tip"), onclick: () => go("settings") }, svg(ICONS.gear, 16));
+  let checking = false;
+  updateBtn.addEventListener("click", async () => {
+    if (checking) return;
+    checking = true;
+    actions.blip();
+    updateBtn.classList.add("checking");
+    try {
+      const out = await Bridge.checkUpdateNow();
+      void Bridge.log(`update: check ${out.status}`);
+      // A newer release opens the update card by itself; only the plain answer needs a card
+      if (out.status === "current") {
+        State.noteMessage = t("update.upToDate", out.version);
+        actions.setView("note");
+        actions.holdOpen(3);
+      }
+    } catch (e) {
+      State.noteMessage = t("update.checkFailed", String(e).replace(/^Error:\s*/, ""));
+      actions.setView("note");
+      actions.holdOpen(3);
+    }
+    checking = false;
+    updateBtn.classList.remove("checking");
+  });
 
   function go(v: IslandViewName) {
     actions.blip();
@@ -92,7 +116,7 @@ export function buildHeader(actions: ViewActions): ViewHost {
     "div",
     { id: "header" },
     h("div", { class: "tabs" }, homeBtn),
-    h("div", { class: "header-actions" }, gearBtn),
+    h("div", { class: "header-actions" }, updateBtn, gearBtn),
   );
 
   return {
@@ -915,23 +939,6 @@ function buildSettings(actions: ViewActions): ViewHost {
   );
   // The key can only be asked about, never read, so the badge comes from Rust
   const keyBadge = h("span", { class: "status-badge" });
-  const updateStatus = h("span", { class: "grow" });
-  let updateBusy = false;
-  let updateMessage = "";
-  async function checkUpdates() {
-    if (updateBusy) return;
-    updateBusy = true;
-    updateMessage = t("update.checking");
-    State.notify();
-    try {
-      const out = await Bridge.checkUpdateNow();
-      updateMessage = out.status === "current" ? t("update.upToDate", out.version) : "";
-    } catch (e) {
-      updateMessage = t("update.checkFailed", String(e));
-    }
-    updateBusy = false;
-    State.notify();
-  }
   let hasKey = false;
   let lastKeyCheck = -Infinity;
   async function refreshKey() {
@@ -960,17 +967,6 @@ function buildSettings(actions: ViewActions): ViewHost {
     ),
     h(
       "div",
-      { class: "settings-row" },
-      svg(ICONS.refresh, 12),
-      updateStatus,
-      h(
-        "button",
-        { class: "btn secondary", onclick: () => void checkUpdates() },
-        document.createTextNode(t("set.checkUpdates")),
-      ),
-    ),
-    h(
-      "div",
       { class: "settings-row", style: "gap:14px" },
       keyBadge,
       h("div", { class: "grow" }),
@@ -994,7 +990,6 @@ function buildSettings(actions: ViewActions): ViewHost {
       notchButtons.forEach((b, i) => b.classList.toggle("on", s.notchHideInterval === [5, 30, 60][i]));
       // Polled so a key saved in the settings window shows without a restart
       if (performance.now() - lastKeyCheck > 1500) void refreshKey();
-      updateStatus.textContent = updateMessage || t("set.updates");
       clear(keyBadge);
       keyBadge.append(dot(hasKey ? "#22C55E" : "#F4505E", 6), h("span", { text: chatLabel(State.settings.provider) }));
     },

@@ -363,7 +363,8 @@ body {
 .header-actions {
   margin-left: auto;
   display: flex;
-  gap: 14px;
+  align-items: center;
+  gap: 8px;
   padding-right: 16px;
 }
 
@@ -4367,6 +4368,16 @@ html.asleep *::after {
 .header-actions button.on {
   background: rgba(255, 255, 255, 0.12);
   color: var(--ink);
+}
+
+.header-actions button.checking svg {
+  animation: header-spin 0.9s linear infinite;
+}
+
+@keyframes header-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* integration cards: readable labels and a real price size */
