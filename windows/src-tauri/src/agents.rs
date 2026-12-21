@@ -459,6 +459,67 @@ pub fn hermes_plugin_installed() -> bool {
     hermes_home().join("plugins").join("oczi").join("__init__.py").is_file()
 }
 
+/// True when HERMES_HOME/config.yaml lists the plugin under plugins.enabled
+pub fn hermes_plugin_enabled() -> bool {
+    let Ok(text) = std::fs::read_to_string(hermes_home().join("config.yaml")) else {
+        return false;
+    };
+    config_lists_enabled(&text, "oczi")
+}
+
+fn config_lists_enabled(text: &str, name: &str) -> bool {
+    let mut in_plugins = false;
+    let mut enabled_indent: Option<usize> = None;
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if !in_plugins {
+            if indent == 0 && trimmed == "plugins:" {
+                in_plugins = true;
+            }
+            continue;
+        }
+        if indent == 0 {
+            // left the plugins block
+            in_plugins = false;
+            enabled_indent = None;
+            if trimmed == "plugins:" {
+                in_plugins = true;
+            }
+            continue;
+        }
+        if let Some(list_indent) = enabled_indent {
+            if indent > list_indent && trimmed.starts_with("- ") {
+                let item = trimmed[2..].trim().trim_matches('"').trim_matches('\'');
+                if item == name {
+                    return true;
+                }
+                continue;
+            }
+            if indent <= list_indent {
+                enabled_indent = None;
+            }
+        }
+        if enabled_indent.is_none() && trimmed == "enabled:" {
+            enabled_indent = Some(indent);
+        } else if enabled_indent.is_none() && trimmed.starts_with("enabled: [") {
+            let inner = trimmed.trim_start_matches("enabled: [");
+            let inner = inner.trim_end_matches(']');
+            if inner
+                .split(',')
+                .any(|part| part.trim().trim_matches('"').trim_matches('\'') == name)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 const HERMES_MANIFEST: &str = r#"name: oczi
 version: 1.0.0
 description: Shows Hermes Agent sessions live in Oczi, the pill at the top of the screen
@@ -618,6 +679,7 @@ pub fn hermes_plugin_install() -> Result<Value, String> {
     refresh_now();
     Ok(json!({
         "path": dir.to_string_lossy(),
+        "enabled": hermes_plugin_enabled(),
         "enableCommand": "hermes plugins enable oczi",
     }))
 }
@@ -668,6 +730,7 @@ fn hermes_data() -> Value {
     json!({
         "sessions": sessions_for("hermes"),
         "installed": hermes_plugin_installed(),
+        "enabled": hermes_plugin_enabled(),
         "home": hermes_home().to_string_lossy(),
         "enableCommand": "hermes plugins enable oczi",
     })
@@ -924,6 +987,19 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["hooks"][0]["command"], "notify-send done");
         assert_eq!(root["model"], "opus");
+    }
+
+    #[test]
+    fn hermes_plugin_enabled_reads_the_plugins_block() {
+        let cfg = "chat:\n  model: x\nplugins:\n  enabled:\n    - google\n    - oczi\n  disabled: []\nnext: 1\n";
+        assert!(config_lists_enabled(cfg, "oczi"));
+        assert!(!config_lists_enabled(cfg, "other"));
+        let inline = "plugins:\n  enabled: [google, oczi]\n";
+        assert!(config_lists_enabled(inline, "oczi"));
+        let disabled = "plugins:\n  enabled:\n    - google\n  disabled:\n    - oczi\n";
+        assert!(!config_lists_enabled(disabled, "oczi"));
+        let elsewhere = "other:\n  enabled:\n    - oczi\n";
+        assert!(!config_lists_enabled(elsewhere, "oczi"));
     }
 
     #[test]

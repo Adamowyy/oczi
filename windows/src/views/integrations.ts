@@ -559,11 +559,15 @@ function hermesCard(task: AgentTask): HTMLElement {
   const installed = data.installed === true;
   const foot = h("div", { class: "int-install" });
   if (installed) {
-    foot.append(
-      h("span", { class: "int-msg", text: t("int.pluginInstalled") }),
-      h("span", { class: "int-msg", text: t("int.enablePlugin") }),
-      h("code", { class: "int-cmd", text: String(data.enableCommand ?? "hermes plugins enable oczi") }),
-    );
+    foot.append(h("span", { class: "int-msg", text: t("int.pluginInstalled") }));
+    if (data.enabled === true) {
+      foot.append(h("span", { class: "int-msg", text: t("int.pluginEnabled") }));
+    } else {
+      foot.append(
+        h("span", { class: "int-msg", text: t("int.enablePlugin") }),
+        h("code", { class: "int-cmd", text: String(data.enableCommand ?? "hermes plugins enable oczi") }),
+      );
+    }
   } else {
     foot.append(
       h("span", { class: "int-msg", text: t("int.pluginMissing") }),
