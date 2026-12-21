@@ -1835,7 +1835,7 @@ html.asleep *::after {
 .music-card {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   width: 100%;
   min-width: 0;
   padding: 10px 13px;
@@ -1852,7 +1852,7 @@ html.asleep *::after {
   box-shadow: 0 8px 22px rgba(244, 114, 182, 0.12);
 }
 
-.home .pills.player {
+.deck .pills.player {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1896,39 +1896,19 @@ html.asleep *::after {
   text-overflow: ellipsis;
 }
 
-.music-meta {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
+.music-now {
+  flex: 1 1 auto;
   min-width: 0;
   font: 400 11px var(--font);
   color: var(--dim-2);
-}
-
-.music-meta > span {
-  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .music-card > *,
-.music-head > *,
-.music-meta > * {
+.music-head > * {
   min-width: 0;
-}
-
-.music-app {
-  flex: 0 1 auto;
-}
-
-.music-sep {
-  flex: 0 0 auto;
-  color: var(--dim-4);
-}
-
-.music-artist {
-  flex: 1 1 auto;
 }
 
 .music-track {

@@ -151,18 +151,28 @@ export function buildMusicCard(): HTMLElement {
     })
     .catch(() => {});
 
-  // one fact per line, sharing one is what cut both off
-  const meta = h("div", { class: "music-meta" });
-  if (app) meta.append(h("span", { class: "music-app", text: app }));
-  if (app && artist) meta.append(h("span", { class: "music-sep", text: "·" }));
-  if (artist) meta.append(h("span", { class: "music-artist", text: artist }));
+  // app and artist share the header line, the title keeps the full width below it
+  const now = [app, artist].filter(Boolean).join(" · ");
+
+  const volume = h(
+    "div",
+    { class: "music-vol" },
+    svg(ICONS.speakerOn, 13),
+    range,
+  );
 
   const card = h(
     "div",
     { class: playing ? "music-card playing" : "music-card" },
-    h("div", { class: "music-head" }, dot("#F472B6", 7), h("b", { text: "Music" }), time),
+    h(
+      "div",
+      { class: "music-head" },
+      dot("#F472B6", 7),
+      h("b", { text: "Music" }),
+      now ? h("span", { class: "music-now", text: now }) : null,
+      time,
+    ),
     h("div", { class: "music-title", text: title }),
-    app || artist ? meta : null,
     h("div", { class: "music-track" }, fill),
     h(
       "div",
@@ -174,7 +184,7 @@ export function buildMusicCard(): HTMLElement {
         toggle,
         button(ICONS.next, "next", t("int.next"), d.canNext === true),
       ),
-      h("div", { class: "music-vol" }, svg(ICONS.speakerOn, 13), range),
+      volume,
     ),
   );
 
