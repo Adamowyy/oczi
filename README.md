@@ -26,7 +26,7 @@ insist, and does the small jobs without pulling you out of what you were doing.
 - **Chat**: DeepSeek, Gemini or Claude, your own key. The Gemini key is free.
 - **Reminders**: ask in the chat; a card arrives on time with **OK** and **+10 min**. Daily, working days or weekly.
 - **Routines**: say what to do and when, opening programs, pages, music, closing a process.
-- **The eye**: drag a region of the screen onto your next question.
+- **The eye**: drag a region of the screen onto your next question, or paste a screenshot from the clipboard with `Ctrl+V`.
 - **Pinned screenshots**: `Ctrl+Shift+P` pins a region on top of everything, on any monitor.
 - **Health**: one click reads load, logs, disks, startup and crashes down to the driver, then scores.
 - **Debloat**: the packages Windows brought with it, removed only where you tick, and the result read back.

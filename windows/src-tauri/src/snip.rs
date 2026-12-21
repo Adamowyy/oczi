@@ -155,6 +155,34 @@ pub fn grab(owner: &Snip) -> Result<(), String> {
     Ok(())
 }
 
+/// Width and height out of a PNG's IHDR chunk, None for anything else
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// A screenshot pasted with Ctrl+V: PNG bytes saved where a snip waits for the chat
+pub fn store_pasted(owner: &Snip, bytes: &[u8]) -> Result<SnipInfo, String> {
+    let (width, height) =
+        png_size(bytes).ok_or_else(|| "that clipboard image could not be read".to_string())?;
+    let dir = settings::local_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    let path = dir.join("snip.png");
+    std::fs::write(&path, bytes).map_err(|e| format!("could not save the screenshot: {e}"))?;
+    if let Ok(mut slot) = owner.pending.lock() {
+        *slot = Some(path);
+    }
+    Ok(SnipInfo {
+        width,
+        height,
+        bytes: bytes.len() as u64,
+    })
+}
+
 /// Crops the frozen frame to a PNG, the rect in physical pixels from the origin
 pub fn finish(owner: &Snip, x: i32, y: i32, w: i32, h: i32) -> Result<SnipInfo, String> {
     let (info, path) = crop_into(owner, x, y, w, h, "snip.png")?;
@@ -250,13 +278,15 @@ pub fn data_url(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_png, SnipInfo};
+    use super::{encode_png, png_size, SnipInfo};
 
     #[test]
     fn the_png_encoder_writes_a_png_signature() {
         let rgba = vec![255u8; 2 * 2 * 4];
         let png = encode_png(2, 2, &rgba).expect("encoding a 2x2 image");
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(png_size(&png), Some((2, 2)));
+        assert_eq!(png_size(b"not a png at all, really"), None);
     }
 
     #[test]

@@ -398,6 +398,20 @@ fn drop_snip(snip: State<'_, Snip>) -> bool {
     dropped
 }
 
+/// A screenshot pasted into the chat with Ctrl+V: a PNG data URL becomes the waiting snip
+#[tauri::command]
+fn paste_image(snip: State<'_, Snip>, data: String) -> Result<snip::SnipInfo, String> {
+    let raw = data.split_once(',').map_or(data.as_str(), |(_, rest)| rest);
+    let bytes = util::base64_from(raw)
+        .ok_or_else(|| "that clipboard image could not be read".to_string())?;
+    let info = snip::store_pasted(&snip, &bytes)?;
+    log::line(format!(
+        "snip  pasted {}x{} ({} bytes)",
+        info.width, info.height, info.bytes
+    ));
+    Ok(info)
+}
+
 /// Puts the overlay away and brings the island back. Every exit from the snip flow
 /// goes through here, cancelled or not, so the island can never be left hidden.
 fn dismiss_snip(app: &AppHandle) {
@@ -1609,6 +1623,7 @@ pub fn run() {
             finish_snip,
             cancel_snip,
             drop_snip,
+            paste_image,
             pin_close,
             pin_drag_start,
             pin_ask,

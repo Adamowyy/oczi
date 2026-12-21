@@ -231,6 +231,30 @@ function dropAttachment() {
   State.notify();
 }
 
+/** A pasted clipboard picture as PNG, canvas only when the clipboard carried something else */
+async function pastedAsPng(file: File): Promise<string> {
+  const url = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("that clipboard image could not be read"));
+    reader.readAsDataURL(file);
+  });
+  if (file.type === "image/png") return url;
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("that clipboard image could not be read"));
+    el.src = url;
+  });
+  const canvas = document.createElement("canvas");
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("that clipboard image could not be read");
+  ctx.drawImage(img, 0, 0);
+  return canvas.toDataURL("image/png");
+}
+
 export function buildPrompt(actions: ViewActions, onHeightChange: () => void): ViewHost {
   const chipRow = h("div", { class: "chip-row" });
   const log = h("div", { class: "chat-log" });
@@ -353,6 +377,34 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       void submit();
     }
     e.stopPropagation(); // Escape closes the island, not the chat
+  });
+
+  // Ctrl+V with a screenshot in the clipboard: it becomes the waiting attachment
+  async function attachPasted(file: File) {
+    try {
+      const info = await Bridge.pasteImage(await pastedAsPng(file));
+      State.snip = { width: info.width, height: info.height };
+      State.droppedFile = null;
+      if (State.view === "home") actions.setView("prompt");
+      actions.holdOpen(0);
+      Sound.play("blip");
+      State.notify();
+      onHeightChange();
+      input.focus();
+    } catch (err) {
+      void Bridge.log(`snip  paste failed: ${String(err)}`);
+      State.noteMessage = String(err).replace(/^Error:\s*/, "");
+      actions.setView("note");
+      actions.holdOpen(3);
+    }
+  }
+  input.addEventListener("paste", (e) => {
+    const items = (e as ClipboardEvent).clipboardData?.items;
+    const item = items ? Array.from(items).find((it) => it.type.startsWith("image/")) : null;
+    if (!item) return; // plain text pastes the usual way
+    e.preventDefault();
+    const file = item.getAsFile();
+    if (file) void attachPasted(file);
   });
 
   return {

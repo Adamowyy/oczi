@@ -295,6 +295,9 @@ export const Bridge = {
     callOrThrow<void>("begin_snip", { pinMode: pinMode ?? false }),
   /** Drops an unsent screenshot; the chip button takes the file with it */
   snipDrop: () => call<boolean>("drop_snip"),
+  /** A PNG data URL pasted with Ctrl+V; becomes the waiting screenshot */
+  pasteImage: (data: string) =>
+    callOrThrow<{ width: number; height: number }>("paste_image", { data }),
   /** Corner drag: a temporary window size, and 0,0 back to the panel */
   resizeIsland: (width: number, height: number) =>
     call<void>("resize_island", { width, height }),
