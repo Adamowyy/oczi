@@ -71,11 +71,16 @@ export class IslandStateMachine {
   }
 
   /** Show the compact island from hidden */
-  reveal() {
-    if (this.state !== "hidden") return;
-    this.cancelTimers();
-    this.transition("petit");
-    this.schedulePetitHide();
+  reveal(seconds?: number) {
+    if (this.state === "hidden") {
+      this.cancelTimers();
+      this.transition("petit");
+    } else if (this.state === "petit") {
+      this.clear("petitHide");
+    } else {
+      return;
+    }
+    this.schedulePetitHide(seconds);
   }
 
   /** Alert or explicit request, open straight to expanded */
@@ -105,12 +110,12 @@ export class IslandStateMachine {
   }
 
 
-  private schedulePetitHide() {
+  private schedulePetitHide(seconds = this.petitToHiddenDelay) {
     this.clear("petitHide");
     this.petitHide = window.setTimeout(() => {
       this.petitHide = null;
       if (this.state === "petit") this.transition("hidden");
-    }, this.petitToHiddenDelay * 1000);
+    }, seconds * 1000);
   }
 
   private scheduleHomeCollapse() {

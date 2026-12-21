@@ -456,34 +456,51 @@ const STATE_KEY: Record<string, StateKey> = {
   idle: "int.state.idle",
 };
 
-/** Whatever is worth a second line under the project name */
-function sessionLine(s: Record<string, unknown>): string {
-  const state = String(s.state ?? "idle");
-  const action = String(s.action ?? "");
-  if (state === "working" && action) return action;
-  if (state === "error" && action) return action;
-  const prompt = String(s.prompt ?? "");
-  if (state === "thinking" && prompt) return prompt;
-  return t(STATE_KEY[state] ?? "int.state.idle");
-}
-
 function agentSessionsCard(id: string, task: AgentTask): HTMLElement {
   const sessions = arr(id, "sessions");
-  const rows = h("div", { class: "int-rows" });
+  const busy = sessions.some((s) => {
+    const state = String(s.state ?? "");
+    return state === "thinking" || state === "working";
+  });
+  const rows = h("div", { class: "int-rows agent-rows" });
   if (sessions.length === 0) rows.append(h("div", { class: "int-empty", text: t("int.noSessions") }));
   sessions.slice(0, 3).forEach((s, i) => {
     const state = String(s.state ?? "idle");
     const accent = STATE_COLOR[state] ?? "#6B7079";
+    const rawName = String(s.project ?? "");
+    const title = rawName && rawName !== task.name ? rawName : `${t("int.session")} #${String(s.id ?? "").slice(-4)}`;
+    const action = String(s.action ?? "");
+    const prompt = String(s.prompt ?? "");
+    const detail = state === "working" || state === "error" ? action : state === "thinking" ? prompt : "";
     const edits = Number(s.edits ?? 0);
-    const cells: Node[] = [
-      h("span", { class: "int-name", text: String(s.project ?? task.name) }),
-      h("span", { class: "int-ago", text: timeAgo(s.updated) }),
-      h("span", { class: "int-sub", text: sessionLine(s) }),
-    ];
-    if (i === 0 && edits > 0) cells.push(h("span", { class: "int-ago", text: t("int.edits", String(edits)) }));
-    rows.append(listRow(accent, i === 0, ...cells));
+    const row = h("div", { class: i === 0 ? "agent-row first" : "agent-row" });
+    row.style.setProperty("--accent", accent);
+    if (i === 0) row.style.background = `${accent}12`;
+    const top = h(
+      "div",
+      { class: "agent-top" },
+      dot(accent, 6),
+      h("b", { class: "agent-title", text: title }),
+      h("span", { class: "agent-ago", text: timeAgo(s.updated) }),
+    );
+    const meta = h(
+      "div",
+      { class: "agent-meta" },
+      h("span", { class: "agent-state", text: t(STATE_KEY[state] ?? "int.state.idle") }),
+    );
+    if (detail) {
+      meta.append(
+        state === "working" || state === "error"
+          ? h("code", { class: "agent-tool", text: detail })
+          : h("span", { class: "agent-prompt", text: detail }),
+      );
+    }
+    if (i === 0 && edits > 0) meta.append(h("span", { class: "agent-edits", text: t("int.edits", String(edits)) }));
+    row.append(top, meta);
+    rows.append(row);
   });
-  return h("div", { class: "int-card" }, header(task.color, task.name, t("int.sessions")), rows);
+  const live = busy ? h("i", { class: "pulse agent-live", style: `background:${task.color}` }) : undefined;
+  return h("div", { class: "int-card agent-card" }, header(task.color, task.name, t("int.sessions"), live), rows);
 }
 
 /** The last install/remove result, shown under the card until the next click */
@@ -559,9 +576,10 @@ function hermesCard(task: AgentTask): HTMLElement {
   const installed = data.installed === true;
   const foot = h("div", { class: "int-install" });
   if (installed) {
-    foot.append(h("span", { class: "int-msg", text: t("int.pluginInstalled") }));
     if (data.enabled === true) {
-      foot.append(h("span", { class: "int-msg", text: t("int.pluginEnabled") }));
+      foot.append(
+        h("div", { class: "agent-ready" }, dot("#22C55E", 6), h("span", { text: t("int.pluginEnabled") })),
+      );
     } else {
       foot.append(
         h("span", { class: "int-msg", text: t("int.enablePlugin") }),

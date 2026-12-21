@@ -264,6 +264,18 @@ fn sessions_for(agent: &str) -> Vec<AgentSession> {
         .collect()
 }
 
+/// A Hermes conversation ends with SessionEnd (the final answer) or StopFailure
+fn hermes_finish(agent: &str, event: &str) -> Option<bool> {
+    if agent != "hermes" {
+        return None;
+    }
+    match event {
+        "SessionEnd" => Some(true),
+        "StopFailure" => Some(false),
+        _ => None,
+    }
+}
+
 // ── Claude Code hooks in %USERPROFILE%\.claude\settings.json ────────────────
 
 fn user_home() -> Option<PathBuf> {
@@ -802,11 +814,45 @@ fn serve_one(stream: TcpStream, expected: &str, app: &tauri::AppHandle) {
     let Some(map) = payload.as_object() else {
         return;
     };
+    let agent = map.get("agent").and_then(|v| v.as_str()).unwrap_or("claude");
+    let event = map.get("hook_event_name").and_then(|v| v.as_str()).unwrap_or("");
+    let id = map.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+    let finish = hermes_finish(agent, event);
     if accept(map, expected) {
-        let agent = map.get("agent").and_then(|v| v.as_str()).unwrap_or("claude");
-        let event = map.get("hook_event_name").and_then(|v| v.as_str()).unwrap_or("");
-        let id = map.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
         log::line(format!("agents: {agent} {event} {id}"));
+        if let Some(success) = finish {
+            let session = sessions_for("hermes").into_iter().find(|s| s.id == id);
+            let worked = session.as_ref().is_some_and(|s| {
+                s.updated > s.started || !s.prompt.is_empty() || !s.action.is_empty() || s.edits > 0
+            });
+            if worked {
+                let detail = session.and_then(|s| {
+                    if !s.action.is_empty() {
+                        Some(s.action)
+                    } else if !s.prompt.is_empty() {
+                        Some(s.prompt)
+                    } else {
+                        None
+                    }
+                });
+                log::line(format!(
+                    "agents: hermes finished ({})",
+                    if success { "ok" } else { "failed" }
+                ));
+                crate::integrations::emit_update(
+                    app,
+                    "integration_hermes",
+                    hermes_data(),
+                    Some(crate::integrations::IntegrationEvent {
+                        success,
+                        label: "Hermes".into(),
+                        detail,
+                    }),
+                );
+                crate::integrations::emit_update(app, "integration_claude", claude_data(), None);
+                return;
+            }
+        }
         emit(app);
     }
 }

@@ -4552,3 +4552,129 @@ body.tile-dragging,
 body.tile-dragging * {
   cursor: grabbing !important;
 }
+
+/* ── agent sessions: each session is a small block of its own ─────────────── */
+
+.agent-rows {
+  gap: 5px;
+  padding-top: 6px;
+}
+
+.agent-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.agent-row + .agent-row {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.agent-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-title {
+  font: 600 11.5px var(--font);
+  color: #d4d8df;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.agent-ago {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font: 400 10px var(--font);
+  color: var(--dim-3);
+}
+
+.agent-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 12px;
+}
+
+.agent-state {
+  flex: 0 0 auto;
+  font: 600 9px var(--font);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.agent-tool {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 10px;
+  color: #c5c8cd;
+  background: rgba(255, 255, 255, 0.055);
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+
+.agent-prompt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 10px var(--font);
+  color: #8e939c;
+}
+
+.agent-edits {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font: 500 9.5px var(--font);
+  color: var(--dim-2);
+}
+
+.agent-live {
+  margin-left: 2px;
+}
+
+.agent-ready {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 11px var(--font);
+  color: #b9c0c9;
+}
+
+.agent-card .int-install {
+  margin-top: 6px;
+  padding-top: 8px;
+}
+
+/* the compact island briefly tinted in the pill colour of a finished agent */
+#island.peek {
+  background:
+    radial-gradient(90% 140% at 50% -12%, var(--peek-soft), transparent 70%),
+    linear-gradient(180deg, #0e1015 0%, #08090c 100%);
+  box-shadow:
+    0 0 0 1px var(--peek),
+    0 8px 24px var(--peek-glow);
+}
+
+#island.peek #mini-grid .hotkey-hint {
+  color: var(--peek);
+  opacity: 0.95;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+
+#island.peek #mini-grid .mini-grid-cells {
+  filter: drop-shadow(0 0 8px var(--peek-glow));
+}

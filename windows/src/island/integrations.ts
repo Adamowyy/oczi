@@ -66,7 +66,11 @@ function handle(island: Island, update: IntegrationUpdate) {
       if (State.focusId !== update.id) {
         task.pillBadge = event.success ? "finished" : "error";
       }
-      if (update.id !== "integration_music") {
+      if (update.id === "integration_hermes") {
+        // A finished Hermes turn only peeks as a compact bar in the pill's colour
+        Sound.play(event.success ? "finish" : "error");
+        island.peekAgent(task.color, task.name, 4);
+      } else if (update.id !== "integration_music") {
         Sound.play(event.success ? "finish" : "error");
         // reveal the compact island so the badge is seen, never steal the screen
         island.reveal();

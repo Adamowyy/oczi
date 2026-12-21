@@ -76,6 +76,9 @@ export class Island {
   private miniGrid!: HTMLElement;
   private countdown!: HTMLElement;
   private wakeStrip!: HTMLElement;
+  /** A brief tinted compact bar after an agent finishes work */
+  private peek: { color: string; label: string } | null = null;
+  private peekTimer: number | null = null;
 /** Corner grip: a drag stretches the island, and a fold clears the size */
   private gripEl!: HTMLElement;
   private resize: { w: number; h: number } | null = null;
@@ -412,6 +415,13 @@ export class Island {
         void Bridge.resizeIsland(0, 0);
       }
     }
+    if (mode !== "compact" && this.peek) {
+      this.peek = null;
+      if (this.peekTimer !== null) {
+        window.clearTimeout(this.peekTimer);
+        this.peekTimer = null;
+      }
+    }
     this.updateWindowCollapsed();
     this.animateGeometry(modeOrder(mode) < modeOrder(prev));
     State.notify();
@@ -638,6 +648,20 @@ export class Island {
 
   reveal() {
     this.fsm.reveal();
+  }
+
+  /** A finished agent: the compact island in its pill colour for a moment, unless the card is up */
+  peekAgent(color: string, label: string, seconds = 4) {
+    if (State.mode === "expanded") return;
+    if (this.peekTimer !== null) window.clearTimeout(this.peekTimer);
+    this.peek = { color, label };
+    this.peekTimer = window.setTimeout(() => {
+      this.peekTimer = null;
+      this.peek = null;
+      State.notify();
+    }, seconds * 1000);
+    this.fsm.reveal(seconds);
+    State.notify();
   }
 
   /** Summon from anywhere; the hotkey asks for the chat, a click lands on home */
@@ -1680,6 +1704,13 @@ export class Island {
     // Compact: the summon chord with a mini character per service the user switched on
     const showGrid = State.mode === "compact";
     this.miniGrid.style.opacity = showGrid ? "1" : "0";
+    const peek = showGrid ? this.peek : null;
+    this.islandEl.classList.toggle("peek", peek !== null);
+    if (peek) {
+      this.islandEl.style.setProperty("--peek", peek.color);
+      this.islandEl.style.setProperty("--peek-soft", `${peek.color}26`);
+      this.islandEl.style.setProperty("--peek-glow", `${peek.color}88`);
+    }
     if (showGrid) {
       const hotkey = State.settings.hotkey || "Alt+R";
       const shown = State.tasks.slice(0, 4);
@@ -1693,6 +1724,8 @@ export class Island {
         this.miniGrid.append(grid);
         pruneMiniBots();
       }
+      const hint = this.miniGrid.querySelector(".hotkey-hint");
+      if (hint) hint.textContent = peek ? peek.label : hotkey;
     }
 
     syncMiniBotStates(State.tasks);
