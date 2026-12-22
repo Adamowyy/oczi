@@ -1251,6 +1251,17 @@ html.asleep *::after {
   animation-delay: 0.28s;
 }
 
+.chat-row.thinking {
+  align-items: center;
+  gap: 9px;
+}
+
+.think-line {
+  font: 400 11.5px var(--font);
+  color: var(--dim-4);
+  letter-spacing: 0.01em;
+}
+
 @keyframes typing {
   0%, 100% { transform: scale(0.6); }
   50% { transform: scale(1.2); }

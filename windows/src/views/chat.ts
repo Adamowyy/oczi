@@ -194,11 +194,22 @@ export function bubble(message: ChatMessage): HTMLElement {
   return h("div", { class: "chat-row" }, replyBody(message.content));
 }
 
+/** Since when the dots are up: the line under them says how long it is taking */
+let thinkStart = 0;
+
+function thinkKey(): TextKey {
+  const secs = (Date.now() - thinkStart) / 1000;
+  if (secs < 6) return "chat.think1";
+  if (secs < 15) return "chat.think2";
+  return "chat.think3";
+}
+
 export function typingDots(): HTMLElement {
   return h(
     "div",
-    { class: "chat-row" },
+    { class: "chat-row thinking" },
     h("div", { class: "typing" }, h("i"), h("i"), h("i")),
+    h("span", { class: "think-line", text: t(thinkKey()) }),
   );
 }
 
@@ -318,9 +329,15 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     actions.holdOpen(0);
 
     State.chatHistory.push({ id: nextId++, role: "user", content: query });
+    thinkStart = Date.now();
     State.stateOverride = "thinking";
     State.notify();
     onHeightChange();
+
+    const thinkTimer = window.setInterval(() => {
+      const line = log.querySelector<HTMLElement>(".think-line");
+      if (line) line.textContent = t(thinkKey());
+    }, 1000);
 
     const file = State.droppedFile;
     const context: ChatContext | null = State.snip
@@ -346,6 +363,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
       State.view = "note";
       Sound.play("error");
     } finally {
+      window.clearInterval(thinkTimer);
       sending = false;
       // re-enable before focusing, the browser blurs a disabled input
       input.disabled = false;

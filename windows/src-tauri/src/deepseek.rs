@@ -19,6 +19,8 @@ const MAX_INLINE_TEXT: u64 = 1_000_000;
 const MAX_INLINE_IMAGE: u64 = 10 * 1024 * 1024;
 /// DeepSeek can stall after the headers, so each attempt is cut off and retried
 const ATTEMPT_TIMEOUT_SECS: u64 = 45;
+/// A thinking turn writes its trace before the answer and can outlast the plain window
+const THINKING_TIMEOUT_SECS: u64 = 85;
 const MAX_ATTEMPTS: u32 = 3;
 /// Time for tool rounds before the tools are taken away, so the turn fits the deadline
 const TURN_BUDGET_SECS: u64 = 40;
@@ -1556,11 +1558,21 @@ fn strip_reasoning(body: &mut Value) {
     }
 }
 
+/// The thinking budget is what makes an attempt slow, so it gets the longer window
+fn attempt_secs(body: &Value) -> u64 {
+    if body["max_tokens"].as_u64() == Some(MAX_TOKENS_THINKING as u64) {
+        THINKING_TIMEOUT_SECS
+    } else {
+        ATTEMPT_TIMEOUT_SECS
+    }
+}
+
 /// Up to MAX_ATTEMPTS, moving to another model on 503 or 429 rather than asking twice
 async fn call_with_retry(key: &str, body: &Value, provider: &Provider) -> Result<Value, String> {
     let mut body = body.clone();
     let mut last = String::new();
     let attempts = MAX_ATTEMPTS.max(provider.models.len() as u32);
+    let secs = attempt_secs(&body);
     // Seeded with the ones that just refused, a round must not walk back into them
     let mut tried: Vec<String> = provider
         .models
@@ -1583,8 +1595,8 @@ async fn call_with_retry(key: &str, body: &Value, provider: &Provider) -> Result
         }
         crate::log::line(format!("chat  attempt {attempt}/{attempts}"));
         let result = tokio::time::timeout(
-            std::time::Duration::from_secs(ATTEMPT_TIMEOUT_SECS),
-            call_once(key, &body, provider),
+            std::time::Duration::from_secs(secs),
+            call_once(key, &body, provider, secs),
         )
         .await;
         match result {
@@ -1618,7 +1630,7 @@ async fn call_with_retry(key: &str, body: &Value, provider: &Provider) -> Result
                 }
             }
             Err(_) => {
-                last = format!("no answer within {ATTEMPT_TIMEOUT_SECS}s");
+                last = format!("no answer within {secs}s");
                 crate::log::line(format!("chat  attempt {attempt} stalled: {last}"));
                 // The same name means the same 45 s wait, so the walk moves on
                 mark_unavailable(&current);
@@ -1648,7 +1660,7 @@ async fn call_with_retry(key: &str, body: &Value, provider: &Provider) -> Result
 }
 
 /// Connect has its own deadline: a dead IPv6 route to Google swallowed whole attempts
-async fn client_for(provider: &Provider) -> Result<reqwest::Client, CallError> {
+async fn client_for(provider: &Provider, secs: u64) -> Result<reqwest::Client, CallError> {
     let host = provider
         .endpoint
         .trim_start_matches("https://")
@@ -1657,7 +1669,7 @@ async fn client_for(provider: &Provider) -> Result<reqwest::Client, CallError> {
         .unwrap_or_default()
         .to_string();
     let mut builder = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(ATTEMPT_TIMEOUT_SECS))
+        .timeout(std::time::Duration::from_secs(secs))
         .connect_timeout(std::time::Duration::from_secs(8));
     if let Ok(addrs) = tokio::net::lookup_host((host.as_str(), 443u16)).await {
         if let Some(v4) = addrs.into_iter().find(|addr| addr.is_ipv4()) {
@@ -1673,8 +1685,8 @@ async fn client_for(provider: &Provider) -> Result<reqwest::Client, CallError> {
     })
 }
 
-async fn call_once(key: &str, body: &Value, provider: &Provider) -> Result<Value, CallError> {
-    let client = client_for(provider).await?;
+async fn call_once(key: &str, body: &Value, provider: &Provider, secs: u64) -> Result<Value, CallError> {
+    let client = client_for(provider, secs).await?;
 
     let (status, text) = post_once(&client, key, provider, body).await?;
     // Gemini answers 400 for a reasoning level it will not take, so step down to low
@@ -1875,6 +1887,8 @@ mod tests {
         assert!(thinking.get("temperature").is_none());
         assert_eq!(thinking["max_tokens"], json!(MAX_TOKENS_THINKING));
         assert_eq!(thinking["thinking"]["type"], json!("enabled"));
+        assert_eq!(attempt_secs(&thinking), THINKING_TIMEOUT_SECS);
+        assert_eq!(attempt_secs(&plain), ATTEMPT_TIMEOUT_SECS);
 
         // Gemini takes the same knobs at its cheapest level
         let mut gemini = json!({});
