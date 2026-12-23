@@ -139,6 +139,36 @@ export interface PricesOffer {
   reviewNegative: number | null;
 }
 
+/** One output the mixer can play an app on */
+export interface MixerDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+/** One app with a sound session right now, read from Windows */
+export interface MixerApp {
+  pid: number;
+  exe: string;
+  name: string;
+  volume: number;
+  muted: boolean;
+  playing: boolean;
+  /** The output its active session sits on */
+  deviceId: string;
+  /** The output Windows keeps for it, "" when it follows the default */
+  routedTo: string;
+  /** The program's own icon as a PNG data URL, "" when Windows gave none */
+  icon: string;
+}
+
+export interface MixerSnapshot {
+  canRoute: boolean;
+  devices: MixerDevice[];
+  apps: MixerApp[];
+  error: string | null;
+}
+
 export const Bridge = {
   boot: () => call<BootInfo>("boot"),
 
@@ -229,6 +259,17 @@ export const Bridge = {
   sweepSelected: (ids: string[]) => callOrThrow<SweepFreed>("sweep_selected", { ids }),
 
   openPcWindow: (which: "health" | "debloat") => call<void>("open_pc_window", { which }),
+
+  /** Outputs and apps right now; where an app plays lives in Windows, not in Oczi */
+  mixerSnapshot: () => call<MixerSnapshot>("mixer_snapshot"),
+
+  /** Moves an app to an output, "" puts it back on the system default */
+  mixerRoute: (pid: number, device: string) => callOrThrow<void>("mixer_route", { pid, device }),
+
+  mixerVolume: (pid: number, percent: number) => call<void>("mixer_volume", { pid, percent }),
+
+  mixerMute: (pid: number, muted: boolean) => call<void>("mixer_mute", { pid, muted }),
+
 
   listMonitors: () => call<MonitorOption[]>("list_monitors"),
 

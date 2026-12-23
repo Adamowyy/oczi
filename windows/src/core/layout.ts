@@ -28,7 +28,8 @@ export type IslandViewName =
   | "health"
   | "report"
   | "debloat"
-  | "watch";
+  | "watch"
+  | "mixer";
 
 export type BotStateName =
   | "idle"
@@ -114,6 +115,8 @@ export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
   debloat: { height: 312, botX: 26, botY: 28, botDiameter: 22, agentMode: "none" },
   // a watch reports like a scan, same shape
   watch: { height: 312, botX: 26, botY: 28, botDiameter: 22, agentMode: "none" },
+  // the sound mixer: outputs as drop targets, apps below; the gear grows the panel past 320
+  mixer: { height: 300, botX: 26, botY: 28, botDiameter: 22, agentMode: "none" },
 };
 
 // the upload views above are the fallback geometry

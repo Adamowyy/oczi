@@ -385,6 +385,7 @@ export const HEADERLESS_VIEWS: ReadonlySet<IslandViewName> = new Set([
   "debloat",
   "watch",
   "health",
+  "mixer",
 ]);
 
 /** Slim card unless a step failed, the run was missed or there are 3+ steps */
@@ -506,6 +507,8 @@ class AppState {
 
   isPinned = false;
   paused = false;
+  /** The mixer's gear grew the island; the view reads it to label the button */
+  mixerExpanded = false;
   /** Fullscreen app on the island display: no wake band, no hover, chord only */
   fullscreen = false;
 

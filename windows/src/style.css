@@ -4733,3 +4733,296 @@ body.tile-dragging * {
 #island.peek #mini-grid .mini-grid-cells {
   filter: drop-shadow(0 0 8px var(--peek-glow));
 }
+
+
+/* ── The sound mixer, a full-panel view inside the island ─────────────────── */
+
+.mixer-view {
+  padding: 6px 14px 10px 52px;
+  gap: 8px;
+}
+
+.mixer-view .mx-head {
+  align-items: center;
+  gap: 6px;
+}
+
+.mx-title .title {
+  font-size: 13px;
+}
+
+.mx-title .sub {
+  font: 400 10.5px var(--font);
+  color: var(--dim-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mx-tool {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--dim);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.mx-tool:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.mx-tool.on {
+  color: var(--cyan);
+  border-color: rgba(90, 209, 230, 0.5);
+  background: rgba(90, 209, 230, 0.14);
+}
+
+.mx-devices {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 8px;
+}
+
+.mx-dev {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 44px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--dim);
+  transition: border-color 120ms ease, background 120ms ease, transform 120ms ease, height 120ms ease;
+}
+
+.mx-dev.default {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.mx-dev-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 12px var(--font);
+  color: var(--ink);
+}
+
+.mx-dev-tag {
+  flex: 0 0 auto;
+  font: 500 9.5px var(--font);
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--dim-2);
+}
+
+.mx-dev-drop {
+  display: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 3px;
+  text-align: center;
+  font: 500 9.5px var(--font);
+  color: var(--cyan);
+}
+
+body.mx-dragging .mx-dev {
+  height: 54px;
+  align-items: flex-start;
+  padding-top: 9px;
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+body.mx-dragging .mx-dev .mx-dev-drop {
+  display: block;
+}
+
+.mx-dev.over {
+  border-style: solid;
+  border-color: var(--cyan);
+  background: rgba(90, 209, 230, 0.14);
+  transform: translateY(-1px);
+}
+
+.mx-apps {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  scrollbar-width: thin;
+}
+
+.mx-apps::-webkit-scrollbar {
+  width: 5px;
+}
+
+.mx-apps::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 4px;
+}
+
+.mx-app {
+  flex: 0 0 auto;
+  height: 40px;
+  padding: 0 6px 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 10px;
+  touch-action: none;
+  transition: background 120ms ease, opacity 120ms ease;
+}
+
+.mx-app:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.mx-app.source {
+  opacity: 0.4;
+}
+
+.mx-grip {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 14px;
+  background-image: radial-gradient(circle, var(--dim-4) 1px, transparent 1.2px);
+  background-size: 4px 4px;
+}
+
+.mx-avatar {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  object-fit: contain;
+}
+
+.mx-avatar.letter {
+  display: grid;
+  place-items: center;
+  border: 1px solid;
+  font: 600 11px var(--font);
+}
+
+.mx-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mx-name {
+  font: 500 12px var(--font);
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mx-sub {
+  font: 400 10.5px var(--font);
+  color: var(--dim-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mx-sub .playing {
+  color: var(--green-2);
+}
+
+.mx-act {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.mx-act:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+}
+
+.mx-act.muted {
+  color: var(--red-text);
+  background: rgba(229, 72, 77, 0.14);
+}
+
+.mx-vol {
+  flex: 0 0 auto;
+  width: 84px;
+  height: 14px;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+
+.mx-empty {
+  padding: 14px 8px;
+  text-align: center;
+  color: var(--dim);
+  font: 400 12px var(--font);
+}
+
+.mx-note {
+  flex: 0 0 auto;
+  text-align: center;
+  font: 400 10.5px var(--font);
+  color: var(--dim-2);
+}
+
+.mx-ghost {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 4px;
+  border-radius: 10px;
+  background: var(--surface-3);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
+  font: 500 11.5px var(--font);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+
+/* Named chips: Tools and the mixer carry their word, so a corner of icons is not a guess */
+.chip-btn.named {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px 0 8px;
+  font: 500 11px var(--font);
+  white-space: nowrap;
+}

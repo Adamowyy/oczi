@@ -98,6 +98,8 @@ const HEALTH_PROMPT: &str = "\nThis computer's health is a real capability, not 
 
 For why the machine hung or restarted on its own, call crash_report: it reads the last unclean shutdown out of Windows' own log — the kernel's 41 parameters, whether a dump exists, hardware errors, and what changed in the minutes before — and answers with a verdict and the evidence behind it. Prefer it over health_report for \"why did it freeze\", and never answer that question from a bugcheck code alone when the tool can say whether there was a bugcheck at all. \\nWhen crash_report does show a bugcheck and the user wants to know which driver did it — \\\"what was the blue screen\\\" — call analyze_dump: it opens the dump with Microsoft's own debugger and answers with the bugcheck name, the module and symbol of the exception, and the top of the stack. It can raise one administrator prompt (Windows keeps C:\\\\Windows\\\\Minidump readable by administrators only) and it downloads symbols on the first run, so say so rather than working around it. Never try to launch cdb.exe, kd.exe or anything under C:\\\\Program Files\\\\WindowsApps yourself: a Store WinDbg runs only through the cdbX64.exe alias in %LOCALAPPDATA%\\\\Microsoft\\\\WindowsApps, and hunting for a debugger you cannot start burns the whole turn. It installs the debugger itself when a machine has none, and it ends with the BIOS version and the newest drivers, so name what is worth updating instead of guessing at a version.\n";
 
+const MIXER_PROMPT: &str = "\nWhere an app's sound plays is the audio mixer: call open_mixer when the user asks to open the mixer, to move a browser, Discord or a game onto speakers or headphones, or to change where one app plays. The tool only opens the mixer window — the drag between outputs is the user's, so never claim to have moved anything yourself. Windows keeps the choice for the app, it is not Oczi's setting.\n";
+
 const PRICES_PROMPT: &str = "\nGame prices come from gg.deals through the game_price tool: give it the title the user said and it answers with the lowest price right now — retail shops and keyshops separately — the historical low, the currency their own API key reports, and the gg.deals page that lists the shops. Use it for anything about what a game costs, whether it is worth waiting for a sale, or what its lowest price ever was. The pricing API carries no shop address of its own, so point the user at the gg.deals page instead of inventing a store, and when the currency is not the one they expected, say which currency the key reports rather than converting it.\n";
 
 const SELF_PROMPT: &str = "\nOczi itself is `oczi.exe`, and its window is drawn by Edge WebView2: the `msedgewebview2.exe` processes under it are Oczi's own, not junk — closing one closes Oczi's window. Other `msedgewebview2.exe` processes belong to whatever else uses WebView2, and the parent chain tells them apart. Oczi's data is %APPDATA%\\Oczi and its log %LOCALAPPDATA%\\Oczi\\oczi.log; never suggest deleting either. \
@@ -143,6 +145,8 @@ fn tool_names(web: bool, terminal: bool, native: bool) -> Vec<&'static str> {
         "list_routines",
         "cancel_routine",
         "game_price",
+        // Always offered, opening the mixer window needs no key or switch
+        "open_mixer",
         // Always offered, a question about stutter needs no key or switch
         "health_report",
         "crash_report",
@@ -182,6 +186,18 @@ fn tools(web: bool, terminal: bool, native: bool) -> Value {
                 "parameters": {
                     "type": "object",
                     "properties": {}
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "open_mixer",
+                "description": "Open Oczi's sound mixer window: every output the PC has, every app that has a sound session, and a drag between them that moves one app (a browser, Discord, a game) to another output for good, Windows' own per-app routing. Call it when the user asks to move an app's sound to speakers or headphones, change where something plays, or open the mixer. It only opens the window — the user makes the drag there.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
                 }
             }
         }),
@@ -543,6 +559,7 @@ Today is {date}."));
     prompt.push_str(SELF_PROMPT);
     // Always, so a machine question reaches the scan without opening the pill
     prompt.push_str(HEALTH_PROMPT);
+    prompt.push_str(MIXER_PROMPT);
     if terminal {
         prompt.push_str(TERMINAL_PROMPT);
     }
@@ -562,6 +579,17 @@ async fn run_tool(name: &str, args: &Value, provider: &str, terminal: bool) -> R
         "crash_report" => Ok(crate::crash::describe()),
         // The dump itself, read by Microsoft's debugger
         "analyze_dump" => crate::crash::analyze_dump(),
+        // Opens the mixer inside the island; what goes where is the user's drag
+        "open_mixer" => match crate::app() {
+            Some(app) => {
+                use tauri::Emitter;
+                let _ = app.emit_to(crate::island::WINDOW_LABEL, "open-view", "mixer");
+                // i18n-ok: model-facing.
+                Ok("Otwarty mikser dźwięku.".to_string())
+            }
+            // i18n-ok: model-facing.
+            None => Err("Nie udało się otworzyć miksera.".to_string()),
+        },
         "game_price" => {
             let title = args
                 .get("title")

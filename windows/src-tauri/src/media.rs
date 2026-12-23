@@ -252,7 +252,7 @@ fn sample(player: &GlobalSystemMediaTransportControlsSessionManager) -> Value {
 }
 
 /// A name a person recognises, the OS may hand over `Spotify.exe` or a package id
-fn player_name(source: &str) -> String {
+pub(crate) fn player_name(source: &str) -> String {
     let head = source.split('!').next().unwrap_or(source);
     let head = head.rsplit(['\\', '/']).next().unwrap_or(head);
     let stem = head.trim_end_matches(".exe").trim_end_matches(".EXE");

@@ -24,6 +24,9 @@ import { h } from "../views/dom";
 import { IslandStateMachine } from "./fsm";
 
 const BOT_OVERHANG = 40;
+/** The mixer with its gear pressed: the island and the panel it is drawn in */
+const MIXER_OPEN_H = 520;
+const MIXER_OPEN_PANEL_H = 540;
 /** Same margin as the Rust hit test in island.rs */
 const HIT_MARGIN = 14;
 
@@ -82,6 +85,9 @@ export class Island {
 /** Corner grip: a drag stretches the island, and a fold clears the size */
   private gripEl!: HTMLElement;
   private resize: { w: number; h: number } | null = null;
+  /** The mixer's gear grew the panel; leaving the view hands the size back */
+  private mixerExpanded = false;
+  private panelAnim: number | null = null;
   private gripShown = false;
 
   private header!: ViewHost;
@@ -227,6 +233,7 @@ export class Island {
         this.revealOrOpen("watch");
         this.holdOpen(0);
       },
+      mixerExpand: (expanded) => this.setMixerExpanded(expanded),
       blip: () => Sound.play("blip"),
     };
 
@@ -410,6 +417,14 @@ export class Island {
       this.uploadPin = false;
       void Bridge.setAcceptDrops(false);
       // A stretched island is temporary, the fold hands the panel back
+      if (this.mixerExpanded) {
+        this.mixerExpanded = false;
+        State.mixerExpanded = false;
+        if (this.panelAnim != null) {
+          window.cancelAnimationFrame(this.panelAnim);
+          this.panelAnim = null;
+        }
+      }
       if (this.resize) {
         this.resize = null;
         void Bridge.resizeIsland(0, 0);
@@ -460,6 +475,7 @@ export class Island {
       void Bridge.log(`ui  open ${view} — bar hide countdown cancelled`);
     }
     State.view = view;
+    if (view !== "mixer") this.dropMixer();
     this.syncDropPin(view);
     if (State.mode !== "expanded") this.setMode("expanded");
     else this.animateGeometry(false);
@@ -480,6 +496,7 @@ export class Island {
     }
     const grew = VIEW_LAYOUTS[view].height >= VIEW_LAYOUTS[State.view].height;
     State.view = view;
+    if (view !== "mixer") this.dropMixer();
     this.syncDropPin(view);
     State.lastActivity = performance.now();
     this.animateGeometry(!grew);
@@ -799,8 +816,8 @@ export class Island {
       this.holdOpen(wanted ? 0 : State.settings.autoCloseInterval);
     }
 
-    // The chat is typed in, so it stays until clicked away; other views keep the countdown
-    const sticky = view === "prompt";
+    // The chat is typed in and the mixer dragged in, so both stay until clicked away
+    const sticky = view === "prompt" || view === "mixer";
     if (sticky === this.sticky) return;
     this.sticky = sticky;
     if (sticky) {
@@ -1481,6 +1498,64 @@ export class Island {
     }
   }
 
+  /** The mixer's gear: the panel grows downward so the app rows have room, then hands it back */
+  private setMixerExpanded(expanded: boolean) {
+    if (expanded === this.mixerExpanded) return;
+    this.mixerExpanded = expanded;
+    State.mixerExpanded = expanded;
+    if (expanded) {
+      const floor = islandSize("expanded", State.view, State.chatHistory.length);
+      // the window is the panel, so it has to lead: the island cannot outgrow its window
+      this.resize = { w: floor.w, h: MIXER_OPEN_H };
+      this.animateGeometry(false);
+      this.animatePanel(MIXER_OPEN_PANEL_H);
+    } else {
+      this.resize = null;
+      this.animateGeometry(false);
+      this.animatePanel(PANEL_H, true);
+    }
+    State.notify();
+  }
+
+  /** Leaving the mixer for another view, or folding, gives the window its own size back */
+  private dropMixer() {
+    if (!this.mixerExpanded) return;
+    this.mixerExpanded = false;
+    State.mixerExpanded = false;
+    this.resize = null;
+    this.animatePanel(PANEL_H, true);
+    this.animateGeometry(false);
+  }
+
+  /** The panel slides to its new height in steps; `reset` hands the size back to the plain panel */
+  private animatePanel(toH: number, reset = false) {
+    if (this.panelAnim != null) {
+      window.cancelAnimationFrame(this.panelAnim);
+      this.panelAnim = null;
+    }
+    const fromH = window.innerHeight || PANEL_H;
+    if (Math.abs(fromH - toH) < 2) {
+      if (reset) void Bridge.resizeIsland(0, 0);
+      else void Bridge.resizeIsland(PANEL_W, toH);
+      return;
+    }
+    const startedAt = performance.now();
+    const ms = 240;
+    const step = (now: number) => {
+      const k = Math.min(1, (now - startedAt) / ms);
+      const eased = 1 - Math.pow(1 - k, 3);
+      const h = Math.round(fromH + (toH - fromH) * eased);
+      void Bridge.resizeIsland(PANEL_W, h);
+      if (k < 1) {
+        this.panelAnim = requestAnimationFrame(step);
+      } else {
+        this.panelAnim = null;
+        if (reset) void Bridge.resizeIsland(0, 0);
+      }
+    };
+    this.panelAnim = requestAnimationFrame(step);
+  }
+
   /** Bottom-right corner: hold it and the island takes the size the pointer asks for */
   private bindResize() {
     let dragging = false;
@@ -1628,7 +1703,9 @@ export class Island {
     const focus = State.focusTask;
     // A tint says this colour belongs to the service in front, so only on Services
     const tinted = State.view === "overview" && focus?.isIntegration === true;
-    this.engine.bodyColor = tinted && focus ? hexToRGB(focus.color) : null;
+    // The music card takes the capsules' slot on home while something plays: Oczi wears its pink
+    const musicCard = State.view === "home" && State.mode === "expanded" && musicPlaying();
+    this.engine.bodyColor = musicCard ? hexToRGB("#F472B6") : tinted && focus ? hexToRGB(focus.color) : null;
     this.engine.particleOverhang = BOT_OVERHANG;
     this.engine.lookX = this.lookX();
     this.engine.lookY = this.lookY();

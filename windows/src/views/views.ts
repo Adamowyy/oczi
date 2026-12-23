@@ -23,6 +23,7 @@ import { buildFieldActions, buildTopCluster } from "./controls";
 import { createMiniBot, pruneMiniBots } from "../bot/minibots";
 import { buildChoose, buildUpload, buildUploading } from "./upload";
 import { renderIntegrationCard, type IntegrationCardHooks } from "./integrations";
+import { buildMixer } from "./mixer";
 import { buildMusicCard, musicKey, musicPlaying } from "./music";
 import { debloatLabel } from "../core/debloat-labels";
 
@@ -44,6 +45,8 @@ export interface ViewActions {
   healthScan(deep: boolean): void;
   /** The watch ended, show it and hold it until acknowledged */
   watchFinished(): void;
+  /** The mixer's gear: the island window grows so the app rows have room, and shrinks back */
+  mixerExpand(expanded: boolean): void;
   blip(): void;
 }
 
@@ -3201,6 +3204,7 @@ export function buildViews(
   map.set("report", buildReport(actions));
   map.set("debloat", buildDebloat(actions));
   map.set("watch", buildWatch(actions));
+  map.set("mixer", buildMixer(actions));
   // Not in the Windows v1: sending a file by email
   map.set("mail", buildPlaceholder(t("empty.noEmail"), ""));
   map.set("searching", buildPlaceholder(t("view.searching"), ""));

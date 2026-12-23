@@ -70,6 +70,14 @@ async function main() {
     }
   });
 
+  // A tool call or the test switch: the model asked for the mixer, the island shows it
+  await onEvent<string>("open-view", (view) => {
+    if (view === "mixer") {
+      setPaused(false);
+      island.revealOrOpen("mixer");
+    }
+  });
+
   await onEvent<null>("screen-changed", () => void Bridge.reposition());
 
   // the summon chord, registered by Rust, same as clicking the island

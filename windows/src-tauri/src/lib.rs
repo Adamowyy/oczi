@@ -14,6 +14,7 @@ mod integrations;
 mod island;
 mod log;
 mod media;
+mod mixer;
 mod ocr;
 mod pc;
 mod pin;
@@ -1346,6 +1347,37 @@ fn open_settings_window(app: AppHandle) {
     show_settings_window(&app);
 }
 
+/// One pass over the outputs and their apps, read live from Windows
+#[tauri::command]
+async fn mixer_snapshot() -> mixer::MixerSnapshot {
+    tauri::async_runtime::spawn_blocking(mixer::snapshot)
+        .await
+        .unwrap_or_else(|_| mixer::MixerSnapshot {
+            can_route: false,
+            devices: Vec::new(),
+            apps: Vec::new(),
+            error: Some("mixer thread failed".to_string()),
+        })
+}
+
+/// Moves an app to an output; "" puts it back on the system default
+#[tauri::command]
+async fn mixer_route(pid: u32, device: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || mixer::route(pid, device))
+        .await
+        .unwrap_or_else(|_| Err("mixer thread failed".to_string()))
+}
+
+#[tauri::command]
+async fn mixer_volume(pid: u32, percent: f64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || mixer::set_volume(pid, percent as f32)).await;
+}
+
+#[tauri::command]
+async fn mixer_mute(pid: u32, muted: bool) {
+    let _ = tauri::async_runtime::spawn_blocking(move || mixer::set_mute(pid, muted)).await;
+}
+
 /// The value after `--flag`, for the headless checks that take one
 fn flag_value(flag: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
@@ -1399,6 +1431,24 @@ pub fn run() {
     // Read-only look at autostart, the same text the model gets
     if std::env::args().any(|arg| arg == "--startup") {
         println!("{}", startup::text());
+        return;
+    }
+
+    // The mixer's own read: outputs, their apps and where Windows sends each one
+    if std::env::args().any(|arg| arg == "--mixer") {
+        println!("{}", mixer::describe());
+        return;
+    }
+
+    // Moves one process, so the routing half is provable without a window
+    if let Some(pid) = flag_value("--mixer-route") {
+        let pid: u32 = pid.trim().parse().unwrap_or(0);
+        let target = flag_value("--to").unwrap_or_default();
+        let device = if target == "default" { String::new() } else { target };
+        match mixer::route(pid, device) {
+            Ok(()) => println!("routed"),
+            Err(err) => println!("failed: {err}"),
+        }
         return;
     }
 
@@ -1707,6 +1757,10 @@ pub fn run() {
             tweaks_elevated_probe,
             restart_explorer,
             open_pc_window,
+            mixer_snapshot,
+            mixer_route,
+            mixer_volume,
+            mixer_mute,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1745,6 +1799,14 @@ pub fn run() {
             }
             // After the island has its real size, or the greeting starts 240 px wide
             pin::restore_kept(&handle);
+            // A switch that fakes the pill click, so the mixer view can be checked from a script
+            if std::env::var("OCZI_OPEN_MIXER").ok().as_deref() == Some("1") {
+                let handoff = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    let _ = handoff.emit_to(island::WINDOW_LABEL, "open-view", "mixer");
+                });
+            }
             // Last, with every window built: WebView2 must not fall back to its error page
             webview_guard::watch(&handle);
             gate.collapsed.store(false, Ordering::Relaxed);
