@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HWND, PROPERTYKEY};
@@ -138,6 +138,50 @@ fn drop_target(device: &DeviceSnap) -> String {
     } else {
         device.id.clone()
     }
+}
+
+/// Default output first, then the order the user dragged; outputs it never saw stay last
+fn order_devices(devices: Vec<DeviceSnap>, saved: &[String]) -> Vec<DeviceSnap> {
+    let (defaults, mut rest): (Vec<DeviceSnap>, Vec<DeviceSnap>) =
+        devices.into_iter().partition(|d| d.is_default);
+    let mut ordered: Vec<DeviceSnap> = Vec::with_capacity(rest.len());
+    for id in saved {
+        if let Some(idx) = rest.iter().position(|d| &d.id == id) {
+            ordered.push(rest.remove(idx));
+        }
+    }
+    ordered.extend(rest);
+    let mut out = defaults;
+    out.extend(ordered);
+    out
+}
+
+// ── the user's own output order ───────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize, Default)]
+struct SavedOrder {
+    #[serde(default)]
+    order: Vec<String>,
+}
+
+fn order_path() -> std::path::PathBuf {
+    crate::settings::config_dir().join("mixer.json")
+}
+
+fn saved_order() -> Vec<String> {
+    std::fs::read(order_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<SavedOrder>(&bytes).ok())
+        .map(|saved| saved.order)
+        .unwrap_or_default()
+}
+
+/// Persists the outputs the user put where; the default output always stays first
+pub fn save_order(ids: Vec<String>) -> Result<(), String> {
+    let dir = crate::settings::config_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let json = serde_json::to_vec_pretty(&SavedOrder { order: ids }).map_err(|e| e.to_string())?;
+    std::fs::write(order_path(), json).map_err(|e| e.to_string())
 }
 
 // ── app icons ─────────────────────────────────────────────────────────────────
@@ -578,6 +622,8 @@ pub fn snapshot() -> MixerSnapshot {
             .then(a.pid.cmp(&b.pid))
     });
 
+    let devices = order_devices(devices, &saved_order());
+
     MixerSnapshot {
         can_route: policy().is_some(),
         devices: devices
@@ -599,17 +645,17 @@ fn device_label(id: &str, index: u32) -> String {
     }
 }
 
-/// Runs `f` on every live session of `pid`, whatever output it sits on
-fn with_volume(pid: u32, apply: impl Fn(&ISimpleAudioVolume)) -> bool {
-    let Some(enumerator) = enumerator() else { return false };
+/// Every session of the app behind `pid`, whichever output it sits on
+fn app_sessions(pid: u32) -> Vec<ISimpleAudioVolume> {
+    let Some(enumerator) = enumerator() else { return Vec::new() };
     let Ok(collection) = (unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }) else {
-        return false;
+        return Vec::new();
     };
     let count = unsafe { collection.GetCount() }.unwrap_or(0);
     let table = process_table();
     let home = host_pid(pid, &table);
     let key = app_key(home);
-    let mut any = false;
+    let mut out = Vec::new();
     for i in 0..count {
         let Ok(device) = (unsafe { collection.Item(i) }) else { continue };
         let Ok(manager): Result<IAudioSessionManager2, _> = (unsafe { device.Activate(CLSCTX_ALL, None) }) else {
@@ -626,12 +672,65 @@ fn with_volume(pid: u32, apply: impl Fn(&ISimpleAudioVolume)) -> bool {
                 continue;
             }
             if let Ok(volume_ctl) = control.cast::<ISimpleAudioVolume>() {
-                apply(&volume_ctl);
-                any = true;
+                out.push(volume_ctl);
             }
         }
     }
-    any
+    out
+}
+
+/// Level an app is set to, 0–100, `None` when it has no session right now
+pub fn read_volume(pid: u32) -> Option<u8> {
+    com_up();
+    let sessions = app_sessions(pid);
+    let level = unsafe { sessions.first()?.GetMasterVolume() }.ok()?;
+    Some((level.clamp(0.0, 1.0) * 100.0).round() as u8)
+}
+
+/// The app process a now-playing session belongs to, matched by exe name or by the
+/// friendly name both sides derive from it; a playing app wins over an idle one
+pub fn pid_for_player(aumid: &str) -> Option<u32> {
+    if aumid.is_empty() {
+        return None;
+    }
+    com_up();
+    let enumerator = enumerator()?;
+    let collection = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }.ok()?;
+    let count = unsafe { collection.GetCount() }.unwrap_or(0);
+    let table = process_table();
+    let want_exe = aumid.rsplit(['\\', '/']).next().unwrap_or(aumid).to_lowercase();
+    let want_name = crate::media::player_name(aumid).to_lowercase();
+    let mut best: Option<(u32, bool)> = None;
+    for i in 0..count {
+        let Ok(device) = (unsafe { collection.Item(i) }) else { continue };
+        for session in endpoint_sessions(&device) {
+            let home = host_pid(session.pid, &table);
+            let Some(info) = table.get(&home) else { continue };
+            let exe = info.name.to_lowercase();
+            let name = crate::media::player_name(&info.name).to_lowercase();
+            let same = exe == want_exe || name == want_name;
+            if !same {
+                continue;
+            }
+            let better = match best {
+                Some((_, true)) => false,
+                Some((_, false)) | None => session.active,
+            };
+            if better || best.is_none() {
+                best = Some((home, session.active || best.map(|(_, a)| a).unwrap_or(false)));
+            }
+        }
+    }
+    best.map(|(pid, _)| pid)
+}
+
+/// Runs `f` on every live session of `pid`, whatever output it sits on
+fn with_volume(pid: u32, apply: impl Fn(&ISimpleAudioVolume)) -> bool {
+    let sessions = app_sessions(pid);
+    for volume in &sessions {
+        apply(volume);
+    }
+    !sessions.is_empty()
 }
 
 /// Moves an app to an output, "" puts it back on the system default
@@ -709,7 +808,11 @@ pub fn describe() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_target, pack_device_id, unpack_device_id, DeviceSnap};
+    use super::{drop_target, order_devices, pack_device_id, unpack_device_id, DeviceSnap};
+
+    fn device(id: &str, is_default: bool) -> DeviceSnap {
+        DeviceSnap { id: id.into(), name: id.into(), is_default }
+    }
 
     #[test]
     fn the_device_id_round_trips() {
@@ -737,5 +840,23 @@ mod tests {
         let headset = DeviceSnap { id: "{headset}".into(), name: "Headphones".into(), is_default: false };
         assert_eq!(drop_target(&default), "");
         assert_eq!(drop_target(&headset), "{headset}");
+    }
+
+    #[test]
+    fn the_saved_order_keeps_the_default_first() {
+        let list = vec![
+            device("a", false),
+            device("def", true),
+            device("b", false),
+            device("c", false),
+        ];
+        // the user put c second and a last; anything unknown trails in Windows' order
+        let saved = vec!["c".to_string(), "a".to_string(), "gone".to_string(), "c".to_string()];
+        let ids: Vec<String> = order_devices(list, &saved).into_iter().map(|d| d.id).collect();
+        assert_eq!(ids, vec!["def", "c", "a", "b"]);
+        // a default that no longer is default follows the saved order like any other
+        let list = vec![device("b", false), device("a", false)];
+        let ids: Vec<String> = order_devices(list, &["b".to_string()]).into_iter().map(|d| d.id).collect();
+        assert_eq!(ids, vec!["b", "a"]);
     }
 }

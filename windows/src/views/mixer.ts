@@ -55,6 +55,9 @@ export function buildMixer(actions: ViewActions): ViewHost {
   let pointerHeld = false;
   let fetching = false;
   let lastAt = 0;
+  /** The extra outputs are folded on every visit; the arrow opens them for this one */
+  let devicesOpen = false;
+  let wasVisible = false;
 
   const head = h("div", { class: "panel-head mx-head" });
   const devicesEl = h("div", { class: "mx-devices" });
@@ -97,14 +100,17 @@ export function buildMixer(actions: ViewActions): ViewHost {
     }
   }
 
+  function keyOf(current: MixerSnapshot): string {
+    return `${JSON.stringify(current)}|${notice}|${State.mixerExpanded}|${devicesOpen}`;
+  }
+
   function paintIfChanged() {
     if (!snap) return;
     // never rebuild a row under the pointer or while a slider holds the keyboard
     if (pointerHeld || dragging) return;
     if (document.activeElement instanceof HTMLInputElement) return;
-    const key = `${JSON.stringify(snap)}|${notice}|${State.mixerExpanded}`;
+    const key = keyOf(snap);
     if (key === lastKey) return;
-    lastKey = key;
     paint();
   }
 
@@ -122,18 +128,102 @@ export function buildMixer(actions: ViewActions): ViewHost {
   }
 
   function deviceCard(device: MixerDevice): HTMLElement {
-    return h(
+    const card = h(
       "div",
       {
         class: device.isDefault ? "mx-dev default" : "mx-dev",
         "data-id": device.id,
         "data-default": device.isDefault ? "1" : "0",
+        title: devicesOpen && !device.isDefault ? t("mx.reorder") : undefined,
       },
       glyph(SPEAKER, 14, true),
       h("span", { class: "mx-dev-name", text: device.name }),
       device.isDefault ? h("span", { class: "mx-dev-tag", text: t("mx.default") }) : null,
       h("span", { class: "mx-dev-drop", text: t("mx.dropHere") }),
     );
+    card.addEventListener("pointerdown", (e) => {
+      // the island moves on an ordinary press over it; a press on a card belongs to the card
+      e.stopPropagation();
+      startDeviceDrag(e, device, card);
+    });
+    return card;
+  }
+
+  function startDeviceDrag(e: PointerEvent, device: MixerDevice, card: HTMLElement) {
+    if (e.button !== 0 || !devicesOpen || device.isDefault || !snap) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let active = false;
+
+    const targetUnder = (x: number, y: number): HTMLElement | null => {
+      const hit = document.elementFromPoint(x, y);
+      const dev = hit instanceof Element ? hit.closest<HTMLElement>(".mx-dev") : null;
+      // the default card stays where it is, so it takes no drop
+      if (!dev || dev === card || dev.dataset.default === "1") return null;
+      return dev;
+    };
+
+    const move = (ev: PointerEvent) => {
+      if (!active && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+      if (!active) {
+        active = true;
+        dragging = true;
+        document.body.classList.add("mx-reorder");
+        card.classList.add("source");
+      }
+      const under = targetUnder(ev.clientX, ev.clientY);
+      for (const other of Array.from(el.querySelectorAll<HTMLElement>(".mx-dev"))) {
+        other.classList.toggle("over", other === under);
+      }
+    };
+
+    const finish = (ev: PointerEvent, cancelled: boolean) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      const under = active && !cancelled ? targetUnder(ev.clientX, ev.clientY) : null;
+      document.body.classList.remove("mx-reorder");
+      card.classList.remove("source");
+      for (const other of Array.from(el.querySelectorAll<HTMLElement>(".mx-dev"))) {
+        other.classList.remove("over");
+      }
+      dragging = false;
+      if (!under || !snap) return;
+      const ids = snap.devices.filter((d) => !d.isDefault).map((d) => d.id);
+      const from = ids.indexOf(device.id);
+      const to = ids.indexOf(under.dataset.id ?? "");
+      if (from < 0 || to < 0 || from === to) return;
+      ids.splice(from, 1);
+      ids.splice(to, 0, device.id);
+      void saveOrder(ids);
+    };
+
+    const up = (ev: PointerEvent) => finish(ev, false);
+    const cancel = (ev: PointerEvent) => finish(ev, true);
+
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+  }
+
+  async function saveOrder(ids: string[]) {
+    const current = snap;
+    if (!current) return;
+    // the swap shows at once; Rust keeps the order and the next poll confirms it
+    const byId = new Map(current.devices.map((d) => [d.id, d]));
+    const defaults = current.devices.filter((d) => d.isDefault);
+    const rest = ids.map((id) => byId.get(id)).filter((d): d is MixerDevice => !!d);
+    const extra = current.devices.filter((d) => !d.isDefault && !ids.includes(d.id));
+    snap = { ...current, devices: [...defaults, ...rest, ...extra] };
+    paint();
+    try {
+      await Bridge.mixerSetOrder(ids);
+      lastAt = 0;
+    } catch (err) {
+      flash(t("mx.orderFailed", String(err).replace(/^Error:\s*/, "")));
+    }
+    await refresh();
   }
 
   function appRow(app: MixerApp): HTMLElement {
@@ -288,7 +378,29 @@ export function buildMixer(actions: ViewActions): ViewHost {
     );
 
     clear(devicesEl);
-    for (const device of current.devices) devicesEl.append(deviceCard(device));
+    devicesEl.classList.toggle("open", devicesOpen);
+    const grid = h("div", { class: "mx-dev-grid" });
+    for (const device of devicesOpen ? current.devices : current.devices.slice(0, 2)) {
+      grid.append(deviceCard(device));
+    }
+    devicesEl.append(grid);
+    if (current.devices.length > 2) {
+      devicesEl.append(
+        h(
+          "button",
+          {
+            class: devicesOpen ? "mx-tool mx-more open" : "mx-tool mx-more",
+            title: devicesOpen ? t("mx.less") : t("mx.more"),
+            onclick: () => {
+              actions.blip();
+              devicesOpen = !devicesOpen;
+              paint();
+            },
+          },
+          svg(ICONS.chevronDown, 14),
+        ),
+      );
+    }
 
     clear(appsEl);
     if (current.apps.length === 0) {
@@ -300,6 +412,7 @@ export function buildMixer(actions: ViewActions): ViewHost {
     else if (!current.canRoute) noteEl.textContent = t("mx.noRoute");
     else noteEl.textContent = notice;
     noteEl.style.display = noteEl.textContent ? "" : "none";
+    lastKey = keyOf(current);
   }
 
   // The whole island is one window: while the mixer is on screen the sessions are read
@@ -318,8 +431,15 @@ export function buildMixer(actions: ViewActions): ViewHost {
   return {
     el,
     sync() {
+      const visible = State.view === "mixer" && State.mode === "expanded";
+      // every visit starts with the two outputs and the arrow closed
+      if (visible && !wasVisible) {
+        devicesOpen = false;
+        lastKey = "";
+      }
+      wasVisible = visible;
       // opening the mixer shows what Windows reports right now, not the last visit
-      if (State.view === "mixer" && State.mode === "expanded") void refresh();
+      if (visible) void refresh();
     },
   };
 }

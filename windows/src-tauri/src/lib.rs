@@ -15,6 +15,7 @@ mod island;
 mod log;
 mod media;
 mod mixer;
+mod report;
 mod ocr;
 mod pc;
 mod pin;
@@ -803,15 +804,15 @@ fn media_control(action: String) {
     media::control(&action);
 }
 
-/// Master volume, the music card's slider reads it on build and writes it on drag
+/// The playing app's own volume, read on card build and written on drag
 #[tauri::command]
-fn media_volume_get() -> Option<u8> {
-    media::volume()
+async fn media_volume_get() -> Option<u8> {
+    tauri::async_runtime::spawn_blocking(media::volume).await.unwrap_or(None)
 }
 
 #[tauri::command]
-fn media_volume(percent: f64) {
-    media::set_volume(percent as f32);
+async fn media_volume(percent: f64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || media::set_volume(percent as f32)).await;
 }
 
 /// Lets the island write to the same log as the Rust side
@@ -1378,6 +1379,24 @@ async fn mixer_mute(pid: u32, muted: bool) {
     let _ = tauri::async_runtime::spawn_blocking(move || mixer::set_mute(pid, muted)).await;
 }
 
+/// Remembers the outputs' order the user dragged; the default stays first
+#[tauri::command]
+fn mixer_set_order(ids: Vec<String>) -> Result<(), String> {
+    mixer::save_order(ids)
+}
+
+/// Seconds left before another bug report is allowed
+#[tauri::command]
+fn report_cooldown() -> i64 {
+    report::cooldown()
+}
+
+/// Sends a bug report or an idea to the app's own Discord webhook
+#[tauri::command]
+async fn report_send(text: String) -> Result<(), String> {
+    report::send(text).await
+}
+
 /// The value after `--flag`, for the headless checks that take one
 fn flag_value(flag: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
@@ -1437,6 +1456,19 @@ pub fn run() {
     // The mixer's own read: outputs, their apps and where Windows sends each one
     if std::env::args().any(|arg| arg == "--mixer") {
         println!("{}", mixer::describe());
+        return;
+    }
+
+    // The report path without the window, so the webhook is provable from a shell
+    if let Some(text) = flag_value("--report") {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("async runtime");
+        match runtime.block_on(report::send(text)) {
+            Ok(()) => println!("sent"),
+            Err(err) => println!("failed: {err}"),
+        }
         return;
     }
 
@@ -1761,6 +1793,9 @@ pub fn run() {
             mixer_route,
             mixer_volume,
             mixer_mute,
+            mixer_set_order,
+            report_cooldown,
+            report_send,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

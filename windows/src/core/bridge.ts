@@ -270,6 +270,15 @@ export const Bridge = {
 
   mixerMute: (pid: number, muted: boolean) => call<void>("mixer_mute", { pid, muted }),
 
+  /** Remembers which output sits where after the default one */
+  mixerSetOrder: (ids: string[]) => callOrThrow<void>("mixer_set_order", { ids }),
+
+  /** Seconds left before another bug report may be sent */
+  reportCooldown: () => call<number>("report_cooldown"),
+
+  /** Sends a bug report or an idea; rejects with a token the form turns into words */
+  reportSend: (text: string) => callOrThrow<void>("report_send", { text }),
+
 
   listMonitors: () => call<MonitorOption[]>("list_monitors"),
 
@@ -371,7 +380,7 @@ export const Bridge = {
   mediaControl: (action: "toggle" | "next" | "prev") =>
     call<void>("media_control", { action }),
 
-  /** Master system volume, 0–100, for the music card's slider */
+  /** The playing app's own volume, 0–100, for the music card's slider */
   mediaVolumeGet: () => call<number | null>("media_volume_get"),
   mediaVolume: (percent: number) => call<void>("media_volume", { percent }),
 

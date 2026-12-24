@@ -12,6 +12,7 @@ export const ICONS = {
   speakerOff: "M4 9.5h3l4-3.6v12.2l-4-3.6H4zM15.5 9.6l4.8 4.8M20.3 9.6l-4.8 4.8",
   arrowUpRight: "M7 17 17 7M9.2 7H17v7.8",
   chevronRight: "M9.5 5.5 16 12l-6.5 6.5",
+  chevronDown: "M5.5 9.5 12 16l6.5-6.5",
   chevronLeft: "M14.5 5.5 8 12l6.5 6.5",
   check: "M5 12.5 9.5 17 19 7.5",
   arrowUp: "M12 19V5.2M6.4 10.8 12 5.2l5.6 5.6",

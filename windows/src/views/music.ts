@@ -123,7 +123,7 @@ export function buildMusicCard(): HTMLElement {
   ) as HTMLButtonElement;
   toggle.disabled = d.canToggle !== true;
 
-  // master volume: read once per card, written as the knob moves
+  // the playing app's own volume: read once per card, written as the knob moves
   const range = h("input", {
     type: "range",
     class: "music-range",
@@ -134,11 +134,33 @@ export function buildMusicCard(): HTMLElement {
   }) as HTMLInputElement;
   range.value = String(lastVolume ?? 50);
   paintRange(range, lastVolume ?? 50);
+  // a drag fires dozens of input events a second, each one a WASAPI pass on the Rust side
+  let lastSent = 0;
+  let pending: number | null = null;
+  let flush: number | null = null;
+  function pushVolume(value: number) {
+    const now = performance.now();
+    if (now - lastSent >= 120) {
+      lastSent = now;
+      pending = null;
+      void Bridge.mediaVolume(value);
+      return;
+    }
+    pending = value;
+    if (flush != null) return;
+    flush = window.setTimeout(() => {
+      flush = null;
+      if (pending == null) return;
+      lastSent = performance.now();
+      void Bridge.mediaVolume(pending);
+      pending = null;
+    }, 120);
+  }
   range.addEventListener("input", () => {
     const value = Number(range.value);
     lastVolume = value;
     paintRange(range, value);
-    void Bridge.mediaVolume(value);
+    pushVolume(value);
   });
   void Bridge.mediaVolumeGet()
     .then((value) => {

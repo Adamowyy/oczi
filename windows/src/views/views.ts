@@ -981,6 +981,14 @@ function buildSettings(actions: ViewActions): ViewHost {
       h("div", { class: "grow" }),
       h("button", {
         class: "btn secondary",
+        onclick: () => {
+          actions.blip();
+          actions.holdOpen(0);
+          actions.setView("feedback");
+        },
+      }, svg(ICONS.bubble, 13), document.createTextNode(t("fb.open"))),
+      h("button", {
+        class: "btn secondary",
         onclick: () => actions.openSettingsWindow(),
       }, svg(ICONS.gear, 13), document.createTextNode(t("int.settings"))),
     ),
@@ -1001,6 +1009,108 @@ function buildSettings(actions: ViewActions): ViewHost {
       if (performance.now() - lastKeyCheck > 1500) void refreshKey();
       clear(keyBadge);
       keyBadge.append(dot(hasKey ? "#22C55E" : "#F4505E", 6), h("span", { text: chatLabel(State.settings.provider) }));
+    },
+  };
+}
+
+// ── Feedback: the bug / idea form ─────────────────────────────────────────────
+
+function fmtWait(secs: number): string {
+  const minutes = Math.max(1, Math.ceil(secs / 60));
+  const hours = Math.floor(minutes / 60);
+  return hours > 0
+    ? t("fb.timeH", String(hours), String(minutes % 60))
+    : t("fb.timeM", String(minutes));
+}
+
+function buildFeedback(_actions: ViewActions): ViewHost {
+  const input = h("textarea", {
+    class: "fb-input",
+    rows: "3",
+    maxlength: "1800",
+    placeholder: t("fb.placeholder"),
+    spellcheck: "false",
+  }) as HTMLTextAreaElement;
+  const note = h("span", { class: "fb-note" });
+  const label = h("span", { text: t("fb.send") });
+  const send = h("button", { class: "btn primary" }, label) as HTMLButtonElement;
+  let busy = false;
+  let cooldown = 0;
+  let flash = "";
+  let wasActive = false;
+
+  function paint() {
+    note.textContent = flash || (cooldown > 0 ? t("fb.cooldown", fmtWait(cooldown)) : "");
+    send.disabled = busy || cooldown > 0;
+    label.textContent = busy ? t("fb.sending") : t("fb.send");
+  }
+
+  async function submit() {
+    if (busy || cooldown > 0) return;
+    const text = input.value.trim();
+    if (!text) {
+      flash = t("fb.empty");
+      paint();
+      return;
+    }
+    busy = true;
+    flash = "";
+    paint();
+    try {
+      await Bridge.reportSend(text);
+      input.value = "";
+      flash = t("fb.sent");
+      void Bridge.log("feedback sent");
+    } catch (err) {
+      const raw = String(err).replace(/^Error:\s*/, "");
+      const wait = /^cooldown:(\d+)/.exec(raw);
+      if (wait) {
+        cooldown = Number(wait[1]);
+        flash = "";
+      } else if (raw === "empty") flash = t("fb.empty");
+      else if (raw === "tooLong") flash = t("fb.tooLong");
+      else flash = t("fb.failed", raw);
+    }
+    busy = false;
+    paint();
+  }
+
+  send.addEventListener("click", () => void submit());
+
+  const el = h(
+    "div",
+    { class: "view" },
+    card(
+      null,
+      h(
+        "div",
+        { class: "stack fb-stack", style: "padding:12px 16px 12px 84px" },
+        h("div", { class: "title", text: t("fb.title") }),
+        h("div", { class: "sub", text: t("fb.sub") }),
+        input,
+        h("div", { class: "fb-row" }, note, send),
+      ),
+    ),
+  );
+
+  return {
+    el,
+    sync() {
+      const active = State.view === "feedback";
+      if (active && !wasActive) {
+        flash = "";
+        void Bridge.reportCooldown()
+          .then((secs) => {
+            cooldown = secs ?? 0;
+            paint();
+          })
+          .catch(() => {});
+      }
+      wasActive = active;
+      paint();
+    },
+    focus() {
+      input.focus();
     },
   };
 }
@@ -3205,6 +3315,7 @@ export function buildViews(
   map.set("debloat", buildDebloat(actions));
   map.set("watch", buildWatch(actions));
   map.set("mixer", buildMixer(actions));
+  map.set("feedback", buildFeedback(actions));
   // Not in the Windows v1: sending a file by email
   map.set("mail", buildPlaceholder(t("empty.noEmail"), ""));
   map.set("searching", buildPlaceholder(t("view.searching"), ""));

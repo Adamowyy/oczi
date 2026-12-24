@@ -702,10 +702,10 @@ export class Island {
     this.takeKeyboardFocus();
   }
 
-  /** Activates the window (WS_EX_NOACTIVATE is off in the chat) and focuses the input */
-  private takeKeyboardFocus() {
+  /** Activates the window (WS_EX_NOACTIVATE is off in a typed view) and focuses the input */
+  private takeKeyboardFocus(view: IslandViewName = "prompt") {
     void Bridge.focusWindow(true);
-    window.setTimeout(() => this.views.get("prompt")?.focus?.(), 120);
+    window.setTimeout(() => this.views.get(view)?.focus?.(), 120);
   }
 
   private snipping = false;
@@ -816,8 +816,8 @@ export class Island {
       this.holdOpen(wanted ? 0 : State.settings.autoCloseInterval);
     }
 
-    // The chat is typed in and the mixer dragged in, so both stay until clicked away
-    const sticky = view === "prompt" || view === "mixer";
+    // The chat is typed in, the mixer dragged in and the report form filled in: all stay
+    const sticky = view === "prompt" || view === "mixer" || view === "feedback";
     if (sticky === this.sticky) return;
     this.sticky = sticky;
     if (sticky) {
@@ -1769,13 +1769,14 @@ export class Island {
       if (on) view.sync();
     }
 
-    // The chat is the only view with a text field, so the only one that takes focus
+    // The chat and the report form are the views with a text field, so only they take focus
     if (this.lastSyncedView !== State.view) {
-      const wasChat = this.lastSyncedView === "prompt" || this.lastSyncedView === "home";
+      const wasTyped =
+        this.lastSyncedView === "prompt" || this.lastSyncedView === "home" || this.lastSyncedView === "feedback";
       this.lastSyncedView = State.view;
-      if (State.view === "prompt") {
-        this.takeKeyboardFocus();
-      } else if (wasChat) {
+      if (State.view === "prompt" || State.view === "feedback") {
+        this.takeKeyboardFocus(State.view);
+      } else if (wasTyped) {
         void Bridge.focusWindow(false);
       }
     }

@@ -27,6 +27,23 @@ const EVERY_ASLEEP: Duration = Duration::from_secs(12);
 /// Transport buttons, applied by the media thread so the window never blocks
 static ACTIONS: OnceLock<Mutex<Option<Sender<String>>>> = OnceLock::new();
 
+/// Windows' id for the app in the session on screen, so the slider can find its mixer row
+static PLAYER: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn set_player(aumid: String) {
+    let lock = PLAYER.get_or_init(|| Mutex::new(String::new()));
+    if let Ok(mut current) = lock.lock() {
+        *current = aumid;
+    }
+}
+
+fn player_id() -> String {
+    PLAYER
+        .get()
+        .and_then(|lock| lock.lock().ok().map(|current| current.clone()))
+        .unwrap_or_default()
+}
+
 /// Called by `media_control`, returns at once, the media thread applies and samples again
 pub fn control(action: &str) {
     if let Some(tx) = ACTIONS.get() {
@@ -46,15 +63,39 @@ fn endpoint() -> Option<IAudioEndpointVolume> {
     }
 }
 
-/// Master volume as a whole percent, read on demand by the music card
+/// The playing app's own level, 0-100; the system master only when no app matches
 pub fn volume() -> Option<u8> {
+    let aumid = player_id();
+    if !aumid.is_empty() {
+        if let Some(pid) = crate::mixer::pid_for_player(&aumid) {
+            if let Some(level) = crate::mixer::read_volume(pid) {
+                return Some(level);
+            }
+        }
+    }
+    master_volume()
+}
+
+/// Sets the playing app's level, called from the slider; failures leave it where it was
+pub fn set_volume(percent: f32) {
+    let aumid = player_id();
+    if !aumid.is_empty() {
+        if let Some(pid) = crate::mixer::pid_for_player(&aumid) {
+            crate::mixer::set_volume(pid, percent);
+            return;
+        }
+    }
+    set_master_volume(percent);
+}
+
+/// Master volume as a whole percent, the fallback when no player maps to an app
+fn master_volume() -> Option<u8> {
     let endpoint = endpoint()?;
     let scalar = unsafe { endpoint.GetMasterVolumeLevelScalar().ok()? };
     Some((scalar.clamp(0.0, 1.0) * 100.0).round() as u8)
 }
 
-/// Sets the master volume, called from the slider; failures just leave it where it was
-pub fn set_volume(percent: f32) {
+fn set_master_volume(percent: f32) {
     let Some(endpoint) = endpoint() else { return };
     let scalar = (percent / 100.0).clamp(0.0, 1.0);
     let _ = unsafe { endpoint.SetMasterVolumeLevelScalar(scalar, std::ptr::null()) };
@@ -207,6 +248,7 @@ fn secs(t: TimeSpan) -> f64 {
 /// Everything the card shows, missing pieces left out rather than zeroed
 fn sample(player: &GlobalSystemMediaTransportControlsSessionManager) -> Value {
     let Some(session) = session(player) else {
+        set_player(String::new());
         return json!({ "available": true, "playing": false, "status": "none" });
     };
 
@@ -221,6 +263,8 @@ fn sample(player: &GlobalSystemMediaTransportControlsSessionManager) -> Value {
         _ => "none",
     };
 
+    let aumid = session.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+    set_player(aumid.clone());
     let props = session.TryGetMediaPropertiesAsync().ok().and_then(|op| op.get().ok());
     let text = |value: Option<windows::core::HSTRING>| value.map(|h| h.to_string()).unwrap_or_default();
     let title = text(props.as_ref().and_then(|p| p.Title().ok()));
@@ -242,7 +286,7 @@ fn sample(player: &GlobalSystemMediaTransportControlsSessionManager) -> Value {
         "title": title,
         "artist": artist,
         "album": album,
-        "app": session.SourceAppUserModelId().map(|h| player_name(&h.to_string())).unwrap_or_default(),
+        "app": player_name(&aumid),
         "positionSecs": position,
         "durationSecs": duration,
         "canPrev": can(controls.as_ref().and_then(|c| c.IsPreviousEnabled().ok())),
