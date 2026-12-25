@@ -4,7 +4,7 @@
 
 **Oczi, a tiny crystal that lives at the top of your screen.**
 
-Drop a file, chat through DeepSeek, Gemini or Claude (Gemini's key is free), snap a region screenshot, all without leaving what you're doing.
+Drop a file, chat through DeepSeek, Gemini or Claude (Gemini's key is free), snap a region screenshot, move any app's sound to another output with the mixer, all without leaving what you're doing.
 
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black)
@@ -22,25 +22,27 @@ Oczi is a small crystal with three shards orbiting her, sitting at the top centr
 screen. She follows your cursor with her eyes, gets annoyed when poked, gets dizzy if you
 insist, and does the small jobs without pulling you out of what you were doing.
 
-- **Files**: drop one on her and ask about it; the original is only ever copied.
-- **Chat**: DeepSeek, Gemini or Claude, your own key. The Gemini key is free.
-- **Reminders**: ask in the chat; a card arrives on time with **OK** and **+10 min**. Daily, working days or weekly.
-- **Routines**: say what to do and when, opening programs, pages, music, closing a process.
-- **The eye**: drag a region of the screen onto your next question, or paste a screenshot from the clipboard with `Ctrl+V`.
-- **Pinned screenshots**: `Ctrl+Shift+P` pins a region on top of everything, on any monitor.
-- **Health**: one click reads load, logs, disks, startup and crashes down to the driver, then scores.
-- **Debloat**: the packages Windows brought with it, removed only where you tick, and the result read back.
+- **Sound mixer**: every app making sound on your PC, in one panel: its own icon, its own volume and a mute. Drag a row onto an output card and only that app moves there, so Spotify plays in your headphones while the game stays on the speakers, and the browser tab that keeps talking drops to 20% or to silence in one click. The outputs fold into two cards, the rest open on an arrow, and you drag them into the order you want. Windows remembers each routing across a reboot, so the setup stays even without Oczi running.
+- **Files**: drop any file on her and ask about it: a PDF, a spreadsheet, a log. She reads it and answers, and the original is only ever copied, never touched.
+- **Chat**: DeepSeek, Gemini or Claude with your own key, and the Gemini key costs nothing. Ask about the screen, a file, or nothing in particular; she keeps the conversation.
+- **Reminders**: ask in the chat and a card arrives on time with **OK** and **+10 min** on it. Daily, working days or weekly, so nothing slips.
+- **Routines**: say what to do and when: open programs, pages, music, close a process. She does it on schedule.
+- **The eye**: drag a region of the screen onto your next question, or paste a screenshot from the clipboard with `Ctrl+V`, and she looks at exactly what you meant.
+- **Pinned screenshots**: `Ctrl+Shift+P` pins a region on top of every window, on any monitor: a recipe, a log, a reference that stays in sight.
+- **Health**: one click reads load, logs, disks, startup and crashes down to the driver, then scores the machine and says what to fix first.
+- **Debloat**: the packages Windows brought with it, removed only where you tick, and the result read back so you see what actually went.
 - **Cleanup**: the temp folder, the Recycle Bin and the caches apps, browsers and launchers rebuild, each with its size, what was freed and what stayed held open.
-- **Watch**: 15 or 30 minutes of every freeze, with the process that was on the processor then.
-- **Game prices**: type a title; the cheapest key beside Steam's price, both record lows.
-- **Out of the way**: hides in the top edge; `Alt+R` summons her, `Ctrl+Shift+S` snips.
-- **Private by design**: no account, no telemetry; keys live in the Credential Manager.
+- **Watch**: 15 or 30 minutes of every freeze recorded, with the process that was on the processor then, so the next hang has a name.
+- **Game prices**: type a title; the cheapest key beside Steam's price, both record lows, before you pay more than you have to.
+- **Out of the way**: hides in the top edge as a thin line; `Alt+R` summons her, `Ctrl+Shift+S` snips.
+- **Private by design**: no account, no telemetry; your keys live in the Windows Credential Manager.
 - **English or Polish**: one setting away.
 - **Terminal**: off by default. Switched on, the chat can run commands on your PC: help with code, fixing what is broken, opening a program.
 
 **Capsules and Tools.** On the home card sit up to four capsules, each with its own little
 coloured Oczi: **PC** (the three tools above, plus CPU, RAM, disks and battery), **Music**
-(whatever Windows is playing, with play/pause and skip), **Games**, plus **Claude**,
+(whatever Windows is playing, with play/pause, skip and a volume slider that turns down the
+playing app itself), **Games**, plus **Claude**,
 **Hermes**, **Stripe**, **n8n**, **GitHub**, **Vercel**, **Resend**, **Notion** and
 **Cal.com**. PC and Music need no key and come switched on. Settings takes up to six tools;
 the **Tools** card shows them all with a little Oczi each, dragging a tile reorders the list,
@@ -88,7 +90,7 @@ Everything under the hood (the runtime, the terminal, the log, the layout) is in
 
 ## Install
 
-Download **`Oczi-Windows-0.6.0-setup.exe`** from
+Download **`Oczi-Windows-0.6.5-setup.exe`** from
 [Releases](https://github.com/Adamowyy/oczi/releases/latest) and run it. Windows 10 or 11;
 WebView2 is already on a normal install, and the installer offers it if it is missing.
 
