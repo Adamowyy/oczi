@@ -759,19 +759,22 @@ mod tests {
 
     #[test]
     fn reads_the_forms_the_model_is_told_about() {
-        for spec in [
-            "+20m",
-            "90",
-            "8:30",
-            "jutro 08:00",
-            "tomorrow 8:00",
-            "2026-12-24 18:00",
-            "2026-12-24T18:00",
-            "24.12.2026 18:00",
-            "24.12 18:00",
-            "2026-12-24",
-        ] {
-            let at = parse_when(spec).unwrap_or_else(|e| panic!("{spec}: {e}"));
+        // Dated forms stay inside the one-year cap, so they are built thirty days from today
+        let (y, m, d) = civil_from_days(now_local().div_euclid(86_400) + 30);
+        let specs: Vec<String> = [
+            "+20m".to_string(),
+            "90".to_string(),
+            "8:30".to_string(),
+            "jutro 08:00".to_string(),
+            "tomorrow 8:00".to_string(),
+            format!("{y:04}-{m:02}-{d:02} 18:00"),
+            format!("{y:04}-{m:02}-{d:02}T18:00"),
+            format!("{d:02}.{m:02}.{y:04} 18:00"),
+            format!("{y:04}-{m:02}-{d:02}"),
+        ]
+        .to_vec();
+        for spec in specs {
+            let at = parse_when(&spec).unwrap_or_else(|e| panic!("{spec}: {e}"));
             assert!(at > now_local(), "{spec} is not in the future");
         }
     }

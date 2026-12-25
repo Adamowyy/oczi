@@ -105,9 +105,11 @@ out of that — either way, read their terms before sending anything confidentia
 
 With DeepSeek the chat always has live web access and there is no Internet section in
 Settings at all: the search runs on DeepSeek's own server (`deepseek_web_search` and
-`deepseek_read_url`), the model searches, opens the pages it wants and answers with
-citations — on a lookup turn it uses that built-in search instead of the app's own
-tools. There is no search engine to pick and no key to add: when the server-side tool is
+`deepseek_read_url`) on every turn, whatever the question looks like. With **Thinking**
+on, the server tools ride on the request next to the app's own tools; with Thinking off
+DeepSeek refuses that mix, so the app's `web_search` function stays in the tool list and
+the query it gets is sent to DeepSeek's server search instead. There is no search engine
+to pick and no key to add: when the server-side search is
 refused, the app walks its keyless DuckDuckGo chain — DuckDuckGo's `html` and `lite`
 pages, Brave's page, Bing, Wikipedia's search API and Steam's store and news API — so one
 engine throttling this address does not cost the answer. Gemini keeps the **Settings…

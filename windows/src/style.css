@@ -2040,8 +2040,23 @@ html.asleep *::after {
   box-shadow: 0 1px 6px rgba(244, 114, 182, 0.5);
 }
 
-.music-range:hover::-webkit-slider-thumb {
+.music-range:hover:not(:disabled)::-webkit-slider-thumb {
   background: #fff0f8;
+}
+
+/* Nothing playing, or no app to manage: the slider is greyed out, not a master control */
+.music-range:disabled {
+  opacity: 0.32;
+}
+
+.music-range:disabled::-webkit-slider-runnable-track {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.music-range:disabled::-webkit-slider-thumb {
+  background: #b9bac4;
+  border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: none;
 }
 
 .int-balance {

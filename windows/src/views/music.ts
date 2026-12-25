@@ -134,6 +134,10 @@ export function buildMusicCard(): HTMLElement {
   }) as HTMLInputElement;
   range.value = String(lastVolume ?? 50);
   paintRange(range, lastVolume ?? 50);
+  // The slider manages the app that is playing, nothing else: with nothing playing, or
+  // when no running app maps to the player, it stays greyed out and writes nothing —
+  // the system master volume is not its business.
+  range.disabled = !playing;
   // a drag fires dozens of input events a second, each one a WASAPI pass on the Rust side
   let lastSent = 0;
   let pending: number | null = null;
@@ -164,14 +168,24 @@ export function buildMusicCard(): HTMLElement {
   });
   void Bridge.mediaVolumeGet()
     .then((value) => {
-      if (value == null) return;
+      if (!playing) {
+        range.disabled = true;
+        return;
+      }
+      if (value == null) {
+        range.disabled = true;
+        return;
+      }
+      range.disabled = false;
       lastVolume = value;
       if (!range.matches(":active")) {
         range.value = String(value);
         paintRange(range, value);
       }
     })
-    .catch(() => {});
+    .catch(() => {
+      range.disabled = true;
+    });
 
   // app and artist share the header line, the title keeps the full width below it
   const now = [app, artist].filter(Boolean).join(" · ");

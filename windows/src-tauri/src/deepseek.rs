@@ -175,6 +175,10 @@ fn tool_names(web: bool, terminal: bool, native: bool) -> Vec<&'static str> {
     names
 }
 
+/// Inner turn of a delegated search: the model holds DeepSeek's own search tool and
+/// answers in plain text, which the chat turn then reads as its web_search result.
+const SERVER_SEARCH_PROMPT: &str = "You are a web search reader. Call deepseek_web_search with the user's query and answer in plain text, in the query's language: the facts you found, with names, numbers and dates, 5 to 10 short lines at most. Start from the search result, never from memory; if the search comes back empty, say so in one line.";
+
 /// Tools the model may call; every one of them runs in the app
 fn tools(web: bool, terminal: bool, native: bool) -> Value {
     let mut list: Vec<Value> = vec![
@@ -569,7 +573,13 @@ Today is {date}."));
 }
 
 /// One tool call; errors go back as the result so the model can try again
-async fn run_tool(name: &str, args: &Value, provider: &str, terminal: bool) -> Result<String, String> {
+async fn run_tool(
+    name: &str,
+    args: &Value,
+    provider: &str,
+    terminal: bool,
+    delegated: bool,
+) -> Result<String, String> {
     match name {
         // A read of the machine, never a change
         "startup_items" => Ok(crate::startup::text()),
@@ -669,6 +679,19 @@ async fn run_tool(name: &str, args: &Value, provider: &str, terminal: bool) -> R
             let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
             if query.is_empty() {
                 return Err("Puste zapytanie — podaj „query”.".to_string());
+            }
+            // Thinking off: DeepSeek will not take its server tool next to the client
+            // ones, so the search is one DeepSeek turn of its own. Only when the server
+            // refuses does the app's keyless chain answer.
+            if delegated {
+                match server_search(query).await {
+                    Ok(text) => return Ok(text),
+                    Err(err) => {
+                        crate::log::line(format!(
+                            "web  server search failed ({err}) — falling back to the app's chain"
+                        ));
+                    }
+                }
             }
             let hits = crate::web::search(provider, query).await?;
             Ok(crate::web::format_hits(&hits))
@@ -812,7 +835,7 @@ async fn run_tool(name: &str, args: &Value, provider: &str, terminal: bool) -> R
 
 /// Runs one routine step with the model out of the loop, same executor as the chat
 pub(crate) async fn run_step(tool: &str, args: &Value) -> Result<String, String> {
-    run_tool(tool, args, "", true).await
+    run_tool(tool, args, "", true, false).await
 }
 
 #[derive(Default)]
@@ -1027,16 +1050,29 @@ fn effective_web(web: bool, llm: &str) -> bool {
     web || llm == providers::DEEPSEEK.id
 }
 
-/// A lookup with thinking off cannot mix DeepSeek's server web tools with client
-/// tools — its API answers 400 — so such a turn sends the server tools alone. With
-/// thinking on both are allowed together, and every turn may use them.
-fn native_web_for(web: bool, llm: &str, thinking: bool, lookup: bool) -> bool {
-    native_web(web, llm) && (thinking || lookup)
+/// How a turn gets its web search. DeepSeek's own server search is the one used on every
+/// turn, whatever the question looks like: with thinking on its server tools are declared
+/// next to the client ones, and with thinking off the API refuses that mix ("client tools
+/// can only be used together with `deepseek_web_search` in thinking mode"), so the app's
+/// `web_search` function stays declared and is executed on DeepSeek's server instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WebRoute {
+    /// No native search (Gemini, or DeepSeek after a refusal): the app's own chain
+    App,
+    /// Server tools declared directly next to the client tools (thinking on)
+    Server,
+    /// The app's web_search function, run through DeepSeek's server search under it
+    Delegated,
 }
 
-/// The two server-side tools, declared the way Chat Completions takes them
-fn native_tools() -> Value {
-    json!([{ "type": "deepseek_web_search" }, { "type": "deepseek_read_url" }])
+fn web_route(web: bool, llm: &str, thinking: bool) -> WebRoute {
+    if !native_web(web, llm) {
+        WebRoute::App
+    } else if thinking {
+        WebRoute::Server
+    } else {
+        WebRoute::Delegated
+    }
 }
 
 /// A 400 whose detail names the tools: the account or the endpoint will not take the
@@ -1050,9 +1086,8 @@ fn native_unsupported(err: &str) -> bool {
             .any(|word| lower.contains(word))
 }
 
-/// The server-side search reports its sources in `annotations`, not in the prose: the
-/// card shows the two the answer cites as bare links, the same shape the prompt asks for.
-fn append_sources(text: &str, message: &Value) -> String {
+/// Unique links the server-side search cited, in order, without the "#1" rank marker
+fn source_urls(message: &Value) -> Vec<String> {
     let mut urls: Vec<String> = Vec::new();
     if let Some(annotations) = message.get("annotations").and_then(Value::as_array) {
         for annotation in annotations {
@@ -1061,11 +1096,21 @@ fn append_sources(text: &str, message: &Value) -> String {
             };
             // The search hands sources back with a "#1" marker; it is a rank, not a place
             let url = source_link(url);
-            if !text.contains(url) && !urls.iter().any(|seen| seen == url) {
+            if !urls.iter().any(|seen| seen == url) {
                 urls.push(url.to_string());
             }
         }
     }
+    urls
+}
+
+/// The server-side search reports its sources in `annotations`, not in the prose: the
+/// card shows the two the answer cites as bare links, the same shape the prompt asks for.
+fn append_sources(text: &str, message: &Value) -> String {
+    let urls: Vec<String> = source_urls(message)
+        .into_iter()
+        .filter(|url| !text.contains(url.as_str()))
+        .collect();
     let mut out = text.trim_end().to_string();
     for url in urls.iter().take(2) {
         out.push_str("\n\n");
@@ -1080,6 +1125,58 @@ fn source_link(url: &str) -> &str {
         Some((head, rank)) if !rank.is_empty() && rank.chars().all(|c| c.is_ascii_digit()) => head,
         _ => url,
     }
+}
+
+/// One search through DeepSeek's own server-side tool, for a turn with thinking off
+/// where the API will not take the server tool next to the client ones. Returns the
+/// findings as plain text with the cited links at the end.
+async fn server_search(query: &str) -> Result<String, String> {
+    let provider = &providers::DEEPSEEK;
+    let key = secrets::get(provider.key_name)
+        .ok_or_else(|| format!("No {} API key — open the settings.", provider.label))?;
+    let mut body = json!({
+        "model": provider.default_model,
+        "stream": false,
+        "messages": [
+            { "role": "system", "content": SERVER_SEARCH_PROMPT },
+            { "role": "user", "content": query }
+        ],
+        "tools": [{ "type": "deepseek_web_search" }]
+    });
+    tune(&mut body, provider, false);
+    crate::log::line(format!("web  server search deepseek „{query}”…"));
+    let response = call_with_retry(&key, &body, provider).await?;
+    let message = response
+        .pointer("/choices/0/message")
+        .cloned()
+        .ok_or_else(|| "DeepSeek sent no message".to_string())?;
+    let (found, failed) = server_search_report(&message);
+    if found == 0 {
+        return Err(if failed {
+            "the server search call failed".to_string()
+        } else {
+            "the server search returned nothing".to_string()
+        });
+    }
+    let text = message
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let sources = source_urls(&message);
+    let mut out = text;
+    if !sources.is_empty() {
+        out.push_str("\n\nSources:");
+        for url in sources.iter().take(5) {
+            out.push_str("\n");
+            out.push_str(url);
+        }
+    }
+    crate::log::line(format!(
+        "web  server search deepseek „{query}” → {found} sources"
+    ));
+    Ok(out)
 }
 
 /// What the server-side search did in this answer: sources found, and whether a call failed
@@ -1153,14 +1250,16 @@ pub async fn send(
     // `messages` is what the model sees right now; `turn` is what gets appended
     // to the history once the whole turn has succeeded.
     // DeepSeek's search runs on its own server and has no switch, so the turn always has
-    // web access there; the stored setting only matters for Gemini.
+    // web access there; the stored setting only matters for Gemini. The route never
+    // depends on what the sentence looks like: with thinking off it is the app's
+    // web_search function that runs the search on DeepSeek's server underneath.
     let web = effective_web(options.web, options.llm);
     // A question-shaped turn is allowed to answer only from what it read; this is what tells a
     // failed lookup apart from one that came back with something.
     let lookup_turn = web && looks_like_a_lookup(&query);
-    // DeepSeek searches on the server, so the app's own web_search is not offered and the
-    // prompt names the provider's tools instead of ours; a refusal falls back in the loop.
-    let mut native = native_web_for(web, options.llm, options.thinking, lookup_turn);
+    let mut route = web_route(web, options.llm, options.thinking);
+    // Server tools declared right on the request (thinking on); a refusal falls back below
+    let mut native = route == WebRoute::Server;
     let mut messages = chat.snapshot();
     messages.insert(
         0,
@@ -1205,14 +1304,10 @@ pub async fn send(
                 native
             ));
         }
-        // With thinking off DeepSeek's API refuses server web tools next to client tools,
-        // so a native lookup turn declares the server tools alone.
-        let server_only = native && !options.thinking;
-        let known = if server_only {
-            Vec::new()
-        } else {
-            tool_names(web, options.terminal, native)
-        };
+        // Every tool is declared on the request itself now: the server tools ride next to
+        // the client ones when thinking is on, and with thinking off the app's web_search
+        // is the client tool that talks to DeepSeek's server.
+        let known = tool_names(web, options.terminal, native);
         let mut body = json!({
             "model": model,
             "stream": false,
@@ -1253,11 +1348,7 @@ pub async fn send(
             // The tools stay declared on every round so a tool-call message in
             // the history always has its declaration alongside it; on the last
             // round `tool_choice: "none"` is what forces the text answer.
-            body["tools"] = if server_only {
-                native_tools()
-            } else {
-                tools(web, options.terminal, native)
-            };
+            body["tools"] = tools(web, options.terminal, native);
             if !with_tools {
                 body["tool_choice"] = json!("none");
             }
@@ -1290,6 +1381,7 @@ pub async fn send(
                     "chat  server-side search refused ({err}), falling back to the app's own search"
                 ));
                 native = false;
+                route = WebRoute::App;
                 continue;
             }
             Err(err) if err.contains("reasoning_content") => {
@@ -1416,7 +1508,15 @@ pub async fn send(
                 .unwrap_or("{}");
             let args: Value = serde_json::from_str(raw).unwrap_or_else(|_| json!({}));
             crate::log::line(format!("chat  tool {name} {args}"));
-            let content = match run_tool(name, &args, options.provider, options.terminal).await {
+            let content = match run_tool(
+                name,
+                &args,
+                options.provider,
+                options.terminal,
+                route == WebRoute::Delegated,
+            )
+            .await
+            {
                 Ok(text) => text,
                 // A failed lookup is information, not a dead end.
                 Err(err) => json!({ "error": err }).to_string(),
@@ -1998,12 +2098,15 @@ mod tests {
         assert!(native_web(true, providers::DEEPSEEK.id));
         assert!(!native_web(false, providers::DEEPSEEK.id));
         assert!(!native_web(true, providers::GEMINI.id));
-        // Thinking off: only a lookup turn goes to the server search; a plain instruction
-        // keeps the app's function tools, because the API will not take both together
-        assert!(native_web_for(true, providers::DEEPSEEK.id, false, true));
-        assert!(!native_web_for(true, providers::DEEPSEEK.id, false, false));
-        assert!(native_web_for(true, providers::DEEPSEEK.id, true, false));
-        assert!(native_tools().to_string().contains("deepseek_web_search"));
+        // DeepSeek always searches on its own server, whatever the sentence looks like:
+        // thinking on declares the server tools directly, thinking off delegates the
+        // app's web_search function to the same server tool, and Gemini stays on the chain
+        assert_eq!(web_route(true, providers::DEEPSEEK.id, true), WebRoute::Server);
+        assert_eq!(web_route(true, providers::DEEPSEEK.id, false), WebRoute::Delegated);
+        assert_eq!(web_route(true, providers::GEMINI.id, true), WebRoute::App);
+        assert_eq!(web_route(true, providers::GEMINI.id, false), WebRoute::App);
+        assert_eq!(web_route(false, providers::GEMINI.id, true), WebRoute::App);
+        assert!(SERVER_SEARCH_PROMPT.contains("deepseek_web_search"));
         // DeepSeek's web access cannot be switched off; Gemini's still follows the setting
         assert!(effective_web(false, providers::DEEPSEEK.id));
         assert!(!effective_web(false, providers::GEMINI.id));
@@ -2021,6 +2124,20 @@ mod tests {
         let specs = tools(true, false, false).to_string();
         assert!(specs.contains("\"name\":\"web_search\""));
         assert!(!specs.contains("deepseek_web_search"));
+        // Delegated route (DeepSeek, thinking off): the app's web_search stays declared and
+        // the client tools come with it, no server tool on the request
+        let delegated = tools(true, true, false).to_string();
+        assert!(delegated.contains("\"name\":\"web_search\""));
+        assert!(delegated.contains("\"name\":\"remind\""));
+        assert!(delegated.contains("\"name\":\"run_terminal\""));
+        assert!(!delegated.contains("deepseek_web_search"));
+        let names = tool_names(true, true, false);
+        assert!(names.contains(&"web_search") && names.contains(&"run_terminal"));
+        // Server route (thinking on): server tools ride next to the client ones, no app search
+        let mixed = tools(true, true, true).to_string();
+        assert!(mixed.contains("deepseek_web_search"));
+        assert!(mixed.contains("\"name\":\"remind\""));
+        assert!(!mixed.contains("\"name\":\"web_search\""));
     }
 
     #[test]
