@@ -20,6 +20,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
 };
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eConsole, eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired,
     IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
@@ -314,6 +315,7 @@ pub struct MixerDevice {
     pub id: String,
     pub name: String,
     pub is_default: bool,
+    pub volume: u8,
 }
 
 #[derive(Serialize, Clone)]
@@ -346,6 +348,7 @@ struct DeviceSnap {
     id: String,
     name: String,
     is_default: bool,
+    volume: u8,
 }
 
 // ── WASAPI side ───────────────────────────────────────────────────────────────
@@ -503,6 +506,37 @@ fn endpoint_sessions(device: &IMMDevice) -> Vec<SessionInfo> {
     out
 }
 
+/// The output's own slider, the number the Windows volume flyout shows
+fn endpoint_level(device: &IMMDevice) -> f32 {
+    let Ok(volume): Result<IAudioEndpointVolume, _> = (unsafe { device.Activate(CLSCTX_ALL, None) }) else {
+        return 1.0;
+    };
+    unsafe { volume.GetMasterVolumeLevelScalar() }.unwrap_or(1.0)
+}
+
+/// Sets an output's own loudness, found by its endpoint id
+pub fn set_device_volume(id: String, percent: f32) -> bool {
+    com_up();
+    let Some(enumerator) = enumerator() else { return false };
+    let Ok(collection) = (unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }) else {
+        return false;
+    };
+    let count = unsafe { collection.GetCount() }.unwrap_or(0);
+    for i in 0..count {
+        let Ok(device) = (unsafe { collection.Item(i) }) else { continue };
+        let Ok(id_ptr) = (unsafe { device.GetId() }) else { continue };
+        if unsafe { id_ptr.to_string() }.unwrap_or_default() != id {
+            continue;
+        }
+        let Ok(volume): Result<IAudioEndpointVolume, _> = (unsafe { device.Activate(CLSCTX_ALL, None) }) else {
+            return false;
+        };
+        let level = (percent / 100.0).clamp(0.0, 1.0);
+        return unsafe { volume.SetMasterVolumeLevelScalar(level, std::ptr::null()) }.is_ok();
+    }
+    false
+}
+
 /// One pass over every active render endpoint: outputs, and their sessions grouped by app
 pub fn snapshot() -> MixerSnapshot {
     com_up();
@@ -532,10 +566,11 @@ pub fn snapshot() -> MixerSnapshot {
             let raw_name = device_name(&device);
             let name = if raw_name.trim().is_empty() { device_label(&id, i) } else { raw_name.trim().to_string() };
             let is_default = id == default_id;
+            let volume = (endpoint_level(&device).clamp(0.0, 1.0) * 100.0).round() as u8;
             for session in endpoint_sessions(&device) {
                 sessions.push((id.clone(), session));
             }
-            devices.push(DeviceSnap { id, name, is_default });
+            devices.push(DeviceSnap { id, name, is_default, volume });
         }
     }
 
@@ -628,7 +663,7 @@ pub fn snapshot() -> MixerSnapshot {
         can_route: policy().is_some(),
         devices: devices
             .into_iter()
-            .map(|d| MixerDevice { id: d.id, name: d.name, is_default: d.is_default })
+            .map(|d| MixerDevice { id: d.id, name: d.name, is_default: d.is_default, volume: d.volume })
             .collect(),
         apps,
         error: None,
@@ -783,9 +818,10 @@ pub fn describe() -> String {
     out.push_str("outputs:\n");
     for device in &snap.devices {
         out.push_str(&format!(
-            "  {}  {}{}\n",
+            "  {}  {}  vol={}%{}\n",
             device.id,
             device.name,
+            device.volume,
             if device.is_default { "  [default]" } else { "" }
         ));
     }
@@ -811,7 +847,7 @@ mod tests {
     use super::{drop_target, order_devices, pack_device_id, unpack_device_id, DeviceSnap};
 
     fn device(id: &str, is_default: bool) -> DeviceSnap {
-        DeviceSnap { id: id.into(), name: id.into(), is_default }
+        DeviceSnap { id: id.into(), name: id.into(), is_default, volume: 100 }
     }
 
     #[test]
@@ -836,8 +872,8 @@ mod tests {
 
     #[test]
     fn the_default_card_clears_the_override() {
-        let default = DeviceSnap { id: "{default}".into(), name: "Speakers".into(), is_default: true };
-        let headset = DeviceSnap { id: "{headset}".into(), name: "Headphones".into(), is_default: false };
+        let default = DeviceSnap { id: "{default}".into(), name: "Speakers".into(), is_default: true, volume: 100 };
+        let headset = DeviceSnap { id: "{headset}".into(), name: "Headphones".into(), is_default: false, volume: 100 };
         assert_eq!(drop_target(&default), "");
         assert_eq!(drop_target(&headset), "{headset}");
     }

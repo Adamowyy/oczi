@@ -32,6 +32,8 @@ const HIT_MARGIN = 14;
 
 /** A click this soon after the card appears is one already on its way */
 const REMINDER_GRACE_MS = 3000;
+/** Views the island is worked in: typed in or dragged in, so a game taking the screen must not fold them */
+const WORK_VIEWS: ReadonlySet<IslandViewName> = new Set<IslandViewName>(["prompt", "feedback", "mixer"]);
 /** Idle rate; the engine is clock-driven, so it looks the same at any rate */
 const RESTING_FPS = 15;
 /** 15 fps was visibly jerky for an open card */
@@ -817,7 +819,7 @@ export class Island {
     }
 
     // The chat is typed in, the mixer dragged in and the report form filled in: all stay
-    const sticky = view === "prompt" || view === "mixer" || view === "feedback";
+    const sticky = WORK_VIEWS.has(view);
     if (sticky === this.sticky) return;
     this.sticky = sticky;
     if (sticky) {
@@ -1833,6 +1835,13 @@ export class Island {
     // A reminder is the one thing a game may not take away, it keeps its countdown
     if (State.reminder && State.view === "reminder" && State.mode === "expanded") {
       void Bridge.log("ui  fullscreen on — the reminder card stays up");
+      State.notify();
+      return;
+    }
+    // The chord opens the chat over a game and the game takes its foreground back at once:
+    // folding here would pull the island out from under the click that was meant for her
+    if (State.mode === "expanded" && WORK_VIEWS.has(State.view)) {
+      void Bridge.log(`ui  fullscreen on — ${State.view} stays up`);
       State.notify();
       return;
     }

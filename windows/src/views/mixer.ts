@@ -43,8 +43,25 @@ function glyph(paths: string[], size = 15, filled = false): SVGSVGElement {
 }
 
 const SPEAKER = ["M4 9v6h4l5 4V5L8 9H4z"];
-const WAVE_ON = [...SPEAKER, "M16.5 8.8a4.5 4.5 0 0 1 0 6.4", "M19 6.2a8 8 0 0 1 0 11.6"];
+const WAVES = ["M16.5 8.8a4.5 4.5 0 0 1 0 6.4", "M19 6.2a8 8 0 0 1 0 11.6"];
+const WAVE_ON = [...SPEAKER, ...WAVES];
 const WAVE_OFF = [...SPEAKER, "M17 9.5l4 5", "M21 9.5l-4 5"];
+
+/** The speaker filled with its sound arcs stroked, the way Windows draws the volume icon */
+function speakerWaves(size: number): SVGSVGElement {
+  const el = glyph(SPEAKER, size, true);
+  for (const d of WAVES) {
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", d);
+    p.setAttribute("fill", "none");
+    p.setAttribute("stroke", "currentColor");
+    p.setAttribute("stroke-width", "2");
+    p.setAttribute("stroke-linecap", "round");
+    p.setAttribute("stroke-linejoin", "round");
+    el.append(p);
+  }
+  return el;
+}
 
 export function buildMixer(actions: ViewActions): ViewHost {
   let snap: MixerSnapshot | null = null;
@@ -57,6 +74,8 @@ export function buildMixer(actions: ViewActions): ViewHost {
   let lastAt = 0;
   /** The extra outputs are folded on every visit; the arrow opens them for this one */
   let devicesOpen = false;
+  /** The output whose volume slider is showing, by id */
+  let volOpen: string | null = null;
   let wasVisible = false;
 
   const head = h("div", { class: "panel-head mx-head" });
@@ -101,7 +120,7 @@ export function buildMixer(actions: ViewActions): ViewHost {
   }
 
   function keyOf(current: MixerSnapshot): string {
-    return `${JSON.stringify(current)}|${notice}|${State.mixerExpanded}|${devicesOpen}`;
+    return `${JSON.stringify(current)}|${notice}|${State.mixerExpanded}|${devicesOpen}|${volOpen}`;
   }
 
   function paintIfChanged() {
@@ -127,7 +146,46 @@ export function buildMixer(actions: ViewActions): ViewHost {
     });
   }
 
+  function volumePopover(device: MixerDevice): HTMLElement {
+    const num = h("span", { class: "mx-vol-num", text: `${device.volume}%` });
+    const slider = h("input", {
+      class: "mx-vol mx-vol-slider",
+      type: "range",
+      min: "0",
+      max: "100",
+      step: "1",
+      value: String(device.volume),
+      title: t("mx.volume"),
+    }) as HTMLInputElement;
+    slider.addEventListener("input", () => {
+      num.textContent = `${slider.value}%`;
+    });
+    slider.addEventListener("change", () => {
+      void Bridge.mixerDeviceVolume(device.id, Number(slider.value));
+    });
+    const pop = h("div", { class: "mx-vol-pop" }, slider, num);
+    pop.addEventListener("pointerdown", (e) => e.stopPropagation());
+    return pop;
+  }
+
   function deviceCard(device: MixerDevice): HTMLElement {
+    const open = volOpen === device.id;
+    const speaker = h(
+      "button",
+      {
+        class: open ? "mx-dev-vol on" : "mx-dev-vol",
+        title: t("mx.deviceVolume"),
+        "aria-expanded": open ? "true" : "false",
+      },
+      speakerWaves(16),
+    );
+    speaker.addEventListener("pointerdown", (e) => e.stopPropagation());
+    speaker.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.blip();
+      volOpen = open ? null : device.id;
+      paint();
+    });
     const card = h(
       "div",
       {
@@ -136,11 +194,12 @@ export function buildMixer(actions: ViewActions): ViewHost {
         "data-default": device.isDefault ? "1" : "0",
         title: devicesOpen && !device.isDefault ? t("mx.reorder") : undefined,
       },
-      glyph(SPEAKER, 14, true),
+      speaker,
       h("span", { class: "mx-dev-name", text: device.name }),
       device.isDefault ? h("span", { class: "mx-dev-tag", text: t("mx.default") }) : null,
       h("span", { class: "mx-dev-drop", text: t("mx.dropHere") }),
     );
+    if (open) card.append(volumePopover(device));
     card.addEventListener("pointerdown", (e) => {
       // the island moves on an ordinary press over it; a press on a card belongs to the card
       e.stopPropagation();
@@ -394,6 +453,7 @@ export function buildMixer(actions: ViewActions): ViewHost {
             onclick: () => {
               actions.blip();
               devicesOpen = !devicesOpen;
+              if (!devicesOpen) volOpen = null;
               paint();
             },
           },
@@ -421,6 +481,14 @@ export function buildMixer(actions: ViewActions): ViewHost {
   window.addEventListener("pointerdown", () => {
     pointerHeld = true;
   });
+  // a press anywhere else puts the volume slider away
+  window.addEventListener("pointerdown", (e) => {
+    if (!volOpen) return;
+    const target = e.target as Element | null;
+    if (target?.closest(".mx-vol-pop, .mx-dev-vol")) return;
+    volOpen = null;
+    if (snap) paint();
+  });
   window.addEventListener("pointerup", () => {
     pointerHeld = false;
   });
@@ -435,8 +503,10 @@ export function buildMixer(actions: ViewActions): ViewHost {
       // every visit starts with the two outputs and the arrow closed
       if (visible && !wasVisible) {
         devicesOpen = false;
+        volOpen = null;
         lastKey = "";
       }
+      if (!visible) volOpen = null;
       wasVisible = visible;
       // opening the mixer shows what Windows reports right now, not the last visit
       if (visible) void refresh();

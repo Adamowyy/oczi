@@ -4859,6 +4859,66 @@ body.tile-dragging * {
   background: rgba(255, 255, 255, 0.06);
 }
 
+.mx-dev-vol {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--dim);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.mx-dev-vol:hover {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--ink);
+}
+
+.mx-dev-vol.on {
+  color: var(--cyan);
+  border-color: rgba(90, 209, 230, 0.55);
+  background: rgba(90, 209, 230, 0.16);
+}
+
+.mx-vol-pop {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  width: max-content;
+  min-width: 100%;
+  max-width: 260px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--surface-3);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
+}
+
+.mx-vol-pop .mx-vol-slider {
+  flex: 1 1 auto;
+  width: 150px;
+  min-width: 90px;
+}
+
+.mx-vol-num {
+  flex: 0 0 auto;
+  width: 34px;
+  text-align: right;
+  font: 500 11px var(--font);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
 .mx-dev-name {
   flex: 1 1 auto;
   min-width: 0;

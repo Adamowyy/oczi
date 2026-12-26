@@ -22,7 +22,7 @@ Oczi is a small crystal with three shards orbiting her, sitting at the top centr
 screen. She follows your cursor with her eyes, gets annoyed when poked, gets dizzy if you
 insist, and does the small jobs without pulling you out of what you were doing.
 
-- **Sound mixer**: every app making sound on your PC, in one panel: its own icon, its own volume and a mute. Drag a row onto an output card and only that app moves there, so Spotify plays in your headphones while the game stays on the speakers, and the browser tab that keeps talking drops to 20% or to silence in one click. The outputs fold into two cards, the rest open on an arrow, and you drag them into the order you want. Windows remembers each routing across a reboot, so the setup stays even without Oczi running.
+- **Sound mixer**: every app making sound on your PC, in one panel: its own icon, its own volume and a mute. Drag a row onto an output card and only that app moves there, so Spotify plays in your headphones while the game stays on the speakers, and the browser tab that keeps talking drops to 20% or to silence in one click. The outputs fold into two cards, the rest open on an arrow, and you drag them into the order you want. Each output has a speaker button that opens its own volume slider. Windows remembers each routing across a reboot, so the setup stays even without Oczi running.
 - **Files**: drop any file on her and ask about it: a PDF, a spreadsheet, a log. She reads it and answers, and the original is only ever copied, never touched.
 - **Chat**: DeepSeek, Gemini or Claude with your own key, and the Gemini key costs nothing. Ask about the screen, a file, or nothing in particular; she keeps the conversation.
 - **Reminders**: ask in the chat and a card arrives on time with **OK** and **+10 min** on it. Daily, working days or weekly, so nothing slips.
@@ -90,7 +90,7 @@ Everything under the hood (the runtime, the terminal, the log, the layout) is in
 
 ## Install
 
-Download **`Oczi-Windows-0.6.6-setup.exe`** from
+Download **`Oczi-Windows-0.6.7-setup.exe`** from
 [Releases](https://github.com/Adamowyy/oczi/releases/latest) and run it. Windows 10 or 11;
 WebView2 is already on a normal install, and the installer offers it if it is missing.
 

@@ -192,6 +192,10 @@ fn save_settings(app: AppHandle, shared: State<Shared>, mut settings: Settings) 
 fn set_collapsed(app: AppHandle, shared: State<Shared>, collapsed: bool) {
     shared.gate.collapsed.store(collapsed, Ordering::Relaxed);
     shared.gate.forget_ignore_state();
+    // Opening: the cursor poll may be parked on a fullscreen idle tick, wake it at once
+    if !collapsed {
+        shared.gate.kick();
+    }
     let _ = app;
 }
 
@@ -216,6 +220,8 @@ fn set_island_rect(shared: State<Shared>, x: f64, y: f64, width: f64, height: f6
         w: width,
         h: height,
     });
+    // The shape decides the hit test: a grown island must take the mouse now, not next tick
+    shared.gate.kick();
 }
 
 /// Files are only taken while the upload flow is on screen
@@ -1379,6 +1385,12 @@ async fn mixer_mute(pid: u32, muted: bool) {
     let _ = tauri::async_runtime::spawn_blocking(move || mixer::set_mute(pid, muted)).await;
 }
 
+/// An output's own loudness, the slider Windows keeps on the playback device
+#[tauri::command]
+async fn mixer_device_volume(id: String, percent: f64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || mixer::set_device_volume(id, percent as f32)).await;
+}
+
 /// Remembers the outputs' order the user dragged; the default stays first
 #[tauri::command]
 fn mixer_set_order(ids: Vec<String>) -> Result<(), String> {
@@ -1793,6 +1805,7 @@ pub fn run() {
             mixer_route,
             mixer_volume,
             mixer_mute,
+            mixer_device_volume,
             mixer_set_order,
             report_cooldown,
             report_send,

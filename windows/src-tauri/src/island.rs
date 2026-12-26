@@ -133,6 +133,19 @@ impl PollGate {
     fn is_active(&self) -> bool {
         *self.active.lock().unwrap()
     }
+
+    /// Sleeps up to `wait`; `kick` cuts it short so a fresh chord is not stuck behind an idle tick
+    fn park(&self, wait: Duration) {
+        let guard = self.active.lock().unwrap();
+        let _ = self.cv.wait_timeout(guard, wait);
+    }
+
+    /// Wakes the cursor poll now: a shape or a hit test changed and the idle sleep is stale
+    pub fn kick(&self) {
+        // Held while notifying so a waiter that has not parked yet cannot miss the wake
+        let _guard = self.active.lock().unwrap();
+        self.cv.notify_all();
+    }
 }
 
 pub fn window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -886,7 +899,8 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
             } else {
                 POLL_HZ_NEARBY
             };
-            std::thread::sleep(Duration::from_millis(wait));
+            // A kick from the page lands here at once: the hit test must not wait out an idle tick
+            gate.park(Duration::from_millis(wait));
             ticks = ticks.wrapping_add(1);
 
 // Monitors get rearranged and rescaled; re-check about twice a second

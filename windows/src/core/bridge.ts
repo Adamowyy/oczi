@@ -144,6 +144,8 @@ export interface MixerDevice {
   id: string;
   name: string;
   isDefault: boolean;
+  /** The output's own slider, 0-100 */
+  volume: number;
 }
 
 /** One app with a sound session right now, read from Windows */
@@ -269,6 +271,10 @@ export const Bridge = {
   mixerVolume: (pid: number, percent: number) => call<void>("mixer_volume", { pid, percent }),
 
   mixerMute: (pid: number, muted: boolean) => call<void>("mixer_mute", { pid, muted }),
+
+  /** An output's own loudness */
+  mixerDeviceVolume: (id: string, percent: number) =>
+    call<void>("mixer_device_volume", { id, percent }),
 
   /** Remembers which output sits where after the default one */
   mixerSetOrder: (ids: string[]) => callOrThrow<void>("mixer_set_order", { ids }),
