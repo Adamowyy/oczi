@@ -561,6 +561,8 @@ class AppState {
   chatLastActivity = 0;
   /** A capsule asked for one tool: the tools view opens its card straight away */
   toolDetail = false;
+  /** The Tools card's detail pane is open (a tile or a capsule opened one) */
+  toolDetailOpen = false;
 
   integrations: Record<string, IntegrationInfo> = {};
 

@@ -56,8 +56,14 @@ function handle(island: Island, update: IntegrationUpdate) {
 
   const event = update.event;
   if (event) {
-    // the player is why the island opens, so it takes the focus
-    if (update.id === "integration_music") State.setFocus(update.id);
+    // the player is why the island opens, so it takes the focus — unless the
+    // user is reading a tool card in Tools, which must not flip to Music
+    if (
+      update.id === "integration_music" &&
+      !(State.view === "overview" && State.toolDetailOpen)
+    ) {
+      State.setFocus(update.id);
+    }
     const task = State.tasks.find((t) => t.id === update.id);
     if (task) {
       task.state = event.success ? "finished" : "error";

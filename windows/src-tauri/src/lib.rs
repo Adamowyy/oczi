@@ -707,8 +707,13 @@ fn secret_present(key: String) -> bool {
 }
 
 #[tauri::command]
-fn secret_set(key: String, value: String) -> Result<(), String> {
-    secrets::set(&key, &value)
+fn secret_set(app: AppHandle, key: String, value: String) -> Result<(), String> {
+    secrets::set(&key, &value)?;
+    // New n8n credentials mean the old execution is not what the card shows any more
+    if key == "n8n-url" || key == "n8n-api-key" {
+        integrations::n8n_credentials_changed(&app);
+    }
+    Ok(())
 }
 
 /// Non-secret settings are shown back, secrets::readable decides which keys those are
@@ -718,8 +723,13 @@ fn secret_value(key: String) -> Option<String> {
 }
 
 #[tauri::command]
-fn secret_clear(key: String) -> Result<(), String> {
-    secrets::clear(&key)
+fn secret_clear(app: AppHandle, key: String) -> Result<(), String> {
+    secrets::clear(&key)?;
+    // Cleared n8n credentials: the card has nothing left to show
+    if key == "n8n-url" || key == "n8n-api-key" {
+        integrations::n8n_credentials_changed(&app);
+    }
+    Ok(())
 }
 
 /// Opens the configured n8n instance; the URL lives in the Credential Manager

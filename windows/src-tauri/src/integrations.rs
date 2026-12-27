@@ -185,6 +185,30 @@ fn status_error(code: u16, unauthorised_hint: &str) -> String {
 
 // ── Stripe ────────────────────────────────────────────────────────────────────
 
+/// Stripe's balance carries one bucket per currency. Adding them together would
+/// report cents of euros plus cents of dollars as one sum, so the card keeps the
+/// first currency and adds only the buckets that share it.
+fn parse_stripe_balance(json: &Value) -> (i64, String) {
+    let mut buckets: Vec<&Value> = Vec::new();
+    for k in ["available", "pending"] {
+        if let Some(arr) = json.get(k).and_then(Value::as_array) {
+            buckets.extend(arr.iter());
+        }
+    }
+    let currency = buckets
+        .first()
+        .and_then(|b| b.get("currency"))
+        .and_then(Value::as_str)
+        .unwrap_or("eur")
+        .to_string();
+    let amount: i64 = buckets
+        .iter()
+        .filter(|b| b.get("currency").and_then(Value::as_str) == Some(currency.as_str()))
+        .filter_map(|b| b.get("amount").and_then(Value::as_i64))
+        .sum();
+    (amount, currency)
+}
+
 async fn poll_stripe(app: AppHandle) {
     let Some(key) = secrets::get("stripe-api-key") else { return };
     let auth = format!("Basic {}", crate::util::base64_for(format!("{key}:").as_bytes()));
@@ -199,23 +223,7 @@ async fn poll_stripe(app: AppHandle) {
     let (amount, currency) = match balance {
         Ok(r) if r.status().is_success() => {
             let json: Value = r.json().await.unwrap_or(json!({}));
-            let mut buckets: Vec<Value> = Vec::new();
-            for k in ["available", "pending"] {
-                if let Some(arr) = json.get(k).and_then(Value::as_array) {
-                    buckets.extend(arr.iter().cloned());
-                }
-            }
-            let currency = buckets
-                .first()
-                .and_then(|b| b.get("currency"))
-                .and_then(Value::as_str)
-                .unwrap_or("eur")
-                .to_string();
-            let amount: i64 = buckets
-                .iter()
-                .filter_map(|b| b.get("amount").and_then(Value::as_i64))
-                .sum();
-            (amount, currency)
+            parse_stripe_balance(&json)
         }
         Ok(r) => {
             let code = r.status().as_u16();
@@ -335,34 +343,56 @@ async fn poll_github(app: AppHandle) {
         .and_then(Value::as_i64)
         .unwrap_or(0);
 
-    let repos = http
-        .get("https://api.github.com/user/repos?per_page=100&affiliation=owner&sort=pushed")
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "Oczi")
-        .send()
-        .await;
-    let stars: i64 = match repos {
-        Ok(r) if r.status().is_success() => r
-            .json::<Value>()
-            .await
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .map(|list| {
-                list.iter()
-                    .filter_map(|r| r.get("stargazers_count").and_then(Value::as_i64))
-                    .sum()
-            })
-            .unwrap_or(0),
-        _ => 0,
-    };
+    let total_repos = public + private;
+    let mut stars: i64 = 0;
+    // One page only counts the first hundred repositories; walk the rest in
+    // hundred-row pages until a short page or the API says no more.
+    for page in 1..=repo_pages(total_repos) {
+        let url = format!(
+            "https://api.github.com/user/repos?per_page=100&affiliation=owner&sort=pushed&page={page}"
+        );
+        let response = http
+            .get(&url)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "Oczi")
+            .send()
+            .await;
+        match response {
+            Ok(r) if r.status().is_success() => {
+                let Ok(list) = r.json::<Vec<Value>>().await else { break };
+                stars += sum_repo_stars(&list);
+                if list.len() < 100 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
 
     emit(&app, IntegrationUpdate {
         id: "integration_github",
-        data: json!({ "totalRepos": public + private, "totalStars": stars }),
+        data: json!({ "totalRepos": total_repos, "totalStars": stars }),
         error: None,
         event: None,
     });
+}
+
+/// How many hundred-row pages of owned repositories to walk, capped like the
+/// other clients so a huge account never turns one poll into fifty calls forever.
+fn repo_pages(total_repos: i64) -> i64 {
+    if total_repos <= 0 {
+        1
+    } else {
+        ((total_repos + 99) / 100).clamp(1, 50)
+    }
+}
+
+fn sum_repo_stars(repos: &[Value]) -> i64 {
+    repos
+        .iter()
+        .filter_map(|r| r.get("stargazers_count").and_then(Value::as_i64))
+        .sum()
 }
 
 // ── Vercel ────────────────────────────────────────────────────────────────────
@@ -663,7 +693,73 @@ async fn poll_pc(app: AppHandle) {
 
 // ── n8n ───────────────────────────────────────────────────────────────────────
 
+/// The execution the card shows, kept so a later poll of the same run reuses
+/// its name and detail instead of asking n8n again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct N8nExecution {
+    id: String,
+    workflow: String,
+    status: String,
+    detail: Option<String>,
+}
+
+static N8N_LAST: std::sync::LazyLock<Mutex<Option<N8nExecution>>> =
+    std::sync::LazyLock::new(|| Mutex::new(None));
+
+/// The n8n URL or key changed: drop what the old credentials showed and poll
+/// again right away, so the first execution seen after the switch is new.
+pub fn n8n_credentials_changed(app: &AppHandle) {
+    SEEN.0.lock().unwrap().remove("n8n");
+    *N8N_LAST.lock().unwrap() = None;
+    emit(app, IntegrationUpdate {
+        id: "integration_n8n",
+        data: json!({}),
+        error: None,
+        event: None,
+    });
+    if !PAUSED.load(Ordering::Relaxed) && enabled(app, "integration_n8n") {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            poll_n8n(app).await;
+        });
+    }
+}
+
+const N8N_TERMINAL: [&str; 5] = ["success", "error", "crashed", "canceled", "failed"];
+
+/// The newest execution that has actually finished; a run still going is skipped
+/// so the card keeps saying what the last finished run did until it ends.
+fn terminal_execution(list: &[Value]) -> Option<&Value> {
+    list.iter().find(|item| {
+        item.get("status")
+            .and_then(Value::as_str)
+            .map(|s| N8N_TERMINAL.contains(&s))
+            .unwrap_or(false)
+    })
+}
+
+fn execution_id(item: &Value) -> Option<String> {
+    match item.get("id") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn workflow_name(json: &Value) -> Option<String> {
+    json.get("workflowData")
+        .and_then(|w| w.get("name"))
+        .and_then(Value::as_str)
+        .or_else(|| json.get("workflowName").and_then(Value::as_str))
+        .or_else(|| json.get("name").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 async fn poll_n8n(app: AppHandle) {
+    if PAUSED.load(Ordering::Relaxed) || !enabled(&app, "integration_n8n") {
+        return;
+    }
     let (Some(key), Some(raw_base)) = (secrets::get("n8n-api-key"), secrets::get("n8n-url")) else {
         return;
     };
@@ -672,19 +768,31 @@ async fn poll_n8n(app: AppHandle) {
 
     // Same two shapes as the Swift poller: the public API first, then /rest.
     let list_urls = [
-        format!("{base}/api/v1/executions?limit=1&includeData=false"),
-        format!("{base}/rest/executions?limit=1&includeData=false"),
+        format!("{base}/api/v1/executions?limit=10&includeData=false"),
+        format!("{base}/rest/executions?limit=10&includeData=false"),
     ];
 
     let mut items: Option<Vec<Value>> = None;
+    let mut last_status: Option<u16> = None;
+    let mut last_err: Option<String> = None;
     for url in &list_urls {
-        let Ok(response) = http.get(url).header("X-N8N-API-KEY", &key).header("Accept", "application/json").send().await
-        else {
-            continue;
+        let response = match http
+            .get(url)
+            .header("X-N8N-API-KEY", &key)
+            .header("Accept", "application/json")
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(e) => {
+                last_err = Some(e.to_string());
+                continue;
+            }
         };
         if !response.status().is_success() {
             // Only the status: a self-hosted base URL can carry credentials.
             log::line(format!("n8n list HTTP {}", response.status()));
+            last_status = Some(response.status().as_u16());
             continue;
         }
         let Ok(json) = response.json::<Value>().await else { continue };
@@ -698,56 +806,113 @@ async fn poll_n8n(app: AppHandle) {
         }
     }
 
-    let Some(first) = items.and_then(|list| list.into_iter().next()) else { return };
-    let id = match first.get("id") {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => return,
+    let Some(list) = items else {
+        let error = match (last_status, last_err) {
+            (Some(code), _) => status_error(code, "Key lacks access"),
+            (None, Some(err)) => format!("No connection: {err}"),
+            (None, None) => "API error: no list".into(),
+        };
+        emit(&app, IntegrationUpdate {
+            id: "integration_n8n",
+            data: json!({}),
+            error: Some(error),
+            event: None,
+        });
+        return;
     };
 
-    let status = first.get("status").and_then(Value::as_str).unwrap_or("");
-    if !["success", "error", "crashed", "canceled", "failed"].contains(&status) {
+    let Some(first) = terminal_execution(&list) else {
+        // Nothing finished yet: seed the seen id so the first run ending later
+        // is reported as new instead of being taken for the first load, and
+        // keep the last finished run on the card while the new one is going.
+        let _ = is_new("n8n", "");
+        let data = match N8N_LAST.lock().unwrap().clone() {
+            Some(prev) => json!({
+                "id": prev.id, "workflow": prev.workflow, "status": prev.status, "detail": prev.detail
+            }),
+            None => json!({}),
+        };
+        emit(&app, IntegrationUpdate {
+            id: "integration_n8n",
+            data,
+            error: None,
+            event: None,
+        });
         return;
-    }
-    if !is_new("n8n", &id) {
-        return;
-    }
+    };
+    let Some(id) = execution_id(first) else { return };
+
+    let status = first.get("status").and_then(Value::as_str).unwrap_or("").to_string();
+    let fresh = is_new("n8n", &id);
     let success = status == "success";
 
-    let detail_urls = [
-        format!("{base}/api/v1/executions/{id}?includeData=true"),
-        format!("{base}/api/v1/executions/{id}"),
-        format!("{base}/rest/executions/{id}?includeData=true"),
-        format!("{base}/rest/executions/{id}"),
-    ];
-    let mut name = "Workflow".to_string();
-    let mut detail = None;
-    for url in &detail_urls {
-        let Ok(response) = http.get(url).header("X-N8N-API-KEY", &key).header("Accept", "application/json").send().await
-        else {
-            continue;
-        };
-        if !response.status().is_success() {
-            continue;
+    let cached = {
+        let guard = N8N_LAST.lock().unwrap();
+        guard
+            .as_ref()
+            .filter(|prev| prev.id == id && prev.status == status)
+            .cloned()
+    };
+    let (name, detail) = if let Some(prev) = cached.filter(|_| !fresh) {
+        (prev.workflow, prev.detail)
+    } else {
+        let detail_urls = [
+            format!("{base}/api/v1/executions/{id}?includeData=true"),
+            format!("{base}/api/v1/executions/{id}"),
+            format!("{base}/rest/executions/{id}?includeData=true"),
+            format!("{base}/rest/executions/{id}"),
+        ];
+        let mut name = workflow_name(first).unwrap_or_else(|| "Workflow".to_string());
+        let mut detail = None;
+        let mut fetched = false;
+        for url in &detail_urls {
+            let Ok(response) = http
+                .get(url)
+                .header("X-N8N-API-KEY", &key)
+                .header("Accept", "application/json")
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !response.status().is_success() {
+                continue;
+            }
+            let Ok(json) = response.json::<Value>().await else { continue };
+            name = workflow_name(&json).unwrap_or_else(|| name.clone());
+            detail = n8n_detail(&json, success);
+            fetched = true;
+            break;
         }
-        let Ok(json) = response.json::<Value>().await else { continue };
-        name = json
-            .get("workflowData")
-            .and_then(|w| w.get("name"))
-            .and_then(Value::as_str)
-            .or_else(|| json.get("name").and_then(Value::as_str))
-            .unwrap_or("Workflow")
-            .to_string();
-        detail = n8n_detail(&json, success);
-        break;
-    }
+        // A failed detail fetch is not worth remembering: the next poll retries it
+        if fetched {
+            *N8N_LAST.lock().unwrap() = Some(N8nExecution {
+                id: id.clone(),
+                workflow: name.clone(),
+                status: status.clone(),
+                detail: detail.clone(),
+            });
+        }
+        (name, detail)
+    };
 
-    log::line(format!("n8n execution {id} {status} · {name}"));
+    if fresh {
+        log::line(format!("n8n execution {id} {status} · {name}"));
+    }
+    let event = if fresh {
+        Some(IntegrationEvent {
+            success,
+            label: name.clone(),
+            detail: detail.clone(),
+        })
+    } else {
+        None
+    };
     emit(&app, IntegrationUpdate {
         id: "integration_n8n",
-        data: json!({ "workflow": name, "status": status }),
+        data: json!({ "id": id, "workflow": name, "status": status, "detail": detail }),
         error: None,
-        event: Some(IntegrationEvent { success, label: name, detail }),
+        event,
     });
 }
 
@@ -817,5 +982,80 @@ fn fmt_value(v: &Value) -> String {
         Value::Array(a) => format!("[{}]", a.len()),
         Value::Object(_) => "{…}".into(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stripe_balance_sums_one_currency_only() {
+        let payload = json!({
+            "available": [
+                { "amount": 10000, "currency": "eur" },
+                { "amount": 5000, "currency": "usd" }
+            ],
+            "pending": [
+                { "amount": 2000, "currency": "eur" },
+                { "amount": 3000, "currency": "usd" }
+            ]
+        });
+        assert_eq!(parse_stripe_balance(&payload), (12000, "eur".to_string()));
+    }
+
+    #[test]
+    fn stripe_balance_defaults_to_eur_when_empty() {
+        assert_eq!(parse_stripe_balance(&json!({})), (0, "eur".to_string()));
+    }
+
+    #[test]
+    fn repo_pages_covers_every_hundred_repositories() {
+        assert_eq!(repo_pages(0), 1);
+        assert_eq!(repo_pages(100), 1);
+        assert_eq!(repo_pages(101), 2);
+        assert_eq!(repo_pages(500), 5);
+        assert_eq!(repo_pages(9999), 50);
+    }
+
+    #[test]
+    fn repo_stars_add_up_and_skip_missing_ones() {
+        let repos = vec![
+            json!({ "stargazers_count": 42 }),
+            json!({ "stargazers_count": 10 }),
+            json!({ "name": "no-count" }),
+        ];
+        assert_eq!(sum_repo_stars(&repos), 52);
+    }
+
+    #[test]
+    fn n8n_skips_a_run_still_going() {
+        let list = vec![
+            json!({ "id": "1", "status": "running" }),
+            json!({ "id": "2", "status": "waiting" }),
+            json!({ "id": "3", "status": "error" }),
+            json!({ "id": "4", "status": "success" }),
+        ];
+        let found = terminal_execution(&list).expect("a finished run");
+        assert_eq!(execution_id(found).as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn n8n_reads_workflow_names_from_both_apis() {
+        assert_eq!(workflow_name(&json!({ "workflowData": { "name": "Deploy" } })).as_deref(), Some("Deploy"));
+        assert_eq!(workflow_name(&json!({ "workflowName": "Sync" })).as_deref(), Some("Sync"));
+        assert_eq!(workflow_name(&json!({ "name": "Backup" })).as_deref(), Some("Backup"));
+        assert_eq!(workflow_name(&json!({ "name": "" })), None);
+    }
+
+    #[test]
+    fn n8n_seen_seed_lets_the_first_finished_run_fire() {
+        let key = "test_n8n_seed";
+        SEEN.0.lock().unwrap().remove(key);
+        assert!(!is_new(key, ""));
+        assert!(is_new(key, "101"));
+        assert!(!is_new(key, "101"));
+        assert!(is_new(key, "102"));
+        SEEN.0.lock().unwrap().remove(key);
     }
 }

@@ -363,41 +363,67 @@ function loadColor(percent: number): string {
 
 const gb = (bytes: unknown) => `${(Number(bytes ?? 0) / 1024 ** 3).toFixed(1)} GB`;
 
+// ── PC stats: load and temperature tiles, the top three processes below ───────
+
+function clampUnit(value: number): number {
+  return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
+}
+
+/** A temperature chip on a tile; a hot chip turns amber and a very hot one red */
+function tempChip(value: unknown): HTMLElement | null {
+  if (value == null) return null;
+  const celsius = Number(value);
+  if (!Number.isFinite(celsius)) return null;
+  const rounded = Math.round(celsius);
+  const tone = rounded >= 85 ? " hot" : rounded >= 70 ? " warm" : "";
+  return h("span", { class: `pc-stat-temp${tone}`, text: `${rounded}°C` });
+}
+
+function statTile(
+  name: string,
+  percent: number,
+  opts: { unknown?: boolean; temp?: unknown; sub?: string } = {},
+): HTMLElement {
+  const value = clampUnit(percent);
+  const fill = h("i");
+  fill.style.width = `${Math.max(3, value)}%`;
+  fill.style.background = loadColor(value);
+  const head = h("div", { class: "pc-stat-head" }, h("span", { class: "pc-stat-name", text: name }));
+  const chip = tempChip(opts.temp);
+  if (chip) head.append(chip);
+  const mid = h("div", { class: "pc-stat-mid" }, h("b", { class: "pc-stat-value", text: opts.unknown ? "…" : `${Math.round(value)}%` }));
+  if (opts.sub) mid.append(h("span", { class: "pc-stat-sub", text: opts.sub }));
+  return h("div", { class: "pc-stat" }, head, mid, h("span", { class: "pc-stat-track" }, fill));
+}
+
 function procList(procs: Record<string, unknown>[]): HTMLElement {
-  const list = h("div", { class: "int-procs" }, h("span", { class: "int-procs-title", text: t("int.pcTop") }));
-  procs.forEach((p, i) => {
+  const list = h("div", { class: "pc-procs" }, h("span", { class: "pc-procs-title", text: t("int.pcTop") }));
+  const max = Math.max(1, ...procs.map((p) => Number(p.bytes ?? 0)));
+  procs.forEach((p) => {
     const name = String(p.name ?? "");
+    const bytes = Number(p.bytes ?? 0);
+    const fill = h("i");
+    fill.style.width = `${Math.max(4, (bytes / max) * 100)}%`;
     list.append(
       h(
         "div",
-        { class: "int-proc" },
-        h("i", { text: `${i + 1}.` }),
-        h("b", { text: name.length > 17 ? `${name.slice(0, 16)}…` : name }),
-        h("span", { text: gb(p.bytes) }),
+        { class: "pc-proc" },
+        h(
+          "div",
+          { class: "pc-proc-row" },
+          h("b", { text: name.length > 17 ? `${name.slice(0, 16)}…` : name }),
+          h("span", { text: gb(bytes) }),
+        ),
+        h("span", { class: "pc-proc-track" }, fill),
       ),
     );
   });
   return list;
 }
 
-/** One reading, the bar carries the percentage so the value can carry the figure */
-function gaugeRow(icon: string, label: string, percent: number, value: string): HTMLElement {
-  const color = loadColor(percent);
-  const fill = h("i", { class: "int-gauge-fill" });
-  fill.style.width = `${Math.max(2, Math.min(100, percent)).toFixed(0)}%`;
-  fill.style.background = color;
-  return h(
-    "div",
-    { class: "int-gauge" },
-    h("i", { class: "int-stat-icon", style: `color:${color}` }, svg(icon, 11, { stroke: 1.7 })),
-    h("span", { class: "int-stat-label", text: label }),
-    h("span", { class: "int-gauge-track" }, fill),
-    h("span", { class: "int-stat-value", text: value }),
-  );
-}
-
 function pcCard(): HTMLElement {
   const d = get("integration_pc");
+  const cpuUnknown = d.cpu == null;
   const cpu = Number(d.cpu ?? 0);
   const memPercent = Number(d.memPercent ?? 0);
   const disks = Array.isArray(d.disks) ? (d.disks as Record<string, unknown>[]) : [];
@@ -409,29 +435,29 @@ function pcCard(): HTMLElement {
       ? ""
       : `${t("int.battery")} ${battery}%${d.plugged === true ? " · ⚡" : ""}`;
 
-  const rows = h("div", { class: "int-stats" });
-  rows.append(gaugeRow(ICONS.cpu, t("int.cpu"), cpu, d.cpu == null ? "…" : `${Math.round(cpu)}%`));
-  rows.append(
-    gaugeRow(
-      ICONS.memory,
-      t("int.memory"),
-      memPercent,
-      Number(d.memTotalBytes ?? 0) > 0 ? `${gb(d.memUsedBytes)} / ${gb(d.memTotalBytes)}` : "—",
-    ),
-  );
-  if (disk) {
-    rows.append(
-      gaugeRow(
-        ICONS.disk,
-        String(disk.mount ?? "C:"),
-        Number(disk.usedPercent ?? 0),
-        t("int.diskFree", gb(disk.freeBytes)),
-      ),
+  // Only a machine whose driver exposes GPU Engine counters gets the GPU tile,
+  // and a temperature chip appears only where Windows or the driver reports one.
+  const tiles: HTMLElement[] = [];
+  tiles.push(statTile(t("int.cpu"), cpu, { unknown: cpuUnknown, temp: d.cpuTempC }));
+  if (d.gpuSupported === true || d.gpuPercent != null) {
+    tiles.push(
+      statTile("GPU", Number(d.gpuPercent ?? 0), { unknown: d.gpuPercent == null, temp: d.gpuTempC }),
     );
   }
+  tiles.push(
+    statTile(t("int.memory"), memPercent, {
+      sub: Number(d.memTotalBytes ?? 0) > 0 ? `${gb(d.memUsedBytes)} / ${gb(d.memTotalBytes)}` : undefined,
+    }),
+  );
+  if (disk) {
+    tiles.push(statTile(String(disk.mount ?? "C:"), Number(disk.usedPercent ?? 0), { sub: t("int.diskFree", gb(disk.freeBytes)) }));
+  }
+  if (tiles.length % 2 === 1) tiles[tiles.length - 1].classList.add("wide");
+  const body = h("div", { class: "pc-dash-body" }, h("div", { class: "pc-grid" }, ...tiles));
+
   const procs = Array.isArray(d.procs) ? (d.procs as Record<string, unknown>[]) : [];
-  if (procs.length > 0) rows.append(procList(procs));
-  return h("div", { class: "int-card" }, header("#4CC2FF", "PC", kind), rows);
+  if (procs.length > 0) body.append(procList(procs));
+  return h("div", { class: "int-card pc-dash" }, header("#4CC2FF", "PC", kind), body);
 }
 
 
@@ -441,26 +467,44 @@ function pcCard(): HTMLElement {
 const STATE_COLOR: Record<string, string> = {
   thinking: "#F5A524",
   working: "#5AD1E6",
+  waiting: "#FB923C",
   done: "#22C55E",
   error: "#F4505E",
   idle: "#6B7079",
 };
 
-type StateKey = "int.state.thinking" | "int.state.working" | "int.state.done" | "int.state.error" | "int.state.idle";
+type StateKey =
+  | "int.state.thinking"
+  | "int.state.working"
+  | "int.state.waiting"
+  | "int.state.done"
+  | "int.state.error"
+  | "int.state.idle";
 
 const STATE_KEY: Record<string, StateKey> = {
   thinking: "int.state.thinking",
   working: "int.state.working",
+  waiting: "int.state.waiting",
   done: "int.state.done",
   error: "int.state.error",
   idle: "int.state.idle",
 };
 
+/** How long a running turn has been going, e.g. `45s`, `3m` */
+function elapsed(value: unknown): string {
+  const since = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(since) || since <= 0) return "";
+  const secs = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  if (secs < 60) return `${secs}s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
+  return `${Math.floor(secs / 3600)}h`;
+}
+
 function agentSessionsCard(id: string, task: AgentTask): HTMLElement {
   const sessions = arr(id, "sessions");
   const busy = sessions.some((s) => {
     const state = String(s.state ?? "");
-    return state === "thinking" || state === "working";
+    return state === "thinking" || state === "working" || state === "waiting";
   });
   const rows = h("div", { class: "int-rows agent-rows" });
   if (sessions.length === 0) rows.append(h("div", { class: "int-empty", text: t("int.noSessions") }));
@@ -471,17 +515,27 @@ function agentSessionsCard(id: string, task: AgentTask): HTMLElement {
     const title = rawName && rawName !== task.name ? rawName : `${t("int.session")} #${String(s.id ?? "").slice(-4)}`;
     const action = String(s.action ?? "");
     const prompt = String(s.prompt ?? "");
-    const detail = state === "working" || state === "error" ? action : state === "thinking" ? prompt : "";
+    const answer = String(s.answer ?? "");
+    const running = state === "thinking" || state === "working" || state === "waiting";
+    const detail =
+      state === "working" || state === "error" || state === "waiting"
+        ? action
+        : state === "thinking"
+          ? prompt
+          : state === "done"
+            ? answer || prompt
+            : "";
     const edits = Number(s.edits ?? 0);
     const row = h("div", { class: i === 0 ? "agent-row first" : "agent-row" });
     row.style.setProperty("--accent", accent);
     if (i === 0) row.style.background = `${accent}12`;
+    const clock = running && s.turnStarted ? elapsed(s.turnStarted) || timeAgo(s.updated) : timeAgo(s.updated);
     const top = h(
       "div",
       { class: "agent-top" },
       dot(accent, 6),
       h("b", { class: "agent-title", text: title }),
-      h("span", { class: "agent-ago", text: timeAgo(s.updated) }),
+      h("span", { class: "agent-ago", text: clock }),
     );
     const meta = h(
       "div",
@@ -490,7 +544,7 @@ function agentSessionsCard(id: string, task: AgentTask): HTMLElement {
     );
     if (detail) {
       meta.append(
-        state === "working" || state === "error"
+        state === "working" || state === "error" || state === "waiting"
           ? h("code", { class: "agent-tool", text: detail })
           : h("span", { class: "agent-prompt", text: detail }),
       );

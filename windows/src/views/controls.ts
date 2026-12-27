@@ -50,6 +50,8 @@ export function buildTopCluster(actions: ViewActions, extra: Node[] = []): HTMLE
       () => {
         actions.blip();
         State.toolDetail = false;
+        // The Tools button always lands on the tiles, even from an open tool card
+        State.toolDetailOpen = false;
         actions.setView("overview");
       },
       t("tools.title"),

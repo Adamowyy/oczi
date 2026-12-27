@@ -1839,6 +1839,183 @@ html.asleep *::after {
   font-variant-numeric: tabular-nums;
 }
 
+/* ── PC dashboard: load and temperature tiles in a two-column grid, the top
+   three processes below. The mascot keeps out of this screen, so the card uses
+   the whole left column. */
+
+.int-card.pc-dash {
+  padding: 10px 12px;
+  gap: 6px;
+}
+
+.pc-dash-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.pc-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pc-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 5px 8px 6px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.02));
+}
+
+.pc-stat.wide {
+  grid-column: 1 / -1;
+}
+
+.pc-stat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pc-stat-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 10px var(--font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim-2);
+}
+
+.pc-stat-temp {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.07);
+  font: 600 10.5px var(--font);
+  color: #c5c8cd;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-stat-temp.warm {
+  color: #fbbf24;
+  background: rgba(245, 165, 36, 0.14);
+}
+
+.pc-stat-temp.hot {
+  color: #fca5a5;
+  background: rgba(244, 80, 94, 0.16);
+}
+
+.pc-stat-mid {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pc-stat-value {
+  flex: 0 0 auto;
+  font: 700 19px var(--font);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: #e8ebf0;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-stat-sub {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 10px var(--font);
+  color: var(--dim-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-stat-track {
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.pc-stat-track i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+}
+
+.pc-procs {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pc-procs-title {
+  margin-bottom: 1px;
+  font: 600 10px var(--font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim-2);
+}
+
+.pc-proc {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pc-proc-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.15;
+}
+
+.pc-proc-row b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: #c5c8cd;
+}
+
+.pc-proc-row span {
+  flex: 0 0 auto;
+  color: var(--dim-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-proc-track {
+  height: 2px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.pc-proc-track i {
+  display: block;
+  height: 100%;
+  border-radius: 1px;
+  background: linear-gradient(90deg, #4cc2ff, #7c5cff);
+  opacity: 0.7;
+}
+
 /* ── Now playing ─────────────────────────────────────────────────────────────
    The player: roomy transport buttons and a volume slider in one row. On the
    home screen it takes the capsules' slot while something is playing. */

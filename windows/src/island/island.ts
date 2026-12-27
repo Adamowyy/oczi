@@ -1641,7 +1641,7 @@ export class Island {
     this.botShown = visible;
     this.botCanvas.style.opacity = visible ? String(shown) : "0";
 
-    if (State.mode === "expanded" && State.view !== "uploading" && !greetingActive && !this.uploadActive) {
+    if (State.mode === "expanded" && State.view !== "uploading" && !greetingActive && !this.uploadActive && p.opacity > 0) {
       // Only once the card arrived, the glow is 2.2x her and drawn outside the clip
       if (this.width.animating || this.height.animating) {
         this.botGlow.style.display = "none";

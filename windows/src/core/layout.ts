@@ -55,6 +55,8 @@ export interface ViewLayout {
   botY: number | null; // null = auto-centred
   botDiameter: number;
   agentMode: AgentLayoutMode;
+  /** The screen is all data: the mascot stays out of the way (PC stats fill the card) */
+  botHidden?: boolean;
 }
 
 // fixed 720×320 window, the island drawn inside it, glued to the top and centred
@@ -106,7 +108,7 @@ export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
   // prices: search field, cover, four numbers and two buttons
   prices: { height: 270, botX: 60, botY: null, botDiameter: 52, agentMode: "none" },
   // the PC pill screen, `overview` plus the height the health tiles need
-  pc: { height: 262, botX: 68, botY: null, botDiameter: 58, agentMode: "none" },
+  pc: { height: 300, botX: 68, botY: null, botDiameter: 58, agentMode: "none", botHidden: true },
   // the verdict after a scan, score, loudest findings and two buttons
   // the card hides the header, so the mascot sits in the corner it freed
   health: { height: 232, botX: 30, botY: 30, botDiameter: 26, agentMode: "none" },
@@ -172,6 +174,9 @@ export function botPosition(
       return { cx: 40, cy: 16, diameter: 20, opacity: 1 };
     case "expanded": {
       const layout = VIEW_LAYOUTS[view];
+      if (layout.botHidden) {
+        return { cx: layout.botX, cy: 0, diameter: 0, opacity: 0 };
+      }
       if (view === "uploading") {
         return {
           cx: 36 + uploadProgress * 526,

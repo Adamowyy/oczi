@@ -40,7 +40,7 @@ insist, and does the small jobs without pulling you out of what you were doing.
 - **Terminal**: off by default. Switched on, the chat can run commands on your PC: help with code, fixing what is broken, opening a program.
 
 **Capsules and Tools.** On the home card sit up to four capsules, each with its own little
-coloured Oczi: **PC** (the three tools above, plus CPU, RAM, disks and battery), **Music**
+coloured Oczi: **PC** (the three tools above, plus CPU and GPU load, temperatures where the machine reports them, RAM, disk and battery), **Music**
 (whatever Windows is playing, with play/pause, skip and a volume slider that turns down the
 playing app itself), **Games**, plus **Claude**,
 **Hermes**, **Stripe**, **n8n**, **GitHub**, **Vercel**, **Resend**, **Notion** and
@@ -53,7 +53,7 @@ hooks into `~/.claude/settings.json` once (a dated backup is taken first, your o
 never touched, and removing them deletes only Oczi's entries) and then shows each session,
 its project, what the agent is doing right now and how many files it edited. **Hermes** does
 the same for Hermes Agent through a small plugin the card writes into the Hermes profile
-(`hermes plugins enable oczi` once). A hook that cannot reach Oczi exits in under a second
+(`hermes plugins enable oczi` once), and shows when Hermes waits for an approval. A hook that cannot reach Oczi exits in under a second
 and never blocks the agent. Claude is also a chat provider now: pick it in Settings and paste
 an Anthropic API key.
 
@@ -90,7 +90,7 @@ Everything under the hood (the runtime, the terminal, the log, the layout) is in
 
 ## Install
 
-Download **`Oczi-Windows-0.6.7-setup.exe`** from
+Download **`Oczi-Windows-0.6.8-setup.exe`** from
 [Releases](https://github.com/Adamowyy/oczi/releases/latest) and run it. Windows 10 or 11;
 WebView2 is already on a normal install, and the installer offers it if it is missing.
 

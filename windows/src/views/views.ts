@@ -254,7 +254,7 @@ function buildOverview(actions: ViewActions): ViewHost {
       class: "tools-back",
       title: t("tools.title"),
       onclick: () => {
-        detailOpen = false;
+        State.toolDetailOpen = false;
         detailKey = "";
         State.notify();
       },
@@ -288,7 +288,6 @@ function buildOverview(actions: ViewActions): ViewHost {
     ),
   );
 
-  let detailOpen = false;
   let detailKey = "";
   let tileKey = "";
   let dragMoved = false;
@@ -303,7 +302,7 @@ function buildOverview(actions: ViewActions): ViewHost {
       State.notify();
     },
     closeDetail() {
-      detailOpen = false;
+      State.toolDetailOpen = false;
       detailKey = "";
       State.notify();
     },
@@ -428,7 +427,7 @@ function buildOverview(actions: ViewActions): ViewHost {
             actions.setView("pc");
             return;
           }
-          detailOpen = true;
+          State.toolDetailOpen = true;
           detailKey = "";
           State.notify();
         },
@@ -451,13 +450,14 @@ function buildOverview(actions: ViewActions): ViewHost {
       // a capsule opened this view for one tool: show that tool's card at once
       if (State.toolDetail) {
         State.toolDetail = false;
-        detailOpen = true;
+        State.toolDetailOpen = true;
         detailKey = "";
       }
-      listPane.style.display = detailOpen ? "none" : "";
-      detailPane.style.display = detailOpen ? "" : "none";
+      const open = State.toolDetailOpen;
+      listPane.style.display = open ? "none" : "";
+      detailPane.style.display = open ? "" : "none";
 
-      if (detailOpen) {
+      if (open) {
         const task = State.focusTask;
         if (task) {
           const info = State.integrations[task.id];

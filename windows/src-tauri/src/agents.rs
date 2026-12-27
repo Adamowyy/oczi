@@ -52,6 +52,10 @@ pub struct AgentSession {
     pub edits: u32,
     pub started: u64,
     pub updated: u64,
+    /// A short tail of the last answer, shown when the turn is done
+    pub answer: String,
+    /// When the current prompt went in; 0 while the session is at rest
+    pub turn_started: u64,
 }
 
 static SESSIONS: LazyLock<Mutex<Vec<AgentSession>>> = LazyLock::new(|| Mutex::new(Vec::new()));
@@ -95,7 +99,16 @@ fn file_of(input: &Map<String, Value>) -> Option<String> {
 
 /// One short line naming what the tool is doing, e.g. `Edit · web.rs`
 fn describe_tool(tool: &str, input: &Map<String, Value>) -> String {
-    let detail = if tool == "Bash" || tool == "bash" || tool == "terminal" || tool == "run_command" {
+    let detail = if tool == "approval" {
+        // Hermes asks before it runs something: lead with its own description,
+        // fall back to the command when there is none
+        input
+            .get("description")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| input.get("command").and_then(|v| v.as_str()))
+            .map(|c| clip(c, 42))
+    } else if tool == "Bash" || tool == "bash" || tool == "terminal" || tool == "run_command" {
         input
             .get("command")
             .or_else(|| input.get("cmd"))
@@ -161,6 +174,8 @@ fn apply(sessions: &mut Vec<AgentSession>, payload: &Map<String, Value>) -> bool
             edits: 0,
             started: now,
             updated: now,
+            answer: String::new(),
+            turn_started: 0,
         });
     }
     let Some(index) = find_index(sessions, agent, id) else {
@@ -175,8 +190,10 @@ fn apply(sessions: &mut Vec<AgentSession>, payload: &Map<String, Value>) -> bool
             session.state = "idle".into();
             session.prompt.clear();
             session.action.clear();
+            session.answer.clear();
             session.started = now;
             session.edits = 0;
+            session.turn_started = 0;
         }
         "UserPromptSubmit" => {
             session.state = "thinking".into();
@@ -184,21 +201,33 @@ fn apply(sessions: &mut Vec<AgentSession>, payload: &Map<String, Value>) -> bool
                 session.prompt = clip(&p.replace('\n', " "), 120);
             }
             session.action.clear();
+            session.answer.clear();
+            session.turn_started = now;
         }
         "PreToolUse" | "PostToolUse" | "on_tool_start" => {
-            session.state = "working".into();
             let tool = payload.get("tool_name").and_then(|v| v.as_str()).unwrap_or("");
             let input = payload.get("tool_input").and_then(|v| v.as_object());
-            if !tool.is_empty() && event != "PostToolUse" {
+            // Hermes's approval observer is its own state: the agent waits on a person
+            if event == "PreToolUse" && tool == "approval" {
+                session.state = "waiting".into();
                 session.action = describe_tool(tool, input.unwrap_or(&Map::new()));
-            }
-            if event == "PostToolUse" && EDIT_TOOLS.contains(&tool) {
-                session.edits = session.edits.saturating_add(1);
+            } else {
+                session.state = "working".into();
+                if !tool.is_empty() && event != "PostToolUse" {
+                    session.action = describe_tool(tool, input.unwrap_or(&Map::new()));
+                }
+                if event == "PostToolUse" && EDIT_TOOLS.contains(&tool) {
+                    session.edits = session.edits.saturating_add(1);
+                }
             }
         }
         "Stop" => {
             session.state = "done".into();
             session.action.clear();
+            if let Some(a) = payload.get("answer").and_then(|v| v.as_str()) {
+                session.answer = clip(&a.replace(['\n', '\r'], " "), 140);
+            }
+            session.turn_started = 0;
         }
         "StopFailure" => {
             session.state = "error".into();
@@ -207,10 +236,12 @@ fn apply(sessions: &mut Vec<AgentSession>, payload: &Map<String, Value>) -> bool
                 .and_then(|v| v.as_str())
                 .map(|m| clip(m, 80))
                 .unwrap_or_default();
+            session.turn_started = 0;
         }
         "SessionEnd" => {
             session.state = "done".into();
             session.action.clear();
+            session.turn_started = 0;
         }
         _ => {}
     }
@@ -540,6 +571,7 @@ provides_hooks:
   - pre_llm_call
   - on_tool_start
   - post_tool_call
+  - pre_approval_request
   - post_llm_call
   - on_session_end
 "#;
@@ -656,13 +688,33 @@ def register(ctx):
             }
         )
 
-    def post_llm_call(session_id="", **kwargs):
-        _fire({"hook_event_name": "Stop", "session_id": session_id or _LAST_SESSION["id"]})
-
-    def on_session_end(session_id="", completed=True, interrupted=False, **kwargs):
+    def pre_approval_request(command="", description="", session_key="", session_id="", **kwargs):
+        # Observer only: Hermes asks and decides; Oczi just shows what waits.
         _fire(
             {
-                "hook_event_name": "StopFailure" if interrupted else "SessionEnd",
+                "hook_event_name": "PreToolUse",
+                "session_id": session_id or _LAST_SESSION["id"],
+                "tool_name": "approval",
+                "tool_input": {
+                    "command": str(command or "")[:300],
+                    "description": str(description or "")[:200],
+                },
+            }
+        )
+
+    def post_llm_call(session_id="", assistant_response="", **kwargs):
+        _fire(
+            {
+                "hook_event_name": "Stop",
+                "session_id": session_id or _LAST_SESSION["id"],
+                "answer": str(assistant_response or "")[:240],
+            }
+        )
+
+    def on_session_end(session_id="", completed=True, interrupted=False, failed=False, **kwargs):
+        _fire(
+            {
+                "hook_event_name": "StopFailure" if (interrupted or failed) else "SessionEnd",
                 "session_id": session_id or _LAST_SESSION["id"],
             }
         )
@@ -671,6 +723,7 @@ def register(ctx):
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("on_tool_start", on_tool_start)
     ctx.register_hook("post_tool_call", post_tool_call)
+    ctx.register_hook("pre_approval_request", pre_approval_request)
     ctx.register_hook("post_llm_call", post_llm_call)
     ctx.register_hook("on_session_end", on_session_end)
 "#;
@@ -679,9 +732,17 @@ def register(ctx):
 fn write_hermes_plugin(home: &std::path::Path) -> Result<PathBuf, String> {
     let dir = home.join("plugins").join("oczi");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    std::fs::write(dir.join("plugin.yaml"), HERMES_MANIFEST).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("__init__.py"), HERMES_PLUGIN).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join("plugin.yaml"), HERMES_MANIFEST)?;
+    write_atomic(&dir.join("__init__.py"), HERMES_PLUGIN)?;
     Ok(dir)
+}
+
+/// Writes beside the target and renames over it, so a Hermes that is loading
+/// the plugin at that moment never reads half a file
+fn write_atomic(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -771,6 +832,12 @@ pub async fn poll(app: tauri::AppHandle) {
 
 /// Binds 127.0.0.1, writes agents.ipc and serves hook lines forever
 pub fn start(app: tauri::AppHandle) {
+    // Someone who turned the plugin on in an earlier version gets the current hooks
+    if hermes_plugin_installed() {
+        if let Err(e) = write_hermes_plugin(&hermes_home()) {
+            log::line(format!("agents: cannot refresh hermes plugin: {e}"));
+        }
+    }
     let listener = match TcpListener::bind("127.0.0.1:0") {
         Ok(l) => l,
         Err(e) => {
@@ -1060,6 +1127,15 @@ mod tests {
         let manifest = std::fs::read_to_string(dir.join("plugin.yaml")).unwrap();
         assert!(manifest.contains("name: oczi"));
         assert!(manifest.contains("provides_hooks:"));
+
+        // An older copy is replaced whole, temp file included
+        std::fs::write(dir.join("__init__.py"), "old plugin").unwrap();
+        write_hermes_plugin(&home).unwrap();
+        let rewritten = std::fs::read_to_string(dir.join("__init__.py")).unwrap();
+        assert!(rewritten.contains("pre_approval_request"));
+        assert!(!dir.join("__init__.tmp").exists());
+        assert!(!dir.join("plugin.tmp").exists());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -1075,8 +1151,84 @@ mod tests {
             edits: 0,
             started: old,
             updated: old,
+            answer: String::new(),
+            turn_started: 0,
         }];
         prune(&mut sessions);
         assert!(sessions.is_empty());
+    }
+
+    #[test]
+    fn a_hermes_approval_waits_and_then_works() {
+        let mut sessions = Vec::new();
+        apply(
+            &mut sessions,
+            &payload(json!({
+                "agent": "hermes", "hook_event_name": "SessionStart",
+                "session_id": "h2", "platform": "cli"
+            })),
+        );
+        apply(
+            &mut sessions,
+            &payload(json!({
+                "agent": "hermes", "hook_event_name": "UserPromptSubmit",
+                "session_id": "h2", "prompt": "clean the logs"
+            })),
+        );
+        apply(
+            &mut sessions,
+            &payload(json!({
+                "agent": "hermes", "hook_event_name": "PreToolUse", "session_id": "h2",
+                "tool_name": "approval",
+                "tool_input": { "command": "rm -rf C:/temp/*", "description": "Remove temp files" }
+            })),
+        );
+        assert_eq!(sessions[0].state, "waiting");
+        assert_eq!(sessions[0].action, "approval · Remove temp files");
+        apply(
+            &mut sessions,
+            &payload(json!({
+                "agent": "hermes", "hook_event_name": "PreToolUse", "session_id": "h2",
+                "tool_name": "Bash", "tool_input": { "command": "rm -rf C:/temp/*" }
+            })),
+        );
+        assert_eq!(sessions[0].state, "working");
+        assert_eq!(sessions[0].action, "Bash · rm -rf C:/temp/*");
+    }
+
+    #[test]
+    fn an_approval_without_a_description_shows_the_command() {
+        let input = payload(json!({ "command": "del build\\*.tmp", "description": "" }));
+        assert_eq!(describe_tool("approval", &input), "approval · del build\\*.tmp");
+    }
+
+    #[test]
+    fn a_done_turn_keeps_a_short_answer() {
+        let mut sessions = Vec::new();
+        apply(
+            &mut sessions,
+            &payload(json!({
+                "agent": "hermes", "hook_event_name": "UserPromptSubmit",
+                "session_id": "h3", "prompt": "status?"
+            })),
+        );
+        assert!(sessions[0].turn_started > 0);
+        apply(
+            &mut sessions,
+            &payload(json!({
+                "agent": "hermes", "hook_event_name": "Stop", "session_id": "h3",
+                "answer": "All four builds are green."
+            })),
+        );
+        assert_eq!(sessions[0].state, "done");
+        assert_eq!(sessions[0].answer, "All four builds are green.");
+        assert_eq!(sessions[0].turn_started, 0);
+    }
+
+    #[test]
+    fn the_plugin_registers_the_approval_observer() {
+        assert!(HERMES_PLUGIN.contains("pre_approval_request"));
+        assert!(HERMES_PLUGIN.contains("register_hook(\"pre_approval_request\""));
+        assert!(HERMES_MANIFEST.contains("pre_approval_request"));
     }
 }
