@@ -273,35 +273,6 @@ function skinFill(
   x.restore();
 }
 
-/** Four-point star, for the shards */
-function star4(x: CanvasRenderingContext2D, ro: number, ri: number) {
-  x.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const r = i % 2 ? ri : ro;
-    const a = -Math.PI / 2 + (i * Math.PI) / 5;
-    x.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-  }
-  x.closePath();
-}
-
-/** Oczi's shards, in place of a wave */
-function drawShards(x: CanvasRenderingContext2D, hh: number, p: Pose) {
-  const t = performance.now() / 1000;
-  const R = hh / OCZI.extents(0)[1];
-  for (let i = 0; i < 3; i++) {
-    const a = t * (0.55 + i * 0.18) + (i * Math.PI * 2) / 3;
-    const orb = R * (1.34 + 0.05 * Math.sin(t * 1.3 + i));
-    x.save();
-    x.globalAlpha = clamp(p.card, 0, 1);
-    x.translate(p.x + Math.cos(a) * orb, p.y + Math.sin(a) * orb * 0.62);
-    x.rotate(a + p.tilt);
-    x.fillStyle = i % 2 ? css(OCZI.accent) : "rgba(255,255,255,0.8)";
-    star4(x, R * 0.13, R * 0.055);
-    x.fill();
-    x.restore();
-  }
-}
-
 /** A paw held clear of the silhouette, pivoted at the wrist so it waves */
 function drawHand(x: CanvasRenderingContext2D, hh: number, p: Pose) {
   if (p.waveAmp <= 0.01) return;
@@ -342,21 +313,6 @@ function drawOczi(x: CanvasRenderingContext2D, p: Pose) {
   const hh = p.hb / 2;
   const hw = hh * ASP;
   if (hh <= 0.4) return;
-
-  // soft accent aura, two passes
-  if (p.halo > 0) {
-    for (const [R, alpha] of [[hw * 2.6, 0.18], [hw * 4.2, 0.07]] as const) {
-      const g = x.createRadialGradient(p.x, p.y, 0, p.x, p.y, R);
-      g.addColorStop(0, css(OCZI.accent, alpha * p.halo));
-      g.addColorStop(1, css(OCZI.accent, 0));
-      x.fillStyle = g;
-      x.beginPath();
-      x.arc(p.x, p.y, R, 0, Math.PI * 2);
-      x.fill();
-    }
-  }
-
-  drawShards(x, hh, p);
 
   x.save();
   x.translate(p.x, p.y);

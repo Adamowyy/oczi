@@ -1,7 +1,8 @@
 // pollers for Stripe, GitHub, Vercel, n8n, Resend, Notion and Cal.com, each needs a key
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -32,7 +33,20 @@ pub struct IntegrationEvent {
     pub detail: Option<String>,
 }
 
+/// Last payload per integration; a poll that returns the same numbers wakes no one
+static LAST_UPDATE: OnceLock<Mutex<HashMap<&'static str, String>>> = OnceLock::new();
+
 fn emit(app: &AppHandle, update: IntegrationUpdate) {
+    if update.event.is_none() {
+        let cache = LAST_UPDATE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(mut seen) = cache.lock() {
+            let key = update.data.to_string();
+            if seen.get(update.id).map(|k| k == &key).unwrap_or(false) {
+                return;
+            }
+            seen.insert(update.id, key);
+        }
+    }
     let _ = app.emit_to(WINDOW_LABEL, "integration", update);
 }
 

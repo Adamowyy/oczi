@@ -44,6 +44,7 @@ export function createMiniBot(task: AgentTask, bodySize: number): HTMLElement {
   }
 
   engine.animateIdle = false;
+  engine.snap();
   live.set(canvas, {
     canvas, engine, cssSize: engineSize, taskId: task.id,
     dirty: true, lastState: task.state, lastColor: task.color,
@@ -73,6 +74,7 @@ export function syncMiniBotStates(tasks: AgentTask[]) {
     }
     mb.engine.setState(task.state);
     mb.engine.bodyColor = hexToRGB(task.color);
+    mb.engine.snap();
   }
 }
 

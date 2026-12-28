@@ -222,6 +222,7 @@ export class BotEngine {
     if (!this.locks.has("tint")) this.tint = this.cfg.tint;
     if (!this.locks.has("tilt")) this.tgTilt = this.cfg.tilt;
     this.setBadge(this.cfg.badge);
+    if (this.isMini) return;
 
     switch (next) {
       case "finished":
@@ -255,6 +256,11 @@ export class BotEngine {
     const key = b ? `${b.kind}-${b.color.join(",")}` : "none";
     if (key === this.badgeKey) return;
     this.badgeKey = key;
+    if (this.isMini) {
+      this.badge = b;
+      this.badgeS = 1;
+      return;
+    }
     const tok = ++this.badgeToken;
     this.anim("badgeS", [[0, 90, Ease.inOut]]);
     setTimeout(() => {
@@ -267,13 +273,6 @@ export class BotEngine {
   blink() {
     if (this.locks.has("open")) return;
     this.anim("open", [[0.06, 70, Ease.inOut], [1, 130, Ease.out]]);
-  }
-
-  /** A short look to one side, the whole resting motion of the character */
-  glance(dir: number) {
-    if (this.locks.has("yaw")) return;
-    const v = dir < 0 ? -0.42 : 0.42;
-    this.anim("yaw", [[v, 280, Ease.out], [v, 900, Ease.lin], [0, 340, Ease.inOut]]);
   }
 
   squash() {
@@ -451,6 +450,23 @@ export class BotEngine {
     this.morph = 0;
   }
 
+  /** Drops every tween and spring so a still character is drawn once and stays put */
+  snap() {
+    this.tweens.clear();
+    this.locks.clear();
+    this.particles = [];
+    this.col = [this.colT[0], this.colT[1], this.colT[2]];
+    this.yaw = 0; this.pitch = 0; this.roll = 0; this.tilt = this.cfg.tilt;
+    this.ox = 0; this.oy = 0; this.sx = 1; this.sy = 1; this.es = 1;
+    this.tgYaw = 0; this.tgPitch = 0; this.tgTilt = this.cfg.tilt;
+    this.tgSx = 1; this.tgSy = 1; this.tgEs = 1;
+    this.open = 1; this.blush = 0; this.badgeS = this.badge ? 1 : 0;
+    this.morph = 0; this.hands = 0;
+    this.slotH = 0; this.slotHVel = 0; this.slotHTarget = 0; this.isChewing = false;
+    this.eyeOverride = this.permanentEye;
+    this.eyeOverrideUntil = this.permanentEye ? Number.POSITIVE_INFINITY : 0;
+  }
+
   /** True while anything is still moving, lets the island stop its RAF loop */
   get busy(): boolean {
     return (
@@ -506,19 +522,20 @@ export class BotEngine {
     }
 
     const t = n - this.t0;
-    let ty = this.lookX * 0.62;
-    let tp = this.lookY * 0.5;
+    // A mini character is an icon: it never turns, breathes or bobs on its own
+    let ty = this.isMini ? 0 : this.lookX * 0.62;
+    let tp = this.isMini ? 0 : this.lookY * 0.5;
 
-    if (this.cfg.look) {
+    if (!this.isMini && this.cfg.look) {
       ty = ty * 0.35 + this.cfg.look[0] * 0.55;
       tp = tp * 0.3 + this.cfg.look[1] * 0.5;
     }
-    if (this.cfg.scans) {
+    if (!this.isMini && this.cfg.scans) {
       ty = Math.sin(t * 2.6) * 0.6;
       tp = -0.06;
     }
-    if (this.state === "sleeping") { ty = 0; tp = -0.14; }
-    if (this.state === "dizzy") { ty = Math.sin(t * 9) * 0.25; }
+    if (!this.isMini && this.state === "sleeping") { ty = 0; tp = -0.14; }
+    if (!this.isMini && this.state === "dizzy") { ty = Math.sin(t * 9) * 0.25; }
 
     // mini bots wander instead of following the mouse
     if (this.animateIdle && this.isMini && !this.cfg.look && !this.cfg.scans && this.state !== "sleeping" && this.state !== "dizzy") {
@@ -537,17 +554,17 @@ export class BotEngine {
     this.tgPitch = tp;
     this.tgTilt = this.cfg.tilt;
 
-    if (n > this.waveStart && n < this.waveUntil) {
+    if (!this.isMini && n > this.waveStart && n < this.waveUntil) {
       const wt = n - this.waveStart;
       this.tgTilt = -0.06 + Math.sin(2 * Math.PI * 1.2 * wt) * 0.07;
     }
 
-    const bounce = this.cfg.bounces ? -Math.abs(Math.sin(t * 5.2)) * 0.07 : 0;
+    const bounce = !this.isMini && this.cfg.bounces ? -Math.abs(Math.sin(t * 5.2)) * 0.07 : 0;
     const kGen = 1 - Math.pow(0.0008, dt);
     if (!this.locks.has("oy")) this.oy += (bounce - this.oy) * kGen;
 
-    if (this.cfg.breathes) {
-      const amp = this.isMini ? 0.07 : 0.035;
+    if (!this.isMini && this.animateIdle && this.cfg.breathes) {
+      const amp = 0.035;
       this.tgSy = 1 + Math.sin(t * 1.8) * amp;
       this.tgSx = 1 - Math.sin(t * 1.8) * amp * 0.57;
     } else if (this.isMini && this.animateIdle) {
@@ -583,10 +600,10 @@ export class BotEngine {
       if (this.permanentEye) this.eyeOverrideUntil = Number.POSITIVE_INFINITY;
     }
 
-    if (n - this.lastAmbient > 1.3) {
+    if (this.animateIdle && !this.isMini && n - this.lastAmbient > 1.3) {
       this.lastAmbient = n;
       if (this.cfg.zz) this.emit("z", 1);
-      if (!this.isMini && this.cfg.sweat && Math.random() < 0.5) this.emit("sweat", 1);
+      if (this.cfg.sweat && Math.random() < 0.5) this.emit("sweat", 1);
     }
 
     for (const p of this.particles) p.age += dt;
