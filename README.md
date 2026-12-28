@@ -18,43 +18,60 @@ Drop a file, chat with DeepSeek, Gemini or Claude (Gemini's key is free), snap p
 
 ## What it does
 
-Oczi is a small crystal that sits at the top centre of your screen. She blinks, glances
-around, gets annoyed when poked, and does small jobs without pulling you out of what you were
+Oczi sits at the top centre of your screen. A tiny crystal that blinks, glances around and
+gets annoyed when poked. She also does small jobs without pulling you out of what you were
 doing.
 
-- **Sound mixer**: see every app that makes sound, with its icon, its own volume and a mute. Drag an app onto an output to move only that app there. Play Spotify in your headphones while the game stays on the speakers. Turn a noisy browser tab down or mute it in one click. Two outputs show as cards; open the arrow for the rest. Drag them to reorder. Each output has a speaker button with its own volume. Windows remembers where each app plays, even after a reboot.
-- **Files**: drop a PDF, spreadsheet or log on her and ask about it. She reads it and answers. The original file is copied, never changed.
-- **Chat**: pick DeepSeek, Gemini or Claude and use your own key. Gemini's key is free. Ask about the screen, a file or anything else; she keeps the conversation.
-- **Reminders**: ask in chat and a card appears on time with **OK** and **+10 min**. Repeat daily, on working days or weekly.
-- **Routines**: say what to do and when. Open apps, pages or music, or close a process. She does it on time.
-- **The eye**: drag a part of the screen onto your next question, or paste a screenshot with `Ctrl+V`. She looks at exactly what you meant.
-- **Pinned screenshots**: `Ctrl+Shift+P` pins a part of the screen above other windows, on any monitor. Handy for recipes, logs and references.
+### Sound mixer
+
+Every app that plays sound, in one panel.
+
+- Each app shows its icon, its own volume and a mute button.
+- Drag an app onto an output card to send only that app there.
+- Keep Spotify in your headphones while the game plays on the speakers.
+- Turn one loud browser tab down, or mute it, without touching the rest.
+- Two outputs show as cards; the arrow opens the others.
+- Drag output cards to change their order.
+- Press an output's speaker button to set that output's own volume.
+- Windows remembers where each app plays, even after a reboot.
+
+### Everything else
+
+- **Files**: drop a PDF, spreadsheet or log on her and ask about it. She reads it and answers. The original stays untouched.
+- **Chat**: use DeepSeek, Gemini or Claude with your own key. Gemini's key is free. She remembers the conversation.
+- **Reminders**: ask in chat. A card appears on time with **OK** and **+10 min**. Repeat daily, on working days or weekly.
+- **Routines**: say what to do and when. She opens apps, pages or music, or closes a process, on schedule.
+- **Screen capture**: drag part of the screen onto your next question, or paste a screenshot with `Ctrl+V`.
+- **Pinned screenshots**: `Ctrl+Shift+P` keeps part of the screen above other windows, on any monitor.
 - **Health**: one click checks load, logs, disks, startup and crashes. It scores your PC and says what to fix first.
-- **Debloat**: remove built-in Windows packages you tick. The result shows what actually went.
-- **Cleanup**: clear the temp folder, the Recycle Bin and caches that apps, browsers and launchers rebuild. Each row shows its size, what was freed and what stayed in use.
-- **Watch**: record 15 or 30 minutes of a freeze. It saves which process was busy at that moment, so the next hang has a name.
+- **Debloat**: tick built-in Windows packages to remove. The result shows what actually went.
+- **Cleanup**: clear the temp folder, the Recycle Bin and caches that apps and browsers rebuild. Each row shows its size, what was freed and what stayed in use.
+- **Watch**: record 15 or 30 minutes of a freeze. It saves which process was busy then, so the next hang has a name.
 - **Game prices**: type a game title. See the cheapest key next to Steam's price, plus both record lows.
-- **Out of the way**: hides as a thin line at the top edge. `Alt+R` opens her; `Ctrl+Shift+S` takes a snip.
-- **Private by design**: no account and no telemetry. Keys stay in the Windows Credential Manager.
+- **Out of the way**: hides as a thin line at the top. `Alt+R` opens her; `Ctrl+Shift+S` snips.
+- **Private**: no account and no telemetry. Keys stay in the Windows Credential Manager.
 - **English or Polish**: one setting away.
-- **Terminal**: off by default. Turn it on and chat can run commands on your PC, like helping with code or opening a program.
+- **Terminal**: off by default. Turn it on and chat can run commands on your PC.
 
-**Capsules and Tools.** The home card shows up to four capsules. Each has a small coloured
-Oczi: **PC** (Health, Debloat and Cleanup, plus CPU and GPU load, temperatures when
-available, RAM, disk and battery), **Music** (what Windows is playing, with play/pause, skip
-and a volume slider for that app), **Games**, or **Claude**, **Hermes**, **Stripe**, **n8n**,
-**GitHub**, **Vercel**, **Resend**, **Notion** and **Cal.com**. PC and Music need no key and
-are on by default. Settings allows up to six tools. The **Tools** card shows all of them;
-drag a tile to reorder, and the first four become the home capsules.
+### Capsules and tools
 
-**Coding agents.** **Claude** shows Claude Code sessions live. The card adds Oczi's hooks to
-`~/.claude/settings.json` once, with a dated backup first. Your own hooks stay untouched, and
-removing them deletes only Oczi's entries. It then lists each session, its project, its
-current step and how many files it edited. **Hermes** does the same for Hermes Agent through
-a small plugin the card writes into the Hermes profile (`hermes plugins enable oczi` once).
-It also shows when Hermes waits for an approval. A hook that cannot reach Oczi exits in
-under a second and never blocks the agent. Claude also works as a chat provider: pick it in
-Settings and paste an Anthropic API key.
+The home card holds up to four capsules, each with a little coloured Oczi.
+
+- **PC**: Health, Debloat and Cleanup, plus CPU and GPU load, temperatures when available, RAM, disk and battery.
+- **Music**: what Windows is playing, with play/pause, skip and a volume slider for that app.
+- **Games**, **Claude**, **Hermes**, **Stripe**, **n8n**, **GitHub**, **Vercel**, **Resend**, **Notion**, **Cal.com**.
+
+PC and Music need no key and start switched on. Settings takes up to six tools. Open the
+**Tools** card to see them all; drag tiles to reorder, and the first four become the home
+capsules.
+
+### Coding agents
+
+- **Claude** shows Claude Code sessions live. The card adds Oczi's hooks once, with a dated backup first. Your own hooks stay untouched.
+- It lists each session, its project, its current step and how many files it edited.
+- **Hermes** does the same for Hermes Agent through a small plugin. It also shows when Hermes waits for an approval.
+- A hook that cannot reach Oczi exits in under a second and never blocks the agent.
+- Claude also works as a chat provider: pick it in Settings and paste an Anthropic API key.
 
 Everything under the hood (the runtime, the terminal, the log, the layout) is in
 [`windows/README.md`](windows/README.md).
