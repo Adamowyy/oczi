@@ -3250,6 +3250,51 @@ html.asleep *::after {
   white-space: normal;
 }
 
+/* A sweep can outlast a second: one bar in place of the list, the tabs above stay clickable */
+.panel-body > .sweep-loading {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-bottom: 6px;
+}
+
+.sweep-loading-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  min-height: 0;
+}
+
+.sweep-loading-label {
+  font: 500 12px var(--font);
+  color: var(--ink);
+}
+
+.sweep-bar {
+  width: min(280px, 78%);
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.sweep-bar-fill {
+  display: block;
+  width: 36%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, var(--cyan));
+  animation: sweep-slide 1.15s ease-in-out infinite;
+}
+
+@keyframes sweep-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(285%); }
+}
+
 /* A ticked category: the box sits before the name, the row itself is the click target */
 .sweep-row {
   cursor: pointer;

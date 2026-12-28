@@ -2498,6 +2498,31 @@ function sweepBlock(d: DebloatState): HTMLElement {
   return block;
 }
 
+/** The list gives way to one bar while a sweep runs, the tabs above stay where they are */
+function sweepLoadingBlock(d: DebloatState): HTMLElement {
+  const block = h(
+    "div",
+    { class: "tweak-group sweep-loading" },
+    h("div", { class: "game-eyebrow", text: t("clean.sweepTitle") }),
+  );
+  const body = h(
+    "div",
+    { class: "sweep-loading-body" },
+    h("div", { class: "sweep-loading-label", text: t("clean.residueBusy") }),
+    h(
+      "div",
+      { class: "sweep-bar", role: "progressbar", "aria-label": t("clean.residueBusy") },
+      h("span", { class: "sweep-bar-fill" }),
+    ),
+  );
+  if (d.sweepBusy === "safe" && d.sweep && !d.sweep.elevated) {
+    // The one window that will appear is the permission prompt, so say so here too
+    body.append(h("div", { class: "game-note", text: t("clean.residueAdmin") }));
+  }
+  block.append(body);
+  return block;
+}
+
 function cleanBlock(d: DebloatState): HTMLElement {
   const block = h("div", { class: "tweak-group" });
   const sizes = d.clean;
@@ -2715,7 +2740,12 @@ function buildDebloat(actions: ViewActions): ViewHost {
       }
 
       if (d.tab === "clean") {
-        scroll.append(cleanBlock(d), sweepBlock(d));
+        // While a sweep clears, the bar takes the list's place; the tabs stay on top and usable
+        if (d.sweepBusy === "safe" || d.sweepBusy === "selected") {
+          scroll.append(sweepLoadingBlock(d));
+        } else {
+          scroll.append(cleanBlock(d), sweepBlock(d));
+        }
         return;
       }
 
