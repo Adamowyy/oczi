@@ -191,6 +191,9 @@ export class BotEngine {
   lookX = 0;
   lookY = 0;
 
+  /** Idle motion (blink, mini wander, breathing) runs only while the island is being used */
+  animateIdle = true;
+
   lastTime = now();
   private t0 = now() - Math.random() * 5;
   private nextBlink = now() + 1.5 + Math.random() * 2;
@@ -446,8 +449,9 @@ export class BotEngine {
     return (
       this.tweens.size > 0 ||
       this.particles.length > 0 ||
+      this.badge?.kind === "dots" ||
+      this.waveUntil > now() ||
       this.cfg.bounces || this.cfg.scans || this.cfg.breathes || this.cfg.zz || this.cfg.sweat ||
-      this.isMini ||
       Math.abs(this.tgYaw - this.yaw) > 0.002 ||
       Math.abs(this.tgPitch - this.pitch) > 0.002 ||
       Math.abs(this.tgTilt - this.tilt) > 0.002 ||
@@ -508,7 +512,7 @@ export class BotEngine {
     if (this.state === "dizzy") { ty = Math.sin(t * 9) * 0.25; }
 
     // mini bots wander instead of following the mouse
-    if (this.isMini && !this.cfg.look && !this.cfg.scans && this.state !== "sleeping" && this.state !== "dizzy") {
+    if (this.animateIdle && this.isMini && !this.cfg.look && !this.cfg.scans && this.state !== "sleeping" && this.state !== "dizzy") {
       if (n > this.miniLookNextTime) {
         this.miniLookTarget = {
           x: -0.88 + Math.random() * 1.76,
@@ -537,7 +541,7 @@ export class BotEngine {
       const amp = this.isMini ? 0.07 : 0.035;
       this.tgSy = 1 + Math.sin(t * 1.8) * amp;
       this.tgSx = 1 - Math.sin(t * 1.8) * amp * 0.57;
-    } else if (this.isMini) {
+    } else if (this.isMini && this.animateIdle) {
       this.tgSy = 1 + Math.sin(t * 2.2) * 0.04;
       this.tgSx = 1 - Math.sin(t * 2.2) * 0.02;
     } else {
@@ -545,7 +549,7 @@ export class BotEngine {
       this.tgSx = 1;
     }
 
-    if (this.isMini && n > this.miniNextBehavior) this.doMiniBehaviorLoop();
+    if (this.animateIdle && this.isMini && n > this.miniNextBehavior) this.doMiniBehaviorLoop();
 
     const kLook = 1 - Math.pow(0.0025, dt);
     if (!this.locks.has("yaw")) this.yaw += (this.tgYaw - this.yaw) * kLook;
@@ -557,7 +561,7 @@ export class BotEngine {
 
     this.col = mix3(this.col, this.colT, 1 - Math.pow(0.002, dt));
 
-    if (n > this.nextBlink) {
+    if (this.animateIdle && n > this.nextBlink) {
       if (this.state !== "sleeping" && this.state !== "dizzy") {
         this.blink();
         if (Math.random() < 0.22) setTimeout(() => this.blink(), 230);

@@ -63,25 +63,23 @@ pub fn emit_update(app: &AppHandle, id: &'static str, data: Value, event: Option
 
 /// Spawns every poller with the macOS delays and intervals.
 pub fn start(app: AppHandle) {
-    spawn(app.clone(), "integration_n8n", 3, 15, poll_n8n);
-    spawn(app.clone(), "integration_vercel", 5, 30, poll_vercel);
-    spawn(app.clone(), "integration_stripe", 6, 30, poll_stripe);
-    spawn(app.clone(), "integration_resend", 6, 60, poll_resend);
-    spawn(app.clone(), "integration_github", 7, 300, poll_github);
-    spawn(app.clone(), "integration_calcom", 8, 300, poll_calcom);
-    spawn(app.clone(), "integration_notion", 9, 300, poll_notion);
+    spawn(app.clone(), "integration_n8n", 3, 15, true, poll_n8n);
+    spawn(app.clone(), "integration_vercel", 5, 30, true, poll_vercel);
+    spawn(app.clone(), "integration_stripe", 6, 30, true, poll_stripe);
+    spawn(app.clone(), "integration_resend", 6, 60, false, poll_resend);
+    spawn(app.clone(), "integration_github", 7, 300, false, poll_github);
+    spawn(app.clone(), "integration_calcom", 8, 300, false, poll_calcom);
+    spawn(app.clone(), "integration_notion", 9, 300, false, poll_notion);
     // Local agent sessions, no network: cheap enough to keep fresh every few seconds
-    spawn(app.clone(), "integration_claude", 2, 5, crate::agents::poll);
-    spawn(app.clone(), "integration_hermes", 2, 5, crate::agents::poll);
+    spawn(app.clone(), "integration_claude", 2, 5, true, crate::agents::poll);
+    spawn(app.clone(), "integration_hermes", 2, 5, true, crate::agents::poll);
     // The machine poller walks every process, so it runs on its own cadence.
     spawn_pc(app);
 }
 
-/// Five seconds is what the PC card wants while it is on screen. A folded island nobody is
-/// looking at is served a sample every half minute instead: the numbers are the same, and
-/// the process walk in between never happens.
+/// Five seconds is what the PC card wants while it is on screen; a folded island gets no
+/// sample at all until it wakes.
 const PC_EVERY_SECS: u64 = 5;
-const PC_ASLEEP_SECS: u64 = 30;
 
 /// True while the island is folded away with nothing near it (`set_asleep` on the page).
 fn island_asleep(app: &AppHandle) -> bool {
@@ -93,20 +91,22 @@ fn island_asleep(app: &AppHandle) -> bool {
 fn spawn_pc(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(4)).await;
-        let mut ticker = tokio::time::interval(Duration::from_secs(PC_EVERY_SECS));
-        let mut waited: u64 = 0;
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        let mut waited = PC_EVERY_SECS;
+        let mut skipped = false;
         loop {
             ticker.tick().await;
-            // No sample while paused; the first one after a wake is immediate.
-            if PAUSED.load(Ordering::Relaxed) || !enabled(&app, "integration_pc") {
-                waited = 0;
+            if PAUSED.load(Ordering::Relaxed) || !enabled(&app, "integration_pc") || island_asleep(&app) {
+                skipped = true;
                 continue;
             }
-            if island_asleep(&app) {
-                waited += PC_EVERY_SECS;
-                if waited < PC_ASLEEP_SECS {
-                    continue;
-                }
+            if skipped {
+                skipped = false;
+                waited = PC_EVERY_SECS;
+            }
+            waited += 1;
+            if waited < PC_EVERY_SECS {
+                continue;
             }
             waited = 0;
             poll_pc(app.clone()).await;
@@ -124,21 +124,43 @@ fn enabled(app: &AppHandle, id: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn spawn<F, Fut>(app: AppHandle, id: &'static str, delay_secs: u64, every_secs: u64, poll: F)
-where
+/// `notifies` pollers can raise a notification, so they keep running while the island is
+/// folded; the others only feed a card and sleep until it is visible again.
+fn spawn<F, Fut>(
+    app: AppHandle,
+    id: &'static str,
+    delay_secs: u64,
+    every_secs: u64,
+    notifies: bool,
+    poll: F,
+) where
     F: Fn(AppHandle) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(delay_secs)).await;
-        let mut ticker = tokio::time::interval(Duration::from_secs(every_secs));
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        let mut waited = every_secs;
+        let mut skipped = false;
         loop {
             ticker.tick().await;
-            // Ticker keeps its cadence; a disabled integration or a paused app
-            // must make no network calls at all.
-            if PAUSED.load(Ordering::Relaxed) || !enabled(&app, id) {
+            // A disabled integration or a paused app makes no network calls at all.
+            let idle = PAUSED.load(Ordering::Relaxed)
+                || !enabled(&app, id)
+                || (!notifies && island_asleep(&app));
+            if idle {
+                skipped = true;
                 continue;
             }
+            if skipped {
+                skipped = false;
+                waited = every_secs;
+            }
+            waited += 1;
+            if waited < every_secs {
+                continue;
+            }
+            waited = 0;
             poll(app.clone()).await;
         }
     });

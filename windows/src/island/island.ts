@@ -12,7 +12,7 @@ import { Sound } from "../core/sound";
 import { State, routineView, ROUTINE_VIEWS } from "../core/state";
 import { BotEngine, hexToRGB } from "../bot/engine";
 import { Greeting, GREETING_END } from "../bot/greeting";
-import { createMiniBot, miniBotCount, pruneMiniBots, syncMiniBotStates, tickMiniBots } from "../bot/minibots";
+import { createMiniBot, miniBotCount, miniBotsBusy, pruneMiniBots, syncMiniBotStates, tickMiniBots } from "../bot/minibots";
 import { UploadCanvas } from "../upload/canvas";
 import { USC, UploadSeq } from "../upload/sequence";
 import { buildHeader, buildViews, REMINDER_FULLSCREEN_HOLD_MS, type ViewActions, type ViewHost } from "../views/views";
@@ -127,6 +127,8 @@ export class Island {
   private botHovering = false;
   /** True once the character was drawn this frame */
   private botShown = false;
+  /** At least one redraw of the character is owed before the loop may rest again */
+  private botDirty = true;
   /** Cursor is on the island, so full frame rate */
   private hovered = false;
   /** Timer that holds a resting island at RESTING_FPS */
@@ -167,6 +169,7 @@ export class Island {
     };
     State.subscribe(() => {
       this.dirty = true;
+      this.botDirty = true;
       // A park must not be woken by every integration sample, only by a real change
       if (this.running) return;
       if (this.parked && this.paintSignature() === this.paintKey) return;
@@ -1231,6 +1234,7 @@ export class Island {
 
   ensureRunning() {
     if (this.running) return;
+    this.botDirty = true;
     // A real wake: the minute of stillness starts over
     this.parked = false;
     this.stillSince = null;
@@ -1265,6 +1269,13 @@ export class Island {
     this.botSize.step(dt);
 
     const greetingActive = this.greetingViewUp() && this.greetingStarted;
+    const settling =
+      this.width.animating || this.height.animating || this.radius.animating;
+    const hasMascots = this.botShown || miniBotCount() > 0;
+    // Idle motion only while someone is pointing at the island; otherwise the drawing rests
+    const animateIdle = hasMascots && (this.hovered || this.botHovering);
+    this.engine.animateIdle = animateIdle;
+
     if (greetingActive) {
       const gctx = this.greetingCanvas.getContext("2d");
       if (gctx) {
@@ -1272,7 +1283,12 @@ export class Island {
         gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         this.greeting.draw(gctx);
       }
-    } else {
+    } else if (
+      this.botShown &&
+      (this.botDirty || animateIdle || this.engine.busy || settling ||
+        !this.botCx.settled || !this.botCy.settled || !this.botSize.settled)
+    ) {
+      this.botDirty = false;
       // Kept running under the drop canvas, so her place is right when it fades out
       this.drawBot(dt);
     }
@@ -1282,29 +1298,24 @@ export class Island {
     this.uploadCanvas.el.classList.toggle("on", uploadActive);
     this.viewsEl.classList.toggle("hidden-by-upload", uploadActive);
 
-    tickMiniBots(dt);
+    tickMiniBots(dt, animateIdle);
     this.views.get(State.view)?.tick?.(nowMs);
     if (UploadSeq.isActive) this.stepSequence();
     this.updateCountdown(nowMs);
 
-    // Nothing is drawn while hidden, and engine.busy is always true for a looping animation
-    const settling =
-      this.width.animating || this.height.animating || this.radius.animating;
-    // The character and the mini characters keep the loop alive
-    const alive =
-      this.botShown ||
-      miniBotCount() > 0 ||
-      greetingActive ||
-      this.engine.busy ||
-      UploadSeq.isActive;
     const busy = State.mode === "hidden"
       ? settling
       : settling ||
         !this.botCx.settled || !this.botCy.settled || !this.botSize.settled ||
-        alive;
+        greetingActive || uploadActive || UploadSeq.isActive ||
+        animateIdle ||
+        (this.botShown && this.engine.busy) ||
+        (miniBotCount() > 0 && miniBotsBusy());
 
     if (!busy) {
       this.running = false;
+      // A folded island ignores repeats of the same picture; a card on screen still redraws
+      this.parked = State.mode !== "expanded";
       Sound.idle();
       // The loop stops on purpose, ensureRunning starts it again on the next wake
       return -1;
