@@ -77,9 +77,8 @@ pub fn start(app: AppHandle) {
     spawn_pc(app);
 }
 
-/// Five seconds is what the PC card wants while it is on screen; a folded island gets no
-/// sample at all until it wakes.
-const PC_EVERY_SECS: u64 = 5;
+/// One second: the card only samples while the island is awake and open, so it can be live.
+const PC_EVERY_SECS: u64 = 1;
 
 /// True while the island is folded away with nothing near it (`set_asleep` on the page).
 fn island_asleep(app: &AppHandle) -> bool {
