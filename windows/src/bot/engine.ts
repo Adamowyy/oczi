@@ -269,6 +269,13 @@ export class BotEngine {
     this.anim("open", [[0.06, 70, Ease.inOut], [1, 130, Ease.out]]);
   }
 
+  /** A short look to one side, the whole resting motion of the character */
+  glance(dir: number) {
+    if (this.locks.has("yaw")) return;
+    const v = dir < 0 ? -0.42 : 0.42;
+    this.anim("yaw", [[v, 280, Ease.out], [v, 900, Ease.lin], [0, 340, Ease.inOut]]);
+  }
+
   squash() {
     this.anim("sy", [[0.78, 70, Ease.out], [1.1, 130, Ease.out], [1, 170, Ease.inOut]]);
     this.anim("sx", [[1.16, 70, Ease.out], [0.95, 130, Ease.out], [1, 170, Ease.inOut]]);
@@ -671,7 +678,6 @@ export class BotEngine {
 
     x.restore();
 
-    this.drawShards(x, R, cx, cy);
     if (this.badge && this.badgeS > 0.01 && this.morph < 0.25) {
       this.drawBadge(x, this.badge, R, cx, cy);
     }
@@ -977,23 +983,6 @@ export class BotEngine {
       x.strokeStyle = "rgba(0,0,0,0.08)";
       x.lineWidth = 1;
       x.stroke();
-      x.restore();
-    }
-  }
-
-  /** Oczi's shards orbiting the body */
-  private drawShards(x: CanvasRenderingContext2D, R: number, cx: number, cy: number) {
-    if (!this.skin.shards || this.isMini || R <= 14) return;
-    const t = now();
-    for (let i = 0; i < 3; i++) {
-      const a = t * (0.55 + i * 0.18) + (i * Math.PI * 2) / 3;
-      const orb = R * (1.34 + 0.05 * Math.sin(t * 1.3 + i));
-      x.save();
-      x.translate(cx + Math.cos(a) * orb, cy + Math.sin(a) * orb * 0.62);
-      x.rotate(a + this.tilt * 0.6);
-      x.fillStyle = i % 2 ? rgba(this.skin.accent) : "rgba(255,255,255,0.95)";
-      starPath(x, R * 0.15, R * 0.062);
-      x.fill();
       x.restore();
     }
   }

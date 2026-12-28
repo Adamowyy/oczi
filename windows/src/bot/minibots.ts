@@ -43,6 +43,7 @@ export function createMiniBot(task: AgentTask, bodySize: number): HTMLElement {
     engine.eyeOverrideUntil = Number.POSITIVE_INFINITY;
   }
 
+  engine.animateIdle = false;
   live.set(canvas, {
     canvas, engine, cssSize: engineSize, taskId: task.id,
     dirty: true, lastState: task.state, lastColor: task.color,
@@ -75,12 +76,11 @@ export function syncMiniBotStates(tasks: AgentTask[]) {
   }
 }
 
-export function tickMiniBots(dt: number, animateIdle: boolean) {
+export function tickMiniBots(dt: number) {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   for (const mb of live.values()) {
-    mb.engine.animateIdle = animateIdle;
-    // A settled mini with idle motion off keeps its last frame and costs no draw
-    if (!animateIdle && !mb.engine.busy && !mb.dirty) continue;
+    // A mini character is a still icon: only its own state change earns frames
+    if (!mb.engine.busy && !mb.dirty) continue;
     const ctx = mb.canvas.getContext("2d");
     if (!ctx) continue;
     mb.engine.update(dt);

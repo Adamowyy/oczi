@@ -4,7 +4,7 @@ import { Tracked, Spring, clamp } from "../core/anim";
 import { Bridge, IS_TAURI, onDragDrop } from "../core/bridge";
 import {
   EXPANDED_CORNER, EXPANDED_W, NOTCH_H, NOTCH_W, PANEL_H, PANEL_W,
-  ROUNDED_CORNER, VIEW_LAYOUTS, botGlowColor, botGlowOpacity, botPosition, chatPromptHeight,
+  ROUNDED_CORNER, VIEW_LAYOUTS, botPosition, chatPromptHeight,
   islandSize,
   type IslandMode, type IslandViewName,
 } from "../core/layout";
@@ -61,18 +61,12 @@ export class Island {
   private contentEl!: HTMLElement;
   private viewsEl!: HTMLElement;
   private botCanvas!: HTMLCanvasElement;
-  private botGlow!: HTMLElement;
-/** Last glow values written; the glow is blurred, so a no-change write is not free */
 /** False while the island is not drawn */
   private awake = true;
 /** True while the card is growing or shrinking */
   private settling = false;
 /** One run per waking: the settle it waits for can happen twice */
   private greetingStarted = false;
-  private glowColor = "";
-  private glowSize = -1;
-  private glowPos = { x: -1, y: -1 };
-  private glowOpacity = "";
 /** Rounded geometry last written */
   private geometryKey = "";
 /** Last canvas position written */
@@ -130,6 +124,8 @@ export class Island {
   private botShown = false;
   /** At least one redraw of the character is owed before the loop may rest again */
   private botDirty = true;
+  private ambientTimer: number | null = null;
+  private pcWatchReported: boolean | null = null;
   /** Everything about the character that can change how she is drawn */
   private botKeyValue = "";
   /** Cursor is on the island, so full frame rate */
@@ -245,7 +241,6 @@ export class Island {
     };
 
     this.wakeStrip = h("div", { id: "wake-strip" });
-    this.botGlow = h("div", { id: "bot-glow" });
     this.botCanvas = h("canvas", { id: "bot-canvas" });
     this.greetingCanvas = h("canvas", { id: "greeting-canvas" });
     this.miniGrid = h("div", { id: "mini-grid" });
@@ -288,7 +283,6 @@ export class Island {
       "div",
       { id: "island" },
       this.clipEl,
-      this.botGlow,
       this.botCanvas,
       this.miniGrid,
       this.countdown,
@@ -1152,6 +1146,7 @@ export class Island {
     this.wasInIsland = inIsland;
 
     // Bot hover to love
+    const wasBotHovering = this.botHovering;
     const overBot = State.mode === "expanded" && State.stateOverride == null && this.isBotHit(x, y);
     if (overBot && !this.botHovering) this.botHoverIn(x, y);
     if (!overBot && this.botHovering) this.cancelBotHover();
@@ -1164,10 +1159,8 @@ export class Island {
       }
     }
 
-    // Only arriving, leaving or a followed cursor is news, not a cursor out on the desktop;
-    // over an open card she stays still, so cursor moves there need no frame
-    const follows = State.mode === "expanded" ? this.botHovering : inIsland;
-    if (follows || entered || left || UploadSeq.isActive) {
+    // Only arriving, leaving or a hover that starts an emote is news; she no longer follows the cursor
+    if (entered || left || wasBotHovering !== this.botHovering || UploadSeq.isActive) {
       this.ensureRunning();
     }
   }
@@ -1197,6 +1190,7 @@ export class Island {
       if (performance.now() / 1000 - this.lastLoveTime < 6) return;
       this.lastLoveTime = performance.now() / 1000;
       this.engine.triggerEmote("love");
+      this.ensureRunning();
       Sound.play("love");
     }, 1900);
   }
@@ -1248,6 +1242,7 @@ export class Island {
 
   ensureRunning() {
     if (this.running) return;
+    this.clearAmbient();
     // A real wake: the minute of stillness starts over
     this.parked = false;
     this.stillSince = null;
@@ -1290,11 +1285,8 @@ export class Island {
     const greetingActive = this.greetingViewUp() && this.greetingStarted;
     const settling =
       this.width.animating || this.height.animating || this.radius.animating;
-    const hasMascots = this.botShown || miniBotCount() > 0;
-    // Idle motion only while the pointer is on her or on the folded bar; a card is just read
-    const interacting =
-      State.mode === "expanded" ? this.botHovering : this.hovered || this.botHovering;
-    const animateIdle = hasMascots && interacting;
+    // The avatar rests on a still frame; a look or a blink comes from the ambient timer
+    const animateIdle = this.botShown && this.botHovering;
     this.engine.animateIdle = animateIdle;
 
     if (greetingActive) {
@@ -1319,7 +1311,7 @@ export class Island {
     this.uploadCanvas.el.classList.toggle("on", uploadActive);
     this.viewsEl.classList.toggle("hidden-by-upload", uploadActive);
 
-    tickMiniBots(dt, animateIdle);
+    tickMiniBots(dt);
     this.views.get(State.view)?.tick?.(nowMs);
     if (UploadSeq.isActive) this.stepSequence();
     this.updateCountdown(nowMs);
@@ -1330,7 +1322,7 @@ export class Island {
       : settling ||
         !this.botCx.settled || !this.botCy.settled || !this.botSize.settled ||
         greetingActive || uploadActive || UploadSeq.isActive ||
-        animateIdle || countdownUp ||
+        countdownUp ||
         (State.mode === "expanded" && State.view === "reminder") ||
         (this.botShown && this.engine.busy) ||
         (miniBotCount() > 0 && miniBotsBusy());
@@ -1340,6 +1332,7 @@ export class Island {
       // A folded island ignores repeats of the same picture; a card on screen still redraws
       this.parked = State.mode !== "expanded";
       Sound.idle();
+      this.armAmbient();
       // The loop stops on purpose, ensureRunning starts it again on the next wake
       return -1;
     }
@@ -1442,9 +1435,8 @@ export class Island {
         const off = getComputedStyle(el).display === "none" ? "!" : "";
         return `${id}=${Math.round(r.width)}x${Math.round(r.height)}/${el.width}x${el.height}${off}`;
       };
-      const glow = `glow=${this.botGlow.style.display || "-"} ${this.botGlow.style.width || "-"} op=${this.botGlow.style.opacity || "-"}`;
       const dt = this.worstDt === Number.POSITIVE_INFINITY ? "-" : `${this.worstDt.toFixed(3)}s`;
-      return `${tag} mode=${State.mode} view=${State.view} asleep=${document.documentElement.classList.contains("asleep")} upload=${this.uploadActive} dt=${dt} ${canvas("bot-canvas")} ${canvas("greeting-canvas")} ${canvas("upload-canvas")} ${glow}`;
+      return `${tag} mode=${State.mode} view=${State.view} asleep=${document.documentElement.classList.contains("asleep")} upload=${this.uploadActive} dt=${dt} ${canvas("bot-canvas")} ${canvas("greeting-canvas")} ${canvas("upload-canvas")}`;
     };
     for (const delay of [120, 600]) {
       window.setTimeout(() => void Bridge.log(shot(`wake@${delay}`)), delay);
@@ -1460,10 +1452,6 @@ export class Island {
 
   /** The style cache must go after a sleep, the DOM still holds the last frame's sizes */
   private forgetLaidOutSizes() {
-    this.glowSize = -1;
-    this.glowPos = { x: -1, y: -1 };
-    this.glowColor = "";
-    this.glowOpacity = "";
     this.canvasPx = 0;
     this.botPos = { x: -1, y: -1 };
     this.geometryKey = "";
@@ -1677,41 +1665,6 @@ export class Island {
     this.botShown = visible;
     this.botCanvas.style.opacity = visible ? String(shown) : "0";
 
-    if (State.mode === "expanded" && State.view !== "uploading" && !greetingActive && !this.uploadActive && p.opacity > 0) {
-      // Only once the card arrived, the glow is 2.2x her and drawn outside the clip
-      if (this.width.animating || this.height.animating) {
-        this.botGlow.style.display = "none";
-        return;
-      }
-      const d = p.diameter;
-      const color = botGlowColor(State.effectiveState);
-      if (this.botGlow.style.display !== "block") this.botGlow.style.display = "block";
-      // Re-writing the same gradient re-rasterises the blurred square, the costliest op
-      if (this.glowColor !== color) {
-        this.glowColor = color;
-        this.botGlow.style.background = `radial-gradient(circle, ${color} 0%, transparent 62%)`;
-      }
-      const size = d * 2.2;
-      if (Math.abs(this.glowSize - size) > 0.5) {
-        this.glowSize = size;
-        this.botGlow.style.width = `${size}px`;
-        this.botGlow.style.height = `${size}px`;
-      }
-      const left = this.botCx.value - d * 1.1;
-      const top = this.botCy.value - d * 1.1;
-      if (Math.abs(this.glowPos.x - left) > 0.5 || Math.abs(this.glowPos.y - top) > 0.5) {
-        this.glowPos = { x: left, y: top };
-        this.botGlow.style.transform = `translate3d(${left}px, ${top}px, 0)`;
-      }
-      const opacity = String(botGlowOpacity(State.effectiveState));
-      if (this.glowOpacity !== opacity) {
-        this.glowOpacity = opacity;
-        this.botGlow.style.opacity = opacity;
-      }
-    } else if (this.botGlow.style.display !== "none") {
-      this.botGlow.style.display = "none";
-      this.glowColor = "";
-    }
   }
 
   private drawBot(dt: number) {
@@ -1745,8 +1698,6 @@ export class Island {
     const musicCard = State.view === "home" && State.mode === "expanded" && musicPlaying();
     this.engine.bodyColor = musicCard ? hexToRGB("#F472B6") : tinted && focus ? hexToRGB(focus.color) : null;
     this.engine.particleOverhang = BOT_OVERHANG;
-    this.engine.lookX = this.lookX();
-    this.engine.lookY = this.lookY();
     if (this.engine.morph > 0.3) {
       this.engine.slotHTarget = State.fileDragOver ? 0.2 : 0;
     } else {
@@ -1799,15 +1750,31 @@ export class Island {
     }, ms + 20);
   }
 
-  /** tanh of the distance to the bot */
-  private lookX(): number {
-    const rect = this.islandRect();
-    const botScreenX = rect.x + this.botCx.value;
-    return Math.tanh((State.mouse.x - botScreenX) / 260);
+  /** Wakes the loop when the resting avatar blinks or glances at something */
+  private armAmbient() {
+    this.clearAmbient();
+    if (!this.botShown || State.mode !== "expanded") return;
+    this.ambientTimer = window.setTimeout(() => {
+      this.ambientTimer = null;
+      if (this.running || !this.botShown || State.mode !== "expanded") return;
+      if (document.documentElement.classList.contains("asleep")) return;
+      if (Math.random() < 0.45) this.engine.blink();
+      else this.engine.glance(Math.random() < 0.5 ? -1 : 1);
+      this.ensureRunning();
+    }, 3200 + Math.random() * 4200);
   }
 
-  private lookY(): number {
-    return -Math.tanh((State.mouse.y - this.botCy.value) / 200);
+  private clearAmbient() {
+    if (this.ambientTimer != null) window.clearTimeout(this.ambientTimer);
+    this.ambientTimer = null;
+  }
+
+  /** The machine card samples only while its own card is on screen */
+  private syncPcWatch() {
+    const on = State.mode === "expanded" && State.view === "pc";
+    if (this.pcWatchReported === on) return;
+    this.pcWatchReported = on;
+    void Bridge.setPcWatch(on);
   }
 
   private updateCountdown(nowMs: number) {
@@ -1885,6 +1852,7 @@ export class Island {
 
     syncMiniBotStates(State.tasks);
     this.engine.setState(State.effectiveState);
+    this.syncPcWatch();
   }
 
   /** Settings coming from Rust at boot */

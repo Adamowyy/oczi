@@ -211,6 +211,12 @@ fn set_asleep(shared: State<Shared>, asleep: bool) {
     shared.gate.asleep.store(asleep, Ordering::Relaxed);
 }
 
+/// The PC card is on screen; nothing samples the machine while it is closed
+#[tauri::command]
+fn set_pc_watch(on: bool) {
+    integrations::set_pc_watch(on);
+}
+
 /// The page pushes the island shape, Rust decides click-through from it
 #[tauri::command]
 fn set_island_rect(shared: State<Shared>, x: f64, y: f64, width: f64, height: f64) {
@@ -1722,6 +1728,7 @@ pub fn run() {
             set_intervals,
             set_collapsed,
             set_asleep,
+            set_pc_watch,
             island_fullscreen,
             set_island_rect,
             set_accept_drops,

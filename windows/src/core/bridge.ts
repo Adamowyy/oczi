@@ -310,6 +310,9 @@ export const Bridge = {
   /** Folded with nothing near it; slows card-only pollers, never a click or chord */
   setAsleep: (asleep: boolean) => call<void>("set_asleep", { asleep }),
 
+  /** The PC card is on screen, its sampler is the only one that runs this often */
+  setPcWatch: (on: boolean) => call<void>("set_pc_watch", { on }),
+
   /** Whether a fullscreen app owns the island display, asked at boot */
   islandFullscreen: () => call<boolean>("island_fullscreen"),
 

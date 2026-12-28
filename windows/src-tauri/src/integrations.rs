@@ -77,8 +77,15 @@ pub fn start(app: AppHandle) {
     spawn_pc(app);
 }
 
-/// One second: the card only samples while the island is awake and open, so it can be live.
+/// One second: the card only samples while its own card is on screen, so it can be live.
 const PC_EVERY_SECS: u64 = 1;
+
+/// Raised by the page while the PC view is open
+static PC_WATCH: AtomicBool = AtomicBool::new(false);
+
+pub fn set_pc_watch(on: bool) {
+    PC_WATCH.store(on, Ordering::Relaxed);
+}
 
 /// True while the island is folded away with nothing near it (`set_asleep` on the page).
 fn island_asleep(app: &AppHandle) -> bool {
@@ -95,7 +102,11 @@ fn spawn_pc(app: AppHandle) {
         let mut skipped = false;
         loop {
             ticker.tick().await;
-            if PAUSED.load(Ordering::Relaxed) || !enabled(&app, "integration_pc") || island_asleep(&app) {
+            if PAUSED.load(Ordering::Relaxed)
+                || !enabled(&app, "integration_pc")
+                || island_asleep(&app)
+                || !PC_WATCH.load(Ordering::Relaxed)
+            {
                 skipped = true;
                 continue;
             }
