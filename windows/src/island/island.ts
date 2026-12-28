@@ -121,6 +121,7 @@ export class Island {
   /** Last shape handed to Rust for the click-through test */
   private pushedRect = { x: -1, y: -1, w: -1, h: -1 };
   private homeCollapseAt: number | null = null;
+  private countdownWake: number | null = null;
   private windowSize = "";
 
   // Bot hover to love
@@ -129,6 +130,8 @@ export class Island {
   private botShown = false;
   /** At least one redraw of the character is owed before the loop may rest again */
   private botDirty = true;
+  /** Everything about the character that can change how she is drawn */
+  private botKeyValue = "";
   /** Cursor is on the island, so full frame rate */
   private hovered = false;
   /** Timer that holds a resting island at RESTING_FPS */
@@ -169,7 +172,6 @@ export class Island {
     };
     State.subscribe(() => {
       this.dirty = true;
-      this.botDirty = true;
       // A park must not be woken by every integration sample, only by a real change
       if (this.running) return;
       if (this.parked && this.paintSignature() === this.paintKey) return;
@@ -486,6 +488,7 @@ export class Island {
     else this.animateGeometry(false);
     State.lastActivity = performance.now();
     this.homeCollapseAt = null;
+    this.armCountdownWake();
     State.notify();
   }
 
@@ -657,7 +660,9 @@ export class Island {
       this.homeCollapseAt = away
         ? performance.now() + State.settings.autoCloseInterval * 1000
         : null;
+      this.armCountdownWake();
       if (this.fsm.state === "home" && away) this.fsm.mouseLeft();
+      State.notify();
     }, seconds * 1000);
   }
 
@@ -833,9 +838,11 @@ export class Island {
       this.fsm.pinned = false;
       if (this.hovered) {
         this.homeCollapseAt = null;
+        this.armCountdownWake();
       } else {
         this.homeCollapseAt = performance.now() + State.settings.autoCloseInterval * 1000;
         this.fsm.mouseLeft();
+        this.armCountdownWake();
       }
     }
   }
@@ -1126,16 +1133,20 @@ export class Island {
 
     const wasHovered = this.hovered;
     this.hovered = inIsland;
+    const entered = inIsland && !this.wasInIsland;
+    const left = !inIsland && this.wasInIsland;
     if (wasHovered !== this.hovered) this.syncAsleep();
-    if (inIsland && !this.wasInIsland) {
+    if (entered) {
       if (this.fsm.state === "greeting") this.greeting.hover();
       this.fsm.mouseEntered();
       this.homeCollapseAt = null;
+      this.armCountdownWake();
     }
-    if (!inIsland && this.wasInIsland) {
+    if (left) {
       this.fsm.mouseLeft();
       if (this.fsm.state === "home" && !State.isPinned) {
         this.homeCollapseAt = performance.now() + State.settings.autoCloseInterval * 1000;
+        this.armCountdownWake();
       }
     }
     this.wasInIsland = inIsland;
@@ -1153,8 +1164,10 @@ export class Island {
       }
     }
 
-    // Only arriving, leaving or a followed cursor is news, not a cursor out on the desktop
-    if (this.hovered || wasHovered || this.botHovering || UploadSeq.isActive) {
+    // Only arriving, leaving or a followed cursor is news, not a cursor out on the desktop;
+    // over an open card she stays still, so cursor moves there need no frame
+    const follows = State.mode === "expanded" ? this.botHovering : inIsland;
+    if (follows || entered || left || UploadSeq.isActive) {
       this.ensureRunning();
     }
   }
@@ -1206,6 +1219,7 @@ export class Island {
       this.confusedRecovery = null;
       State.stateOverride = null;
       this.engine.setState(State.effectiveState);
+      this.ensureRunning();
       if (State.view === "confused") {
         const fallback = State.defaultView();
         this.setView(this.prevViewBeforeConfused === "confused" ? fallback : this.prevViewBeforeConfused);
@@ -1234,7 +1248,6 @@ export class Island {
 
   ensureRunning() {
     if (this.running) return;
-    this.botDirty = true;
     // A real wake: the minute of stillness starts over
     this.parked = false;
     this.stillSince = null;
@@ -1263,6 +1276,12 @@ export class Island {
       this.paintKey = this.paintSignature();
     }
 
+    const key = this.botKey();
+    if (key !== this.botKeyValue) {
+      this.botKeyValue = key;
+      this.botDirty = true;
+    }
+
     this.updateBotTargets();
     this.botCx.step(dt);
     this.botCy.step(dt);
@@ -1272,8 +1291,10 @@ export class Island {
     const settling =
       this.width.animating || this.height.animating || this.radius.animating;
     const hasMascots = this.botShown || miniBotCount() > 0;
-    // Idle motion only while someone is pointing at the island; otherwise the drawing rests
-    const animateIdle = hasMascots && (this.hovered || this.botHovering);
+    // Idle motion only while the pointer is on her or on the folded bar; a card is just read
+    const interacting =
+      State.mode === "expanded" ? this.botHovering : this.hovered || this.botHovering;
+    const animateIdle = hasMascots && interacting;
     this.engine.animateIdle = animateIdle;
 
     if (greetingActive) {
@@ -1303,12 +1324,14 @@ export class Island {
     if (UploadSeq.isActive) this.stepSequence();
     this.updateCountdown(nowMs);
 
+    const countdownUp = this.countdownRunning(nowMs);
     const busy = State.mode === "hidden"
       ? settling
       : settling ||
         !this.botCx.settled || !this.botCy.settled || !this.botSize.settled ||
         greetingActive || uploadActive || UploadSeq.isActive ||
-        animateIdle ||
+        animateIdle || countdownUp ||
+        (State.mode === "expanded" && State.view === "reminder") ||
         (this.botShown && this.engine.busy) ||
         (miniBotCount() > 0 && miniBotsBusy());
 
@@ -1347,8 +1370,10 @@ export class Island {
     }
 
 
-    // 0 is full speed; an open card gets its own rate, the bar is a 184 px drawing
-    return !still ? 0 : State.mode === "expanded" ? OPEN_FPS : RESTING_FPS;
+    // Full speed only for geometry and the drop, the rest keeps a fixed 30 fps ceiling
+    const fullRate = settling || greetingActive || uploadActive || UploadSeq.isActive;
+    if (fullRate) return 0;
+    return still ? (State.mode === "expanded" ? OPEN_FPS : RESTING_FPS) : OPEN_FPS;
   };
 
   /** One frame, and the next one scheduled whatever happened inside it */
@@ -1735,6 +1760,43 @@ export class Island {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, hCss);
     this.engine.draw(ctx, w, hCss);
+  }
+
+  /** The character and the cards around her, without the data samples that only feed a view */
+  private botKey(): string {
+    const focus = State.focusTask;
+    const music = State.view === "home" && State.mode === "expanded" && musicPlaying();
+    return [
+      State.mode,
+      State.view,
+      State.effectiveState,
+      State.stateOverride ?? "",
+      focus ? `${focus.id}:${focus.state}:${focus.color ?? ""}:${focus.isIntegration ? 1 : 0}` : "",
+      music ? "music" : "",
+      State.fileDragOver ? "drag" : "",
+    ].join("|");
+  }
+
+  /** The home card closes on a clock, the bar under the header has to move with it */
+  private countdownRunning(nowMs: number): boolean {
+    if (State.mode !== "expanded" || State.isPinned || this.homeCollapseAt == null) return false;
+    const windowS = Math.min(10, State.settings.autoCloseInterval * 0.6);
+    return (this.homeCollapseAt - nowMs) / 1000 < windowS;
+  }
+
+  /** Wakes the loop when the closing bar comes into view, it is the only moving part left */
+  private armCountdownWake() {
+    if (this.countdownWake != null) window.clearTimeout(this.countdownWake);
+    this.countdownWake = null;
+    const at = this.homeCollapseAt;
+    if (at == null) return;
+    const windowS = Math.min(10, State.settings.autoCloseInterval * 0.6);
+    const ms = Math.max(0, at - performance.now() - windowS * 1000);
+    this.countdownWake = window.setTimeout(() => {
+      this.countdownWake = null;
+      if (State.view === "prompt" || State.view === "mixer" || State.view === "feedback") return;
+      this.ensureRunning();
+    }, ms + 20);
   }
 
   /** tanh of the distance to the bot */
