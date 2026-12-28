@@ -124,6 +124,7 @@ export class Island {
   private botShown = false;
   /** At least one redraw of the character is owed before the loop may rest again */
   private botDirty = true;
+  private ambientTimer: number | null = null;
   private pcWatchReported: boolean | null = null;
   /** Everything about the character that can change how she is drawn */
   private botKeyValue = "";
@@ -1181,6 +1182,32 @@ export class Island {
     this.scheduleLove();
   }
 
+  /** The only motion while she rests: a rare blink or a glance to one side */
+  private armAmbient() {
+    this.clearAmbient();
+    const canRest =
+      State.mode === "expanded" &&
+      this.botShown &&
+      !this.botHovering &&
+      State.stateOverride == null &&
+      this.fsm.state !== "greeting" &&
+      !UploadSeq.isActive;
+    if (!canRest) return;
+    const wait = 4800 + Math.random() * 5000;
+    this.ambientTimer = window.setTimeout(() => {
+      this.ambientTimer = null;
+      if (State.mode !== "expanded" || this.botHovering || State.stateOverride != null) return;
+      if (Math.random() < 0.4) this.engine.blink();
+      else this.engine.glance(Math.random() < 0.5 ? -1 : 1);
+      this.ensureRunning();
+    }, wait);
+  }
+
+  private clearAmbient() {
+    if (this.ambientTimer != null) window.clearTimeout(this.ambientTimer);
+    this.ambientTimer = null;
+  }
+
   private scheduleLove() {
     if (this.botHoverTimer != null) window.clearTimeout(this.botHoverTimer);
     this.botHoverTimer = window.setTimeout(() => {
@@ -1241,6 +1268,7 @@ export class Island {
 
   ensureRunning() {
     if (this.running) return;
+    this.clearAmbient();
     // A real wake: the minute of stillness starts over
     this.parked = false;
     this.stillSince = null;
@@ -1296,7 +1324,7 @@ export class Island {
       }
     } else if (
       this.botShown &&
-      (this.botDirty || animateIdle || this.engine.busy || settling ||
+      (this.botDirty || animateIdle || this.engine.busy || this.engine.eyesStale || settling ||
         !this.botCx.settled || !this.botCy.settled || !this.botSize.settled)
     ) {
       this.botDirty = false;
@@ -1330,6 +1358,7 @@ export class Island {
       // A folded island ignores repeats of the same picture; a card on screen still redraws
       this.parked = State.mode !== "expanded";
       Sound.idle();
+      this.armAmbient();
       // The loop stops on purpose, ensureRunning starts it again on the next wake
       return -1;
     }

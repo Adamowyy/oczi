@@ -375,6 +375,13 @@ export class BotEngine {
     this.miniNextBehavior = now() + 0.8 + Math.random() * 1.7;
   }
 
+  /** A short look to one side, the occasional glance while she rests */
+  glance(dir: number) {
+    if (this.locks.has("yaw")) return;
+    const v = dir < 0 ? -0.42 : 0.42;
+    this.anim("yaw", [[v, 300, Ease.out], [v, 620, Ease.lin], [0, 360, Ease.inOut]]);
+  }
+
   triggerEmote(emote: BotEmoteName, duration = 1.8) {
     const t = now();
     this.eyeOverride = EMOTE_EYE[emote];
@@ -483,6 +490,7 @@ export class BotEngine {
       Math.abs(this.tgSy - this.sy) > 0.002 ||
       Math.abs(this.tgSx - this.sx) > 0.002 ||
       Math.abs(this.tgEs - this.es) > 0.002 ||
+      (this.eyeOverride !== this.permanentEye && now() < this.eyeOverrideUntil) ||
       this.slotH > 0.001 || Math.abs(this.slotHVel) > 0.001 ||
       Math.abs(this.col[0] - this.colT[0]) > 0.003 ||
       Math.abs(this.col[1] - this.colT[1]) > 0.003 ||
@@ -490,6 +498,11 @@ export class BotEngine {
     );
   }
 
+
+  /** An eye override has expired but no frame has cleared it yet */
+  get eyesStale(): boolean {
+    return this.eyeOverride !== this.permanentEye && now() >= this.eyeOverrideUntil;
+  }
 
   anim(prop: PropKey, keys: TweenKey[], onComplete?: () => void) {
     this.tweens.set(prop, {
