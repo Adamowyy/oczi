@@ -4,7 +4,7 @@
 
 **Oczi, a tiny crystal that lives at the top of your screen.**
 
-Chat with DeepSeek, Gemini or Claude (Gemini's key is free), drop a file, snap part of the screen, send an app's sound to another speaker, or have her check something on a schedule. All without leaving what you are doing.
+Chat with DeepSeek, Gemini or Claude, drop a file, snap part of the screen, mix any app's sound, or have her check something for you. Without leaving what you are doing.
 
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black)
