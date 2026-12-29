@@ -157,14 +157,6 @@ fn tool_names(web: bool, terminal: bool, native: bool) -> Vec<&'static str> {
     if web && !native {
         names.extend(["web_search", "fetch_url"]);
     }
-    // The list parse_steps validates a check against, offered whenever search is on
-    if web {
-        for tool in crate::routines::CHECK_TOOLS {
-            if !names.contains(&tool) {
-                names.push(tool);
-            }
-        }
-    }
     if terminal {
         names.extend([
             "run_terminal",
