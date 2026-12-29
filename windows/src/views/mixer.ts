@@ -168,6 +168,17 @@ export function buildMixer(actions: ViewActions): ViewHost {
     return pop;
   }
 
+  async function makeDefault(device: MixerDevice) {
+    try {
+      await Bridge.mixerSetDefault(device.id);
+      lastAt = 0;
+      flash(t("mx.defaultSet", device.name));
+    } catch (err) {
+      flash(t("mx.defaultFailed", String(err).replace(/^Error:\s*/, "")));
+    }
+    await refresh();
+  }
+
   function deviceCard(device: MixerDevice): HTMLElement {
     const open = volOpen === device.id;
     const speaker = h(
@@ -186,6 +197,21 @@ export function buildMixer(actions: ViewActions): ViewHost {
       volOpen = open ? null : device.id;
       paint();
     });
+    const star = device.isDefault
+      ? null
+      : h(
+          "button",
+          { class: "mx-dev-star", title: t("mx.setDefault"), "aria-label": t("mx.setDefault") },
+          svg(ICONS.star, 13),
+        );
+    if (star) {
+      star.addEventListener("pointerdown", (e) => e.stopPropagation());
+      star.addEventListener("click", (e) => {
+        e.stopPropagation();
+        actions.blip();
+        void makeDefault(device);
+      });
+    }
     const card = h(
       "div",
       {
@@ -196,7 +222,7 @@ export function buildMixer(actions: ViewActions): ViewHost {
       },
       speaker,
       h("span", { class: "mx-dev-name", text: device.name }),
-      device.isDefault ? h("span", { class: "mx-dev-tag", text: t("mx.default") }) : null,
+      device.isDefault ? h("span", { class: "mx-dev-tag", text: t("mx.default") }) : star,
       h("span", { class: "mx-dev-drop", text: t("mx.dropHere") }),
     );
     if (open) card.append(volumePopover(device));

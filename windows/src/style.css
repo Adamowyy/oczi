@@ -5130,6 +5130,27 @@ body.tile-dragging * {
   color: var(--ink);
 }
 
+.mx-dev-star {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dim-2);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.mx-dev-star:hover {
+  color: var(--amber, #E4A11B);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
 .mx-dev-tag {
   flex: 0 0 auto;
   font: 500 9.5px var(--font);

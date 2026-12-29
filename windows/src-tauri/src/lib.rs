@@ -1407,6 +1407,14 @@ async fn mixer_device_volume(id: String, percent: f64) {
     let _ = tauri::async_runtime::spawn_blocking(move || mixer::set_device_volume(id, percent as f32)).await;
 }
 
+/// Makes an output the one Windows plays to by default
+#[tauri::command]
+async fn mixer_set_default(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || mixer::set_default_device(id))
+        .await
+        .unwrap_or_else(|_| Err("mixer thread failed".to_string()))
+}
+
 /// Remembers the outputs' order the user dragged; the default stays first
 #[tauri::command]
 fn mixer_set_order(ids: Vec<String>) -> Result<(), String> {
@@ -1507,6 +1515,15 @@ pub fn run() {
         let device = if target == "default" { String::new() } else { target };
         match mixer::route(pid, device) {
             Ok(()) => println!("routed"),
+            Err(err) => println!("failed: {err}"),
+        }
+        return;
+    }
+
+    // Picks the system default output, so the default half is provable without a window
+    if let Some(id) = flag_value("--mixer-default") {
+        match mixer::set_default_device(id.trim().to_string()) {
+            Ok(()) => println!("default set"),
             Err(err) => println!("failed: {err}"),
         }
         return;
@@ -1823,6 +1840,7 @@ pub fn run() {
             mixer_volume,
             mixer_mute,
             mixer_device_volume,
+            mixer_set_default,
             mixer_set_order,
             report_cooldown,
             report_send,

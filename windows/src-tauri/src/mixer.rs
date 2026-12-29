@@ -111,6 +111,53 @@ fn policy_get(pid: u32) -> String {
     unpack_device_id(&owned.to_string_lossy())
 }
 
+// ── the system default output ─────────────────────────────────────────────────
+
+/// Which output Windows sends new sound to is the same undocumented corner: the
+/// CPolicyConfigClient class the sound settings app uses. Its vtable puts
+/// SetDefaultEndpoint at index 13; the ten getters and setters before it (mix format,
+/// device format, processing period, share mode, property value) are never called.
+const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+#[repr(C)]
+pub struct PolicyConfigVtable {
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    stubs: [unsafe extern "system" fn(*mut c_void) -> HRESULT; 10],
+    set_default_endpoint: unsafe extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT,
+    set_endpoint_visibility: unsafe extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT,
+}
+
+windows_core::define_interface!(IPolicyConfig, PolicyConfigVtable, 0xf8679f50_850a_41cf_9c72_430f290290c8);
+
+/// Makes `id` the output Windows plays to by default, for every role — the same click as
+/// "Use as default" in the sound settings. The id is the short WASAPI form: the policy
+/// interface refuses the packed `\\?\SWD#MMDEVAPI#…` path per-app routing takes
+pub fn set_default_device(id: String) -> Result<(), String> {
+    com_up();
+    let short = HSTRING::from(id.trim());
+    let config: IPolicyConfig = unsafe { CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL) }
+        .map_err(|err| err.message())?;
+    let raw = windows_core::Interface::as_raw(&config);
+    let table = unsafe { &**(raw as *const *const PolicyConfigVtable) };
+    let mut ok = false;
+    for role in [eConsole.0, eMultimedia.0, 2] {
+        let hr = unsafe { (table.set_default_endpoint)(raw, PCWSTR(short.as_ptr()), role) };
+        if hr.0 < 0 {
+            log::line(format!("mixer: default {id} role {role} failed 0x{:08X}", hr.0));
+        } else {
+            ok = true;
+        }
+    }
+    if ok {
+        log::line(format!("mixer: default output -> {id}"));
+        Ok(())
+    } else {
+        Err("windows refused the change".to_string())
+    }
+}
+
 // ── pure helpers ──────────────────────────────────────────────────────────────
 
 /// The policy speaks in full device interface paths; WASAPI hands out the short id
@@ -442,6 +489,11 @@ fn host_pid(pid: u32, table: &HashMap<u32, ProcInfo>) -> u32 {
     cur
 }
 
+/// Whether `pid` is a live process in the snapshot; a session whose owner is gone is a leftover
+fn owner_alive(pid: u32, table: &HashMap<u32, ProcInfo>) -> bool {
+    pid != 0 && table.contains_key(&pid)
+}
+
 /// Every live process that plays for the same program as `pid`: the same executable, or
 /// a WebView2 helper sitting under the same host
 fn app_pids(pid: u32, table: &HashMap<u32, ProcInfo>) -> Vec<u32> {
@@ -591,6 +643,12 @@ pub fn snapshot() -> MixerSnapshot {
     let mut acc: HashMap<String, Acc> = HashMap::new();
     for (device_id, session) in &sessions {
         let host = host_pid(session.pid, &table);
+        // A process that exited (or was killed) can leave an idle session on its last
+        // output, still reporting its old pid. There is no name or icon to show for it,
+        // so the row reads as that output's own name with a "?" avatar — skip it.
+        if !owner_alive(host, &table) {
+            continue;
+        }
         // Oczi's own sounds (the blips) are not an app the user moves around
         if host == own || table.get(&host).map(|p| p.name.eq_ignore_ascii_case("oczi.exe")).unwrap_or(false) {
             continue;
@@ -876,6 +934,15 @@ mod tests {
         let headset = DeviceSnap { id: "{headset}".into(), name: "Headphones".into(), is_default: false, volume: 100 };
         assert_eq!(drop_target(&default), "");
         assert_eq!(drop_target(&headset), "{headset}");
+    }
+
+    #[test]
+    fn a_session_whose_process_is_gone_is_not_a_row() {
+        let mut table = std::collections::HashMap::new();
+        table.insert(1240u32, super::ProcInfo { name: "steam.exe".into(), parent: 4 });
+        assert!(super::owner_alive(1240, &table));
+        assert!(!super::owner_alive(9999, &table));
+        assert!(!super::owner_alive(0, &table));
     }
 
     #[test]

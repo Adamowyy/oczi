@@ -276,6 +276,9 @@ export const Bridge = {
   mixerDeviceVolume: (id: string, percent: number) =>
     call<void>("mixer_device_volume", { id, percent }),
 
+  /** Makes an output the one Windows plays to by default */
+  mixerSetDefault: (id: string) => callOrThrow<void>("mixer_set_default", { id }),
+
   /** Remembers which output sits where after the default one */
   mixerSetOrder: (ids: string[]) => callOrThrow<void>("mixer_set_order", { ids }),
 
