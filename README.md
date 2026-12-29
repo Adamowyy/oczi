@@ -4,7 +4,7 @@
 
 **Oczi, a tiny crystal that lives at the top of your screen.**
 
-Drop a file, chat with DeepSeek, Gemini or Claude (Gemini's key is free), snap part of the screen, or send any app's sound to another speaker with the mixer. All without leaving what you are doing.
+Drop a file, chat with DeepSeek, Gemini or Claude (Gemini's key is free), snap part of the screen, send any app's sound to another speaker with the mixer, or have her check something for you on a schedule. All without leaving what you are doing.
 
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black)
@@ -35,12 +35,24 @@ Every app that plays sound, in one panel.
 - Press an output's speaker button to set that output's own volume.
 - Windows remembers where each app plays, even after a reboot.
 
+### Scheduled checks
+
+Something you want looked up regularly, checked for you at the time you name.
+
+- Ask in chat: what to look up, and how often. She plans the search herself.
+- At that moment she searches the live web, and a card brings you the short answer.
+- The whole answer fits the card — nothing is cut off at the end.
+- The card waits until you click **OK**, so it is still there when you come back to the screen.
+- Repeats daily, on working days, weekly, monthly, or every few minutes.
+- Ask her what a check found last; she keeps the latest result.
+- Runs on the same live search as chat, and needs no extra key or file on disk.
+
 ### Everything else
 
 - **Files**: drop a PDF, spreadsheet or log on her and ask about it. She reads it and answers. The original stays untouched.
 - **Chat**: use DeepSeek, Gemini or Claude with your own key. Gemini's key is free. She remembers the conversation.
 - **Reminders**: ask in chat. A card appears on time with **OK** and **+10 min**. Repeat daily, on working days or weekly.
-- **Routines**: say what to do and when. She opens apps, pages or music, or closes a process, on schedule.
+- **Routines**: say what to do and when. She opens apps, pages or music, or closes a process, on schedule. For a scheduled look-up, see **Scheduled checks** above.
 - **Screen capture**: drag part of the screen onto your next question, or paste a screenshot with `Ctrl+V`.
 - **Pinned screenshots**: `Ctrl+Shift+P` keeps part of the screen above other windows, on any monitor.
 - **Health**: one click checks load, logs, disks, startup and crashes. It scores your PC and says what to fix first.
@@ -49,6 +61,7 @@ Every app that plays sound, in one panel.
 - **Watch**: record 15 or 30 minutes of a freeze. It saves which process was busy then, so the next hang has a name.
 - **Game prices**: type a game title. See the cheapest key next to Steam's price, plus both record lows.
 - **Out of the way**: hides as a thin line at the top. `Alt+R` opens her; `Ctrl+Shift+S` snips.
+- **Animation**: on by default — her eyes follow the cursor, she blinks, and three stars orbit her; the little characters in the pills move too. Settings → General turns them still.
 - **Private**: no account and no telemetry. Keys stay in the Windows Credential Manager.
 - **English or Polish**: one setting away.
 - **Terminal**: off by default. Turn it on and chat can run commands on your PC.
@@ -106,7 +119,7 @@ Everything under the hood (the runtime, the terminal, the log, the layout) is in
 
 ## Install
 
-Download **`Oczi-Windows-0.6.8-setup.exe`** from
+Download **`Oczi-Windows-0.6.9-setup.exe`** from
 [Releases](https://github.com/Adamowyy/oczi/releases/latest) and run it. Windows 10 or 11;
 WebView2 is already on a normal install, and the installer offers it if it is missing.
 
