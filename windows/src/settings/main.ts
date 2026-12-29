@@ -664,6 +664,11 @@ function generalSection(): HTMLElement {
       toggle(settings.wakeBand, (v) => { settings.wakeBand = v; void save(); }),
       h("span", { class: "hint", text: t("set.wakeBandHint") }),
     ),
+    h("div", { class: "row" },
+      h("label", { text: t("set.avatarMotion") }),
+      toggle(settings.avatarMotion, (v) => { settings.avatarMotion = v; void save(); }),
+      h("span", { class: "hint", text: t("set.avatarMotionHint") }),
+    ),
   );
 }
 

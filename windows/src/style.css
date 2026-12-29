@@ -751,6 +751,15 @@ body {
   color: var(--red-text);
 }
 
+/* A routine that checked something: the finding is prose, three lines with an ellipsis */
+.found {
+  font: 400 12px var(--font);
+  line-height: 1.35;
+  color: var(--ink-2);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 /* The routine report's tick: a big one on the right of the card that boinks in and draws
    itself, with a soft light breathing behind it. The card folds away by itself a few seconds
    in, so the half second of drawing is what says "done" without a sentence. Both classes are

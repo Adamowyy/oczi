@@ -19,7 +19,7 @@ const MISSED_GRACE_SECS: i64 = 120;
 /// A routine is a short sequence; more belongs in the chat
 const MAX_STEPS: usize = 4;
 
-/// Only machine actions; a lookup alone would do nothing the user can see
+/// Machine actions a routine may perform; each needs terminal access at plan time
 pub const STEP_TOOLS: [&str; 5] = [
     "launch_app",
     "open_url",
@@ -27,6 +27,9 @@ pub const STEP_TOOLS: [&str; 5] = [
     "run_terminal",
     "kill_process",
 ];
+
+/// Lookups a routine may run, whose finding is the card; needs web search on
+pub const CHECK_TOOLS: [&str; 1] = ["web_search"];
 
 // ── What a routine is ─────────────────────────────────────────────────────────
 
@@ -44,6 +47,9 @@ pub struct Outcome {
     pub tool: String,
     pub arg: String,
     pub ok: bool,
+    /// What a check step found, as the card reads it; absent for a machine action
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<String>,
 }
 
 /// Result of a run, kept in the file until the user has seen it
@@ -79,6 +85,10 @@ pub struct Routine {
     /// The report has been on screen at least once; ready() shows one that was not
     #[serde(default)]
     pub shown: bool,
+    /// What the last check run found, kept after the card is put away so
+    /// list_routines can still answer what it found
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
 }
 
 // ── The file ──────────────────────────────────────────────────────────────────
@@ -138,6 +148,7 @@ pub fn add(
         running: false,
         report: None,
         shown: false,
+        last: None,
     };
     list.push(routine.clone());
     save(&list)?;
@@ -197,6 +208,13 @@ pub fn describe() -> String {
             } else if r.shown {
                 line.push_str(" — karta pokazana, czeka na zamknięcie");
             }
+            for o in &rep.outcomes {
+                if let Some(found) = &o.found {
+                    line.push_str(&format!("\n    wynik: {found}"));
+                }
+            }
+        } else if let Some(last) = &r.last {
+            line.push_str(&format!("\n    ostatnio sprawdzone: {last}"));
         }
         out.push_str(&line);
     }
@@ -206,7 +224,7 @@ pub fn describe() -> String {
 // ── Reading a plan ────────────────────────────────────────────────────────────
 
 /// Validates planned steps before storing: refuse while the model can still fix it
-pub fn parse_steps(raw: Option<&Value>, terminal: bool) -> Result<Vec<Step>, String> {
+pub fn parse_steps(raw: Option<&Value>, terminal: bool, web: bool) -> Result<Vec<Step>, String> {
     let Some(raw) = raw else {
         return Err("Brak kroków — podaj „steps”.".to_string());
     };
@@ -220,26 +238,35 @@ pub fn parse_steps(raw: Option<&Value>, terminal: bool) -> Result<Vec<Step>, Str
             "Maksymalnie {MAX_STEPS} kroki w jednej rutynie — więcej zrób w rozmowie teraz."
         ));
     }
-    // With terminal access off there is no machine action this plan could be made of
-    if !terminal {
-        return Err(
-            "Dostęp do terminala jest wyłączony w ustawieniach, więc nie mogę zaplanować żadnego kroku — powiedz użytkownikowi, żeby go włączył."
-                .to_string(),
-        );
-    }
     for step in &steps {
-        check_step(step)?;
+        check_step(step, terminal, web)?;
     }
     Ok(steps)
 }
 
 /// Checks one step against the tool it names, so a bad plan fails here, not at the hour
-fn check_step(step: &Step) -> Result<(), String> {
-    if !STEP_TOOLS.contains(&step.tool.as_str()) {
+fn check_step(step: &Step, terminal: bool, web: bool) -> Result<(), String> {
+    let machine = STEP_TOOLS.contains(&step.tool.as_str());
+    let check = CHECK_TOOLS.contains(&step.tool.as_str());
+    if !machine && !check {
+        let allowed: Vec<&str> = STEP_TOOLS.iter().chain(CHECK_TOOLS.iter()).copied().collect();
         return Err(format!(
             "Nie znam kroku „{}” — rutyna może się składać tylko z: {}.",
             step.tool,
-            STEP_TOOLS.join(", ")
+            allowed.join(", ")
+        ));
+    }
+    // A routine can never do more than the chat could: the switches are honoured per step
+    if machine && !terminal {
+        return Err(format!(
+            "Dostęp do terminala jest wyłączony w ustawieniach, więc nie mogę zaplanować kroku „{}” — powiedz użytkownikowi, żeby go włączył.",
+            step.tool
+        ));
+    }
+    if check && !web {
+        return Err(format!(
+            "Wyszukiwanie w sieci jest wyłączone w ustawieniach, więc nie mogę zaplanować kroku „{}” — powiedz użytkownikowi, żeby je włączyło.",
+            step.tool
         ));
     }
     let field = |key: &str| {
@@ -282,6 +309,11 @@ fn check_step(step: &Step) -> Result<(), String> {
             // Same check the tool makes, so a name refused at the hour is refused now
             crate::shell::image_name(&field("name"))?;
         }
+        "web_search" => {
+            if field("query").is_empty() {
+                return Err("Krok web_search potrzebuje „query” — czego szukać.".to_string());
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -300,6 +332,7 @@ fn short_arg(tool: &str, args: &Value) -> String {
         "play_video" => args.get("query").and_then(Value::as_str).unwrap_or(""),
         "run_terminal" => args.get("command").and_then(Value::as_str).unwrap_or(""),
         "kill_process" => args.get("name").and_then(Value::as_str).unwrap_or(""),
+        "web_search" => args.get("query").and_then(Value::as_str).unwrap_or(""),
         _ => "",
     };
     let text = text.trim();
@@ -320,6 +353,48 @@ fn short_arg(tool: &str, args: &Value) -> String {
 fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     rest.split(['/', '?', '#']).next().unwrap_or(rest).to_string()
+}
+
+/// What a check found, as the card and list_routines read it: one paragraph, no links
+fn check_summary(result: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for raw in result.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.eq_ignore_ascii_case("sources:") {
+            continue;
+        }
+        // A bare address tells the user nothing on a card, and the prose already says it
+        if line.starts_with("http://") || line.starts_with("https://") {
+            continue;
+        }
+        let line = strip_hit_number(line);
+        if !line.is_empty() {
+            parts.push(line.to_string());
+        }
+    }
+    clip_chars(parts.join(" ").trim(), 460)
+}
+
+/// "3. Title" → "Title": a numbered hit's index is noise inside a sentence
+fn strip_hit_number(line: &str) -> &str {
+    match line.split_once('.') {
+        Some((head, rest)) if !head.is_empty() && head.chars().all(|c| c.is_ascii_digit()) => {
+            rest.trim()
+        }
+        _ => line,
+    }
+}
+
+/// Cuts at a word boundary so the card never ends mid-word
+fn clip_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max).collect();
+    match cut.rfind(' ') {
+        Some(at) if at > max / 2 => format!("{}…", cut[..at].trim_end()),
+        _ => format!("{}…", cut.trim_end()),
+    }
 }
 
 // ── Firing ────────────────────────────────────────────────────────────────────
@@ -559,14 +634,25 @@ fn run_steps(steps: Vec<Step>) -> Vec<Outcome> {
     for step in steps {
         let arg = short_arg(&step.tool, &step.args);
         let result = tauri::async_runtime::block_on(crate::deepseek::run_step(&step.tool, &step.args));
-        match &result {
-            Ok(_) => crate::log::line(format!("routine step ok: {} {arg}", step.tool)),
-            Err(e) => crate::log::line(format!("routine step failed: {} {arg}: {e}", step.tool)),
-        }
+        let mut found = None;
+        let ok = match &result {
+            Ok(text) => {
+                crate::log::line(format!("routine step ok: {} {arg}", step.tool));
+                if CHECK_TOOLS.contains(&step.tool.as_str()) {
+                    found = Some(check_summary(text));
+                }
+                true
+            }
+            Err(e) => {
+                crate::log::line(format!("routine step failed: {} {arg}: {e}", step.tool));
+                false
+            }
+        };
         out.push(Outcome {
             tool: step.tool,
             arg,
-            ok: result.is_ok(),
+            ok,
+            found,
         });
     }
     out
@@ -581,6 +667,10 @@ fn finish(app: &AppHandle, id: u64, report: Report) {
         return;
     };
     rec.running = false;
+    // A check's finding outlives its card: list_routines still answers what it found
+    if let Some(found) = report.outcomes.iter().find_map(|o| o.found.clone()) {
+        rec.last = Some(found);
+    }
     rec.report = Some(report);
     rec.shown = false;
     let routine = rec.clone();
@@ -659,22 +749,55 @@ mod tests {
             step("kill_process", json!({ "name": "Steam" })),
             step("run_terminal", json!({ "command": "C:\\Users\\me\\Desktop\\FiveM\\start.cmd" })),
         ]);
-        let parsed = parse_steps(Some(&steps), true).expect("a plan");
+        let parsed = parse_steps(Some(&steps), true, true).expect("a plan");
         assert_eq!(parsed.len(), 4);
         assert_eq!(parsed[2].tool, "kill_process");
     }
 
     #[test]
-    fn a_step_the_app_cannot_run_is_turned_down_while_the_user_is_still_there() {
-        // A lookup is not a routine: nothing the user could see
-        let bad = plan(vec![step("web_search", json!({ "query": "urbex" }))]);
-        let err = parse_steps(Some(&bad), true).unwrap_err();
+    fn a_check_is_a_step_and_its_finding_reaches_the_card() {
+        // A lookup is now what "check every day whether X is out and tell me" is made of
+        let check = plan(vec![step(
+            "web_search",
+            json!({ "query": "Czy gra XYZ miała już premierę na Steamie?" }),
+        )]);
+        // No terminal needed for a check; web search has to be on
+        let parsed = parse_steps(Some(&check), false, true).expect("a check plan");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].tool, "web_search");
+        let err = parse_steps(Some(&check), true, false).unwrap_err();
         assert!(err.contains("web_search"), "{err}");
 
-        // Also the tools that belong to another card entirely.
-        for tool in ["remind", "list_routines", "cancel_routine", "startup_items"] {
+        // A search result reads as one paragraph: links and hit numbers are noise on a card
+        let digest = "Gra XYZ nie miała jeszcze premiery. Planowana data: 14 maja 2027.\n\nSources:\nhttps://store.steampowered.com/app/1";
+        assert_eq!(
+            check_summary(digest),
+            "Gra XYZ nie miała jeszcze premiery. Planowana data: 14 maja 2027."
+        );
+        let hits = "1. Premiera XYZ — Steam\n   https://store.steampowered.com/news/1\n   Gra wyjdzie w 2027 roku.\n";
+        assert_eq!(
+            check_summary(hits),
+            "Premiera XYZ — Steam Gra wyjdzie w 2027 roku."
+        );
+        let long = "słowo ".repeat(200);
+        // the hard ceiling sits under what the growing check card can show in full
+        assert!(check_summary(&long).chars().count() <= 461);
+        assert!(check_summary(&long).ends_with('…'));
+        // The query is what the card names, clipped like any other argument
+        assert_eq!(
+            short_arg("web_search", &json!({ "query": "premiera XYZ Steam" })),
+            "premiera XYZ Steam"
+        );
+    }
+
+    #[test]
+    fn a_step_the_app_cannot_run_is_turned_down_while_the_user_is_still_there() {
+        for tool in ["remind", "list_routines", "cancel_routine", "startup_items", "fetch_url"] {
             let bad = plan(vec![step(tool, json!({}))]);
-            assert!(parse_steps(Some(&bad), true).is_err(), "{tool} must be refused");
+            assert!(
+                parse_steps(Some(&bad), true, true).is_err(),
+                "{tool} must be refused"
+            );
         }
     }
 
@@ -691,10 +814,12 @@ mod tests {
             ("kill_process", json!({ "name": "*" })),
             ("kill_process", json!({ "name": "explorer" })),
             ("kill_process", json!({ "name": "msedgewebview2" })),
+            ("web_search", json!({})),
+            ("web_search", json!({ "query": "   " })),
         ] {
             let bad = plan(vec![step(tool, args.clone())]);
             assert!(
-                parse_steps(Some(&bad), true).is_err(),
+                parse_steps(Some(&bad), true, true).is_err(),
                 "{tool} {args} should not be a step"
             );
         }
@@ -703,24 +828,28 @@ mod tests {
     #[test]
     fn launch_app_takes_the_old_path_key_too() {
         let ok = plan(vec![step("launch_app", json!({ "path": "C:\\x\\y.exe" }))]);
-        assert!(parse_steps(Some(&ok), true).is_ok());
+        assert!(parse_steps(Some(&ok), true, true).is_ok());
     }
 
     #[test]
     fn an_empty_or_overlong_plan_is_refused() {
-        assert!(parse_steps(Some(&json!([])), true).is_err());
-        assert!(parse_steps(None, true).is_err());
+        assert!(parse_steps(Some(&json!([])), true, true).is_err());
+        assert!(parse_steps(None, true, true).is_err());
         let many = plan((0..MAX_STEPS + 1)
             .map(|i| step("launch_app", json!({ "target": format!("app{i}") })))
             .collect());
-        assert!(parse_steps(Some(&many), true).is_err());
+        assert!(parse_steps(Some(&many), true, true).is_err());
     }
 
     #[test]
-    fn nothing_is_planned_without_terminal_access() {
-        let ok = plan(vec![step("launch_app", json!({ "target": "spotify" }))]);
-        assert!(parse_steps(Some(&ok), true).is_ok());
-        assert!(parse_steps(Some(&ok), false).is_err());
+    fn a_machine_step_is_planned_without_terminal_access_but_a_check_is_not() {
+        let machine = plan(vec![step("launch_app", json!({ "target": "spotify" }))]);
+        assert!(parse_steps(Some(&machine), true, true).is_ok());
+        assert!(parse_steps(Some(&machine), false, true).is_err());
+        // A check needs no terminal; it needs web search on instead
+        let check = plan(vec![step("web_search", json!({ "query": "wiadomości XYZ" }))]);
+        assert!(parse_steps(Some(&check), false, true).is_ok());
+        assert!(parse_steps(Some(&check), true, false).is_err());
     }
 
     #[test]
@@ -757,6 +886,7 @@ mod tests {
             running: false,
             report: None,
             shown: false,
+            last: None,
         };
         // Five seconds late: it still runs, the user just asked for it.
         assert_eq!(decide(&base, 1_005), Decision::Run);
@@ -829,6 +959,7 @@ mod tests {
                 missed: false,
             }),
             shown,
+            last: None,
         };
 
         // Report shown and put away: a one-off is finished and leaves the list

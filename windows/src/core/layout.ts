@@ -18,6 +18,7 @@ export type IslandViewName =
   | "reminder"
   | "routine"
   | "routineFull"
+  | "routineCheck"
   | "routineAsk"
   | "whatsnew"
   | "update"
@@ -98,6 +99,8 @@ export const VIEW_LAYOUTS: Record<IslandViewName, ViewLayout> = {
   routine: { height: 112, botX: 60, botY: 56, botDiameter: 46, agentMode: "none" },
   // the report with something to explain carries kind, time and one line of detail
   routineFull: { height: 176, botX: 60, botY: 88, botDiameter: 50, agentMode: "none" },
+  // a routine that checked something; its height follows the finding (routineCheckHeight)
+  routineCheck: { height: 216, botX: 60, botY: 108, botDiameter: 50, agentMode: "none" },
   // a missed routine asks for a decision: kind, time, the question and its two buttons
   routineAsk: { height: 236, botX: 60, botY: 118, botDiameter: 50, agentMode: "none" },
   whatsnew: { height: 296, botX: 60, botY: null, botDiameter: 50, agentMode: "none" },
@@ -131,10 +134,18 @@ export function chatPromptHeight(messageCount: number): number {
   return Math.min(312, 244 + messageCount * 40);
 }
 
+/** A check card grows with its finding: ~58 characters a line, capped by the panel */
+export function routineCheckHeight(textChars: number): number {
+  const lines = Math.max(1, Math.ceil(textChars / 58));
+  // three lines is the height the card was measured at; every line after adds a row
+  return Math.min(312, Math.max(184, 216 + (lines - 3) * 17));
+}
+
 export function islandSize(
   mode: IslandMode,
   view: IslandViewName,
   chatCount = 0,
+  checkChars = 0,
 ): { w: number; h: number } {
   switch (mode) {
     case "hidden":
@@ -144,7 +155,11 @@ export function islandSize(
       return { w: COMPACT_W, h: NOTCH_H };
     case "expanded": {
       const wanted =
-        view === "prompt" ? chatPromptHeight(chatCount) : VIEW_LAYOUTS[view].height;
+        view === "prompt"
+          ? chatPromptHeight(chatCount)
+          : view === "routineCheck"
+            ? routineCheckHeight(checkChars)
+            : VIEW_LAYOUTS[view].height;
       // scaling can make the card taller than the screen, so the height is capped
       const room = Math.max(200, window.innerHeight - 20);
       const width = Math.max(340, Math.min(EXPANDED_W, window.innerWidth - 16));

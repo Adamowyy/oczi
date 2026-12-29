@@ -813,6 +813,84 @@ function buildRoutine(_actions: ViewActions, full: boolean): ViewHost {
   };
 }
 
+/** A routine that checked something: the finding is what the card is for */
+function buildRoutineCheck(actions: ViewActions): ViewHost {
+  const tick = h("div", { class: "done-tick-wrap" }, doneTick());
+  const kind = h("div", { class: "eyebrow" });
+  const title = h("div", { class: "title" });
+  const whenEl = h("div", { class: "sub" });
+  const found = h("div", { class: "found" });
+  const ok = btn(t("rem.ok"), "primary", () => answerCheck(actions));
+  const shell = card(
+    "green",
+    tick,
+    h(
+      "div",
+      { class: "stack", style: "padding:0 150px 0 98px" },
+      kind,
+      title,
+      whenEl,
+      found,
+      h("div", { class: "actions", style: "margin-top:4px" }, ok),
+    ),
+  );
+  const el = h("div", { class: "view" }, shell);
+  // Replays the tick when a different report takes the card
+  let tickId = -1;
+  return {
+    el,
+    sync() {
+      const r = State.routineReport;
+      if (!r) return;
+      const failed = r.outcomes.filter((o) => !o.ok);
+      shell.style.setProperty("--wash", washRGBA(failed.length ? "amber" : "green"));
+      kind.textContent = failed.length ? t("routine.partialTitle") : t("routine.checkTitle");
+      kind.classList.toggle("late", failed.length > 0);
+      title.textContent = r.label;
+      const cycle = r.repeat ? cycleLabel(r.repeat) : null;
+      const when = t("rem.at", r.atText);
+      whenEl.textContent = cycle ? `${when} · ${cycle}` : when;
+      // Only what a check actually found; a failed step is named instead
+      const lines = r.outcomes.map((o) => o.found).filter((f): f is string => Boolean(f));
+      const wrong = failed[0];
+      const text = wrong
+        ? `✗ ${t("routine.stepFailed", wrong.arg)}`
+        : lines.join("\n");
+      found.textContent = text;
+      found.style.display = text ? "" : "none";
+
+      tick.classList.toggle("warn", failed.length > 0);
+      if (r.id !== tickId) {
+        tickId = r.id;
+        tick.classList.remove("play");
+        void tick.getBoundingClientRect();
+        tick.classList.add("play");
+      }
+    },
+  };
+}
+
+/** A check card tells the user something, so its own button puts it away and takes the next */
+function answerCheck(actions: ViewActions) {
+  const r = State.routineReport;
+  if (r) {
+    void Bridge.routineDone(r.id);
+    void Bridge.log(`routine #${r.id} check dismissed`);
+  }
+  State.routineReport = null;
+  State.isPinned = false;
+  const next = State.queuedRoutines.shift() ?? null;
+  if (next) {
+    State.routineReport = next;
+    State.routineShownAt = performance.now();
+    const view = routineView(next);
+    actions.setView(view);
+    if (next.missed || view === "routineCheck") actions.holdOpen(0);
+    return;
+  }
+  actions.collapse();
+}
+
 /** The missed routine question: do it now, or let this occurrence go for good */
 function settleMissedRoutine(actions: ViewActions, runIt: boolean) {
   const r = State.routineReport;
@@ -3331,6 +3409,7 @@ export function buildViews(
   map.set("reminder", buildReminder(actions));
   map.set("routine", buildRoutine(actions, false));
   map.set("routineFull", buildRoutine(actions, true));
+  map.set("routineCheck", buildRoutineCheck(actions));
   map.set("routineAsk", buildRoutineAsk(actions));
   map.set("whatsnew", buildWhatsNew(actions));
   map.set("settings", buildSettings(actions));

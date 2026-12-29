@@ -50,6 +50,9 @@ pub struct Settings {
     /// The top edge wakes the island, off makes the chords the only way in
     #[serde(default = "default_true")]
     pub wake_band: bool,
+    /// She moves for the pointer and her stars orbit; off rests her drawing
+    #[serde(default = "default_true")]
+    pub avatar_motion: bool,
     /// Which search backend the web tools use, the keyless one by default
     #[serde(default = "default_search_provider")]
     pub search_provider: String,
@@ -133,6 +136,7 @@ impl Default for Settings {
             web_search: true,
             game_mode: true,
             wake_band: true,
+            avatar_motion: true,
             search_provider: default_search_provider(),
             language: default_language(),
             terminal_enabled: false,

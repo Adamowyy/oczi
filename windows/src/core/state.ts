@@ -59,6 +59,8 @@ export interface RoutineStep {
   tool: string;
   arg: string;
   ok: boolean;
+  /** What a check step found; absent for a machine action */
+  found?: string;
 }
 
 /** A routine that just ran: Rust routine event, same slot as a reminder */
@@ -370,7 +372,7 @@ export interface SweepFreed {
 }
 
 /** Both routine report views; the island hides its header for either */
-export const ROUTINE_VIEWS: ReadonlySet<IslandViewName> = new Set(["routine", "routineFull", "routineAsk"]);
+export const ROUTINE_VIEWS: ReadonlySet<IslandViewName> = new Set(["routine", "routineFull", "routineCheck", "routineAsk"]);
 
 /** Views that draw over the whole island and hide the header */
 export const HEADERLESS_VIEWS: ReadonlySet<IslandViewName> = new Set([
@@ -379,6 +381,7 @@ export const HEADERLESS_VIEWS: ReadonlySet<IslandViewName> = new Set([
   "overview",
   "routine",
   "routineFull",
+  "routineCheck",
   "routineAsk",
   "update",
   "report",
@@ -392,6 +395,8 @@ export const HEADERLESS_VIEWS: ReadonlySet<IslandViewName> = new Set([
 export function routineView(r: DueRoutine): IslandViewName {
   // A missed routine asks whether to do it now, with its buttons, before anything else
   if (r.missed) return "routineAsk";
+  // A check has a finding to read: its own card, taller for the sentence it carries
+  if (r.outcomes.some((o) => o.found)) return "routineCheck";
   const failed = r.outcomes.some((o) => !o.ok);
   return failed || r.outcomes.length >= 3 ? "routineFull" : "routine";
 }
@@ -457,6 +462,8 @@ export interface Settings {
   gameMode: boolean;
   /** Top edge wakes the island; off means only the chords get in */
   wakeBand: boolean;
+  /** She follows the pointer and her stars orbit; off rests her drawing */
+  avatarMotion: boolean;
   searchProvider: string;
   language: Lang;
   terminalEnabled: boolean;
@@ -484,6 +491,7 @@ export const DEFAULT_SETTINGS: Settings = {
   webSearch: true,
   gameMode: true,
   wakeBand: true,
+  avatarMotion: true,
   searchProvider: "duckduckgo",
   language: "en",
   terminalEnabled: false,

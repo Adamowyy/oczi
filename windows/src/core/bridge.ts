@@ -452,7 +452,7 @@ export interface ReminderEvent {
   repeat?: "daily" | "weekdays" | "weekly" | "monthly";
 }
 
-/** A routine that has just run: Rust did the work, the island reports it. */
+/** A routine that has just run or checked something: Rust did the work, the island reports it */
 export interface RoutineEvent {
   id: number;
   label: string;
@@ -460,9 +460,9 @@ export interface RoutineEvent {
   lateSeconds: number;
   /** It never ran: due while Oczi was off, or a run was interrupted */
   missed: boolean;
-  repeat?: "daily" | "weekdays" | "weekly" | "monthly";
-  /** One per step, in run order; arg is the name it acted on */
-  outcomes: { tool: string; arg: string; ok: boolean }[];
+  repeat?: string;
+  /** One per step, in run order; arg is the name it acted on, found what a check learned */
+  outcomes: { tool: string; arg: string; ok: boolean; found?: string }[];
   /** A missed routine opens a program: the card asks about launching it */
   opensApp: boolean;
 }

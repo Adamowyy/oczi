@@ -17,11 +17,16 @@ use windows::Win32::System::Ole::{
     OleInitialize, RegisterDragDrop, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::Foundation::CloseHandle;
+use windows::core::PWSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS;
 use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::System::Threading::GetCurrentProcessId;
-use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows};
+use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, WindowFromPoint};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SetWindowLongPtrW, GWL_EXSTYLE,
@@ -517,6 +522,42 @@ fn left_button_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
 }
 
+/// The Windows clipboard history and emoji panel (Win+V, Win+.) are the input host's flyout:
+/// clicking an item there pastes into the island, so that click is work inside Oczi and must
+/// not fold it. The panel answers WindowFromPoint as a TextInputHost.exe window; the
+/// light-dismiss overlay around it still counts as a real click outside.
+fn input_panel_at(x: i32, y: i32) -> bool {
+    unsafe {
+        let hwnd = WindowFromPoint(POINT { x, y });
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return false;
+        }
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut buf = vec![0u16; 1024];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+        .is_ok();
+        let _ = CloseHandle(process);
+        if !ok {
+            return false;
+        }
+        let exe = String::from_utf16_lossy(&buf[..size as usize]).to_ascii_lowercase();
+        exe.ends_with("\\textinputhost.exe")
+    }
+}
+
 fn monitor_contains(m: &Monitor, x: f64, y: f64) -> bool {
     let p = m.position();
     let s = m.size();
@@ -969,7 +1010,10 @@ pub fn spawn_cursor_poll(app: AppHandle, gate: Arc<PollGate>) {
             if down && !was_down {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || own_file_drops(&handle));
-                if !on_island && !idle {
+                // Picking from the Win+V clipboard panel is pasting into Oczi, not a click
+                // somewhere else — the panel belongs to the input host, so it holds the card
+                let panel = input_panel_at(cx.round() as i32, cy.round() as i32);
+                if !on_island && !idle && !panel {
                     let _ = app.emit_to(WINDOW_LABEL, "click-outside", ());
                 }
             }

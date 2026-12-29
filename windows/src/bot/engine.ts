@@ -193,6 +193,8 @@ export class BotEngine {
 
   /** Idle motion (blink, mini wander, breathing) runs only while the island is being used */
   animateIdle = true;
+  /** Orbit phase of the stars around her, frozen while the drawing rests */
+  private shardT = 0;
 
   lastTime = now();
   private t0 = now() - Math.random() * 5;
@@ -375,13 +377,6 @@ export class BotEngine {
     this.miniNextBehavior = now() + 0.8 + Math.random() * 1.7;
   }
 
-  /** A short look to one side, the occasional glance while she rests */
-  glance(dir: number) {
-    if (this.locks.has("yaw")) return;
-    const v = dir < 0 ? -0.42 : 0.42;
-    this.anim("yaw", [[v, 300, Ease.out], [v, 620, Ease.lin], [0, 360, Ease.inOut]]);
-  }
-
   triggerEmote(emote: BotEmoteName, duration = 1.8) {
     const t = now();
     this.eyeOverride = EMOTE_EYE[emote];
@@ -535,6 +530,7 @@ export class BotEngine {
     }
 
     const t = n - this.t0;
+    if (this.animateIdle) this.shardT += dt;
     // A mini character is an icon: it never turns, breathes or bobs on its own
     let ty = this.isMini ? 0 : this.lookX * 0.62;
     let tp = this.isMini ? 0 : this.lookY * 0.5;
@@ -708,6 +704,7 @@ export class BotEngine {
 
     x.restore();
 
+    this.drawShards(x, R, cx, cy);
     if (this.badge && this.badgeS > 0.01 && this.morph < 0.25) {
       this.drawBadge(x, this.badge, R, cx, cy);
     }
@@ -1013,6 +1010,23 @@ export class BotEngine {
       x.strokeStyle = "rgba(0,0,0,0.08)";
       x.lineWidth = 1;
       x.stroke();
+      x.restore();
+    }
+  }
+
+  /** Oczi's three stars orbiting the body, frozen at their phase when the drawing rests */
+  private drawShards(x: CanvasRenderingContext2D, R: number, cx: number, cy: number) {
+    if (!this.animateIdle || !this.skin.shards || this.isMini || R <= 14) return;
+    const t = this.shardT;
+    for (let i = 0; i < 3; i++) {
+      const a = t * (0.55 + i * 0.18) + (i * Math.PI * 2) / 3;
+      const orb = R * (1.34 + 0.05 * Math.sin(t * 1.3 + i));
+      x.save();
+      x.translate(cx + Math.cos(a) * orb, cy + Math.sin(a) * orb * 0.62);
+      x.rotate(a + this.tilt * 0.6);
+      x.fillStyle = i % 2 ? rgba(this.skin.accent) : "rgba(255,255,255,0.95)";
+      starPath(x, R * 0.15, R * 0.062);
+      x.fill();
       x.restore();
     }
   }

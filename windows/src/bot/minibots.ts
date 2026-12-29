@@ -63,7 +63,7 @@ export function pruneMiniBots() {
   }
 }
 
-export function syncMiniBotStates(tasks: AgentTask[]) {
+export function syncMiniBotStates(tasks: AgentTask[], animate: boolean) {
   for (const mb of live.values()) {
     const task = tasks.find((t) => t.id === mb.taskId);
     if (!task) continue;
@@ -74,15 +74,17 @@ export function syncMiniBotStates(tasks: AgentTask[]) {
     }
     mb.engine.setState(task.state);
     mb.engine.bodyColor = hexToRGB(task.color);
-    mb.engine.snap();
+    // A still mini snaps to the new look; with motion on the state change plays its own tween
+    if (!animate) mb.engine.snap();
   }
 }
 
-export function tickMiniBots(dt: number) {
+export function tickMiniBots(dt: number, animateIdle: boolean) {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   for (const mb of live.values()) {
-    // A mini character is a still icon: only its own state change earns frames
-    if (!mb.engine.busy && !mb.dirty) continue;
+    mb.engine.animateIdle = animateIdle;
+    // A settled mini with idle motion off keeps its last frame and costs no draw
+    if (!animateIdle && !mb.engine.busy && !mb.dirty) continue;
     const ctx = mb.canvas.getContext("2d");
     if (!ctx) continue;
     mb.engine.update(dt);

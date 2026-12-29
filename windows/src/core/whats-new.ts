@@ -20,6 +20,7 @@ const NEWS: Record<string, TextKey> = {
   "0.6.6": "news.0.6.6",
   "0.6.7": "news.0.6.7",
   "0.6.8": "news.0.6.8",
+  "0.6.9": "news.0.6.9",
   "0.5.17": "news.0.5.17",
 };
 

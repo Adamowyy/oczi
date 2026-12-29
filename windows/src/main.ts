@@ -173,8 +173,8 @@ async function main() {
     State.routineShownAt = performance.now();
     // the slim strip usually, the taller card when there is something to explain
     const view = routineView(r);
-    if (r.missed) {
-      // A missed routine asks whether to run it now, so it stays until answered
+    if (r.missed || view === "routineCheck") {
+      // A missed routine asks and a check tells: both wait for their own button
       State.isPinned = true;
       island.alert(view);
       island.holdOpen(0);

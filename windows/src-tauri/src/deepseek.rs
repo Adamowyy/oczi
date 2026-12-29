@@ -92,7 +92,7 @@ A reminder can repeat: pass `repeat` as \"daily\", \"weekdays\", \"weekly\", \"m
 list_reminders shows what is pending, including anything already on screen and waiting to be answered; cancel_reminder removes one by its id. \
 After setting one, say when it will come — and whether it repeats — briefly.";
 
-const ROUTINE_PROMPT: &str = "\nA routine is something the user wants Oczi to *do* later, at a time they name — \"in 10 minutes open a page and search for something\", \"in 15 minutes launch a game and run a script from the desktop\", \"in 20 minutes close a couple of programs\", \"put music on in an hour\". Set it with schedule_routine: the moment in the same forms the remind tool documents, a short label, and the steps. \nYou plan the steps yourself, at the moment you are asked: each one is a call to a tool you have in this turn — launch_app, open_url, run_terminal, kill_process — with the arguments you would pass it right now. There is no catalogue of routines and no prepared script to fall back on; whatever the user thinks of works as long as you can express it as those calls, and the app performs exactly the steps you wrote, at that moment, then shows a card saying what it did. \nIf the request needs something you cannot do at all — and what you cannot do now you cannot promise for later — say so in one line in the same answer. Never set a routine you are not sure will work: a step that fails at the time is a promise broken while nobody is there to fix it. \nSteps are machine actions, so terminal access has to be on in the settings: if it is off, say that instead of setting anything. \nNever build a routine out of a Windows scheduled task, a script, PowerShell, msg or a file left on the disk — schedule_routine is what a routine is, and it leaves nothing behind. \nLike a reminder it can come back: pass `repeat` as \"daily\", \"weekdays\", \"weekly\" or \"monthly\", or an interval in minutes like \"every 30 minutes\", which runs again that long after each run. list_routines shows what is set and how the last run went; cancel_routine removes one. After setting one, say when it will run, briefly.";
+const ROUTINE_PROMPT: &str = "\nA routine is something the user wants Oczi to *do* or *check* later, at a time they name — \"in 10 minutes open a page and search for something\", \"in 15 minutes launch a game and run a script from the desktop\", \"in 20 minutes close a couple of programs\", \"check every day whether game XYZ is out on Steam yet and tell me\", \"look for news about XYZ every hour\". Set it with schedule_routine: the moment in the same forms the remind tool documents, a short label, and the steps. \nYou plan the steps yourself, at the moment you are asked: each one is a call to a tool you have in this turn — launch_app, open_url, play_video, run_terminal, kill_process, web_search — with the arguments you would pass it right now. There is no catalogue of routines and no prepared script to fall back on; whatever the user thinks of works as long as you can express it as those calls, and the app performs exactly the steps you wrote, at that moment, then shows a card saying what it did. \nA check is a web_search step: give it the query you would type yourself in the user's own language (the one they are writing in), phrased so the results answer the question (\"game XYZ Steam release date\", \"XYZ news today\") — the card then shows the short answer the search found, and a repeating check (repeat daily, or every N minutes) reports again each time it fires. For a check use web_search, never open_url: opening a page is not a check and shows the user nothing by itself. Never promise what the check will find — the routine records the query and reports whatever the search finds at that time. \nIf the request needs something you cannot do at all — and what you cannot do now you cannot promise for later — say so in one line in the same answer. Never set a routine you are not sure will work: a step that fails at the time is a promise broken while nobody is there to fix it. \nMachine steps (launch_app, open_url, play_video, run_terminal, kill_process) need terminal access on in the settings, and a web_search step needs web search on: if what the plan needs is off, say that instead of setting anything. \nNever build a routine out of a Windows scheduled task, a script, PowerShell, msg or a file left on the disk — schedule_routine is what a routine is, and it leaves nothing behind. \nLike a reminder it can come back: pass `repeat` as \"daily\", \"weekdays\", \"weekly\" or \"monthly\", or an interval in minutes like \"every 30 minutes\", which runs again that long after each run. list_routines shows what is set and how the last run went — including what the last check found; cancel_routine removes one. After setting one, say when it will run, briefly.";
 
 const HEALTH_PROMPT: &str = "\nThis computer's health is a real capability, not a guess: call health_report before answering anything about what is wrong with the machine, why it freezes or stutters, what crashed, what a bugcheck code means, or what the scan found. It returns the last scan — the score, the load, and every finding with its cause — and it changes nothing. If there is no report yet, say the Health button in the PC pill is where a scan starts instead of inventing an answer. The debloat list lives in the same pill and is the user's to tick; never claim to have removed anything.
 
@@ -157,6 +157,14 @@ fn tool_names(web: bool, terminal: bool, native: bool) -> Vec<&'static str> {
     if web && !native {
         names.extend(["web_search", "fetch_url"]);
     }
+    // The list parse_steps validates a check against, offered whenever search is on
+    if web {
+        for tool in crate::routines::CHECK_TOOLS {
+            if !names.contains(&tool) {
+                names.push(tool);
+            }
+        }
+    }
     if terminal {
         names.extend([
             "run_terminal",
@@ -178,6 +186,10 @@ fn tool_names(web: bool, terminal: bool, native: bool) -> Vec<&'static str> {
 /// Inner turn of a delegated search: the model holds DeepSeek's own search tool and
 /// answers in plain text, which the chat turn then reads as its web_search result.
 const SERVER_SEARCH_PROMPT: &str = "You are a web search reader. Call deepseek_web_search with the user's query and answer in plain text, in the query's language: the facts you found, with names, numbers and dates, 5 to 10 short lines at most. Start from the search result, never from memory; if the search comes back empty, say so in one line.";
+
+/// A scheduled check's inner turn: the whole answer is shown on Oczi's small card, so it
+/// has to be short enough to be read in full — two sentences, never a list.
+const CHECK_SEARCH_PROMPT: &str = "You are answering a scheduled check that will be shown in full on a small card. Call deepseek_web_search with the user's query and answer in plain text in the user's language, whatever language the query or the results are in, in at most two short sentences (about 200 characters): the direct answer with the key fact, a number and a date when known. No lists, no markdown, no links. Start from the search result, never from memory; if the search comes back empty, say so in one sentence.";
 
 /// Tools the model may call; every one of them runs in the app
 fn tools(web: bool, terminal: bool, native: bool) -> Value {
@@ -296,7 +308,7 @@ fn tools(web: bool, terminal: bool, native: bool) -> Value {
             "type": "function",
             "function": {
                 "name": "schedule_routine",
-                "description": "Set up a routine: something Oczi itself does at a time the user named, with nobody asking again — \"in 10 minutes open YouTube and search for urbex history\", \"in 15 minutes launch the game and run the script in my FiveM folder\", \"in 20 minutes kill Steam and Discord\" — including something you have never been asked before. `steps` is the whole point: each step is a call to a tool you have in this very turn (launch_app, open_url, run_terminal, kill_process) with the arguments you would pass it right now, and the app performs exactly those when the moment comes. There is no catalogue of prepared routines and no script to reuse: what you can express as those calls works, and what you cannot do is something to say out loud in one line instead of promising it. Never build a routine out of a Windows scheduled task, a script, PowerShell or a file left on the disk.",
+                "description": "Set up a routine: something Oczi itself does at a time the user named, with nobody asking again — \"in 10 minutes open YouTube and search for urbex history\", \"in 15 minutes launch the game and run the script in my FiveM folder\", \"in 20 minutes kill Steam and Discord\", or a scheduled check: \"every day check whether game XYZ is out on Steam yet and tell me\", \"look for news about XYZ every hour\". `steps` is the whole point: each step is a call to a tool you have in this very turn — launch_app, open_url, play_video, run_terminal, kill_process for machine actions, or web_search for a check whose finding is shown on the card — with the arguments you would pass it right now, and the app performs exactly those when the moment comes. There is no catalogue of prepared routines and no script to reuse: what you can express as those calls works, and what you cannot do is something to say out loud in one line instead of promising it. Never build a routine out of a Windows scheduled task, a script, PowerShell or a file left on the disk.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -316,18 +328,18 @@ fn tools(web: bool, terminal: bool, native: bool) -> Value {
                             "type": "array",
                             "minItems": 1,
                             "maxItems": 4,
-                            "description": "What to do, in order — at most four steps. A step is {\"tool\": ..., \"args\": {...}}, e.g. {\"tool\":\"open_url\",\"args\":{\"url\":\"https://www.youtube.com/results?search_query=urbex+history\"}}, {\"tool\":\"launch_app\",\"args\":{\"target\":\"spotify\"}}, {\"tool\":\"run_terminal\",\"args\":{\"command\":\"C:\\\\Users\\\\me\\\\Desktop\\\\FiveM\\\\start.cmd\"}}, {\"tool\":\"kill_process\",\"args\":{\"name\":\"steam\"}}. The arguments are the ones that tool itself takes, written out in full now — nothing is decided later.",
+                            "description": "What to do, in order — at most four steps. A step is {\"tool\": ..., \"args\": {...}}, e.g. {\"tool\":\"open_url\",\"args\":{\"url\":\"https://www.youtube.com/results?search_query=urbex+history\"}}, {\"tool\":\"launch_app\",\"args\":{\"target\":\"spotify\"}}, {\"tool\":\"web_search\",\"args\":{\"query\":\"game XYZ Steam release date\"}}, {\"tool\":\"kill_process\",\"args\":{\"name\":\"steam\"}}. The arguments are the ones that tool itself takes, written out in full now — nothing is decided later.",
                             "items": {
                                 "type": "object",
                                 "properties": {
                                     "tool": {
                                         "type": "string",
-                                        "enum": ["launch_app", "open_url", "run_terminal", "kill_process"],
+                                        "enum": ["launch_app", "open_url", "play_video", "run_terminal", "kill_process", "web_search"],
                                         "description": "Which tool this step calls."
                                     },
                                     "args": {
                                         "type": "object",
-                                        "description": "The arguments of that call, exactly as that tool takes them: launch_app takes target, open_url takes url, run_terminal takes command, kill_process takes name."
+                                        "description": "The arguments of that call, exactly as that tool takes them: launch_app takes target, open_url takes url, play_video takes query, run_terminal takes command, kill_process takes name, web_search takes query (the search phrase, phrased to answer the question)."
                                     }
                                 },
                                 "required": ["tool", "args"]
@@ -579,6 +591,7 @@ async fn run_tool(
     provider: &str,
     terminal: bool,
     delegated: bool,
+    brief: bool,
 ) -> Result<String, String> {
     match name {
         // A read of the machine, never a change
@@ -655,7 +668,8 @@ async fn run_tool(
             let at = crate::reminders::parse_when(when)?;
             let repeat = crate::reminders::parse_repeat(repeat_arg)?;
             // Checked while the model can still fix the plan.
-            let steps = crate::routines::parse_steps(args.get("steps"), terminal)?;
+            let web = crate::settings::load().web_search;
+            let steps = crate::routines::parse_steps(args.get("steps"), terminal, web)?;
             let r = crate::routines::add(label, at, repeat, steps)?;
             let cycle = match r.repeat {
                 Some(rep) => format!(" [{}]", crate::reminders::repeat_word(rep)),
@@ -684,7 +698,7 @@ async fn run_tool(
             // ones, so the search is one DeepSeek turn of its own. Only when the server
             // refuses does the app's keyless chain answer.
             if delegated {
-                match server_search(query).await {
+                match server_search(query, brief).await {
                     Ok(text) => return Ok(text),
                     Err(err) => {
                         crate::log::line(format!(
@@ -694,6 +708,19 @@ async fn run_tool(
                 }
             }
             let hits = crate::web::search(provider, query).await?;
+            // A check's whole answer is the top result; a list of hits would be cut on the card
+            if brief {
+                let Some(top) = hits.first() else {
+                    // i18n-ok: model-facing tool error; the card names the failed step.
+                    return Err("Wyszukiwanie nie zwróciło żadnego wyniku.".to_string());
+                };
+                let snippet = top.snippet.trim();
+                return Ok(if snippet.is_empty() {
+                    top.title.clone()
+                } else {
+                    format!("{}: {snippet}", top.title)
+                });
+            }
             Ok(crate::web::format_hits(&hits))
         }
         "fetch_url" => {
@@ -835,7 +862,18 @@ async fn run_tool(
 
 /// Runs one routine step with the model out of the loop, same executor as the chat
 pub(crate) async fn run_step(tool: &str, args: &Value) -> Result<String, String> {
-    run_tool(tool, args, "", true, false).await
+    let settings = crate::settings::load();
+    let check = crate::routines::CHECK_TOOLS.contains(&tool);
+    // The switches are honoured at the hour too, not only when the plan was made
+    if check && !settings.web_search {
+        // i18n-ok: model-facing tool error; the model says it in the user's own language.
+        return Err("Wyszukiwanie w sieci jest wyłączone w ustawieniach.".to_string());
+    }
+    // With a DeepSeek key the search runs on DeepSeek's own server, as the chat does
+    // with thinking off; anything else falls back to the app's keyless chain.
+    let delegated = settings.provider == providers::DEEPSEEK.id;
+    // A check's answer is shown whole on the card, so it is asked for briefly
+    run_tool(tool, args, &settings.search_provider, true, delegated, check).await
 }
 
 #[derive(Default)]
@@ -1130,15 +1168,22 @@ fn source_link(url: &str) -> &str {
 /// One search through DeepSeek's own server-side tool, for a turn with thinking off
 /// where the API will not take the server tool next to the client ones. Returns the
 /// findings as plain text with the cited links at the end.
-async fn server_search(query: &str) -> Result<String, String> {
+async fn server_search(query: &str, brief: bool) -> Result<String, String> {
     let provider = &providers::DEEPSEEK;
     let key = secrets::get(provider.key_name)
         .ok_or_else(|| format!("No {} API key — open the settings.", provider.label))?;
+    let prompt = if brief {
+        // The check's query comes from the chat model and may be in English; the card is the user's
+        let lang = if crate::settings::load().language == "pl" { "Polish" } else { "English" };
+        format!("{CHECK_SEARCH_PROMPT} The user's language is {lang}: write the answer in {lang}.")
+    } else {
+        SERVER_SEARCH_PROMPT.to_string()
+    };
     let mut body = json!({
         "model": provider.default_model,
         "stream": false,
         "messages": [
-            { "role": "system", "content": SERVER_SEARCH_PROMPT },
+            { "role": "system", "content": prompt },
             { "role": "user", "content": query }
         ],
         "tools": [{ "type": "deepseek_web_search" }]
@@ -1166,7 +1211,8 @@ async fn server_search(query: &str) -> Result<String, String> {
         .to_string();
     let sources = source_urls(&message);
     let mut out = text;
-    if !sources.is_empty() {
+    // A check is shown, not cited: links would only make the card longer
+    if !brief && !sources.is_empty() {
         out.push_str("\n\nSources:");
         for url in sources.iter().take(5) {
             out.push_str("\n");
@@ -1514,6 +1560,7 @@ pub async fn send(
                 options.provider,
                 options.terminal,
                 route == WebRoute::Delegated,
+                false,
             )
             .await
             {

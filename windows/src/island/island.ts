@@ -124,7 +124,8 @@ export class Island {
   private botShown = false;
   /** At least one redraw of the character is owed before the loop may rest again */
   private botDirty = true;
-  private ambientTimer: number | null = null;
+  /** Avatar motion switch last applied, so a flip wakes or settles her loop */
+  private motionOn: boolean | null = null;
   private pcWatchReported: boolean | null = null;
   /** Everything about the character that can change how she is drawn */
   private botKeyValue = "";
@@ -462,12 +463,16 @@ export class Island {
       State.isPinned = true;
       this.fsm.pinned = true;
     }
-    // A missed routine waiting on its question keeps the stage the same way
-    if (State.routineReport?.missed && (view === "home" || view === "prompt")) {
-      void Bridge.log(`expand ${view} -> missed routine #${State.routineReport.id}`);
-      view = "routineAsk";
-      State.isPinned = true;
-      this.fsm.pinned = true;
+    // A missed routine waiting on its question keeps the stage the same way, and so does
+    // a check card with something to read
+    if (State.routineReport && (view === "home" || view === "prompt")) {
+      const keep = routineView(State.routineReport);
+      if (keep === "routineAsk" || keep === "routineCheck") {
+        void Bridge.log(`expand ${view} -> routine #${State.routineReport.id} (${keep})`);
+        view = keep;
+        State.isPinned = true;
+        this.fsm.pinned = true;
+      }
     }
     this.stopSequenceIfLeaving(view);
     // Tell the FSM first, left in petit it keeps the countdown and folds the open view
@@ -523,7 +528,7 @@ export class Island {
     State.routineShownAt = performance.now();
     const view = routineView(next);
     void Bridge.log(`routine #${next.id} report shown ${view} (${State.queuedRoutines.length} more)`);
-    if (next.missed) {
+    if (next.missed || view === "routineCheck") {
       // It waits for the answer to its question, like a reminder does
       State.isPinned = true;
       this.alert(view);
@@ -593,8 +598,8 @@ export class Island {
     // Folding is how a routine report is read, and Rust closes the record right there
     if (ROUTINE_VIEWS.has(State.view)) {
       if (State.routineReport) {
-        // A missed routine asks a question only its two buttons answer
-        if (State.routineReport.missed) return;
+        // A missed routine asks and a check tells something: only their buttons end them
+        if (State.routineReport.missed || State.view === "routineCheck") return;
         if (performance.now() - State.routineShownAt < REMINDER_GRACE_MS) return;
         void Bridge.routineDone(State.routineReport.id);
         void Bridge.log(`routine #${State.routineReport.id} report folded away`);
@@ -956,18 +961,25 @@ export class Island {
 
   // ── Geometry ────────────────────────────────────────────────────────────────
 
+  /** Characters of the finding a check card holds: the whole text decides the card height */
+  private checkChars(): number {
+    const r = State.routineReport;
+    if (!r) return 0;
+    return r.outcomes.reduce((n, o) => n + (o.found?.length ?? 0), 0);
+  }
+
   private targetSize(): { w: number; h: number; r: number } {
     // A dragged size wins, and is not clamped by the window that follows a call behind
     if (State.mode === "expanded" && this.resize) {
       // the island can be pulled bigger for a moment, never smaller than its own size
-      const floor = islandSize("expanded", State.view, State.chatHistory.length);
+      const floor = islandSize("expanded", State.view, State.chatHistory.length, this.checkChars());
       const maxW = Math.max(floor.w, EXPANDED_W, window.screen.availWidth - 24);
       const maxH = Math.max(floor.h + 40, window.screen.availHeight - 80);
       const w = clamp(this.resize.w, floor.w, maxW);
       const h = clamp(this.resize.h, floor.h, maxH);
       return { w, h, r: EXPANDED_CORNER };
     }
-    const { w, h } = islandSize(State.mode, State.view, State.chatHistory.length);
+    const { w, h } = islandSize(State.mode, State.view, State.chatHistory.length, this.checkChars());
     const r = State.mode === "expanded" ? EXPANDED_CORNER : ROUNDED_CORNER;
     return { w, h, r };
   }
@@ -1145,9 +1157,11 @@ export class Island {
     }
     this.wasInIsland = inIsland;
 
-    // Bot hover to love
+    // Bot hover to love, only with motion on: a still avatar ignores the pointer
     const wasBotHovering = this.botHovering;
-    const overBot = State.mode === "expanded" && State.stateOverride == null && this.isBotHit(x, y);
+    const overBot =
+      State.settings.avatarMotion && State.mode === "expanded" &&
+      State.stateOverride == null && this.isBotHit(x, y);
     if (overBot && !this.botHovering) this.botHoverIn(x, y);
     if (!overBot && this.botHovering) this.cancelBotHover();
     this.botHovering = overBot;
@@ -1180,32 +1194,6 @@ export class Island {
     this.engine.tgEs = 1.08;
     Sound.play("hover");
     this.scheduleLove();
-  }
-
-  /** The only motion while she rests: a rare blink or a glance to one side */
-  private armAmbient() {
-    this.clearAmbient();
-    const canRest =
-      State.mode === "expanded" &&
-      this.botShown &&
-      !this.botHovering &&
-      State.stateOverride == null &&
-      this.fsm.state !== "greeting" &&
-      !UploadSeq.isActive;
-    if (!canRest) return;
-    const wait = 4800 + Math.random() * 5000;
-    this.ambientTimer = window.setTimeout(() => {
-      this.ambientTimer = null;
-      if (State.mode !== "expanded" || this.botHovering || State.stateOverride != null) return;
-      if (Math.random() < 0.4) this.engine.blink();
-      else this.engine.glance(Math.random() < 0.5 ? -1 : 1);
-      this.ensureRunning();
-    }, wait);
-  }
-
-  private clearAmbient() {
-    if (this.ambientTimer != null) window.clearTimeout(this.ambientTimer);
-    this.ambientTimer = null;
   }
 
   private scheduleLove() {
@@ -1268,7 +1256,6 @@ export class Island {
 
   ensureRunning() {
     if (this.running) return;
-    this.clearAmbient();
     // A real wake: the minute of stillness starts over
     this.parked = false;
     this.stillSince = null;
@@ -1311,9 +1298,13 @@ export class Island {
     const greetingActive = this.greetingViewUp() && this.greetingStarted;
     const settling =
       this.width.animating || this.height.animating || this.radius.animating;
-    // The avatar rests on a still frame; a look or a blink comes from the ambient timer
-    const animateIdle = this.botShown && this.botHovering;
+    // With motion on she animates on her own and her eyes stay on the pointer; off is a
+    // still frame, and the pointer does not wake her
+    const motionOn = State.settings.avatarMotion;
+    const animateIdle = this.botShown && motionOn;
     this.engine.animateIdle = animateIdle;
+    // The little characters in the pills follow the same switch
+    const minisAnimate = miniBotCount() > 0 && motionOn;
 
     if (greetingActive) {
       const gctx = this.greetingCanvas.getContext("2d");
@@ -1337,7 +1328,7 @@ export class Island {
     this.uploadCanvas.el.classList.toggle("on", uploadActive);
     this.viewsEl.classList.toggle("hidden-by-upload", uploadActive);
 
-    tickMiniBots(dt);
+    tickMiniBots(dt, minisAnimate);
     this.views.get(State.view)?.tick?.(nowMs);
     if (UploadSeq.isActive) this.stepSequence();
     this.updateCountdown(nowMs);
@@ -1348,7 +1339,7 @@ export class Island {
       : settling ||
         !this.botCx.settled || !this.botCy.settled || !this.botSize.settled ||
         greetingActive || uploadActive || UploadSeq.isActive ||
-        countdownUp ||
+        countdownUp || animateIdle || minisAnimate ||
         (State.mode === "expanded" && State.view === "reminder") ||
         (this.botShown && this.engine.busy) ||
         (miniBotCount() > 0 && miniBotsBusy());
@@ -1358,7 +1349,6 @@ export class Island {
       // A folded island ignores repeats of the same picture; a card on screen still redraws
       this.parked = State.mode !== "expanded";
       Sound.idle();
-      this.armAmbient();
       // The loop stops on purpose, ensureRunning starts it again on the next wake
       return -1;
     }
@@ -1373,7 +1363,7 @@ export class Island {
       !(State.mode === "expanded" && State.view === "prompt");
 
     // A minute of the same picture: the loop parks and the card is finally allowed to idle
-    if (still && State.mode !== "expanded") {
+    if (still && State.mode !== "expanded" && !animateIdle && !minisAnimate) {
       if (this.stillSince == null) this.stillSince = nowMs;
       if (nowMs - this.stillSince >= PARK_AFTER_MS) {
         this.running = false;
@@ -1556,7 +1546,7 @@ export class Island {
     this.mixerExpanded = expanded;
     State.mixerExpanded = expanded;
     if (expanded) {
-      const floor = islandSize("expanded", State.view, State.chatHistory.length);
+      const floor = islandSize("expanded", State.view, State.chatHistory.length, this.checkChars());
       // the window is the panel, so it has to lead: the island cannot outgrow its window
       this.resize = { w: floor.w, h: MIXER_OPEN_H };
       this.animateGeometry(false);
@@ -1639,7 +1629,7 @@ export class Island {
       const wantedW = startW + (e.screenX - fromX) * 2;
       const wantedH = startH + (e.screenY - fromY);
       // shrinking is locked at the island's own size; growing stays free
-      const floor = islandSize("expanded", State.view, State.chatHistory.length);
+      const floor = islandSize("expanded", State.view, State.chatHistory.length, this.checkChars());
       const maxW = Math.max(floor.w, EXPANDED_W, window.screen.availWidth - 24);
       const maxH = Math.max(floor.h + 40, window.screen.availHeight - 80);
       const w = Math.round(clamp(wantedW, floor.w, maxW));
@@ -1724,6 +1714,10 @@ export class Island {
     const musicCard = State.view === "home" && State.mode === "expanded" && musicPlaying();
     this.engine.bodyColor = musicCard ? hexToRGB("#F472B6") : tinted && focus ? hexToRGB(focus.color) : null;
     this.engine.particleOverhang = BOT_OVERHANG;
+    // Eyes and face follow the pointer only while her motion is on
+    const motion = State.settings.avatarMotion !== false;
+    this.engine.lookX = motion ? this.lookX() : 0;
+    this.engine.lookY = motion ? this.lookY() : 0;
     if (this.engine.morph > 0.3) {
       this.engine.slotHTarget = State.fileDragOver ? 0.2 : 0;
     } else {
@@ -1737,6 +1731,17 @@ export class Island {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, hCss);
     this.engine.draw(ctx, w, hCss);
+  }
+
+  /** tanh of the distance to the bot */
+  private lookX(): number {
+    const rect = this.islandRect();
+    const botScreenX = rect.x + this.botCx.value;
+    return Math.tanh((State.mouse.x - botScreenX) / 260);
+  }
+
+  private lookY(): number {
+    return -Math.tanh((State.mouse.y - this.botCy.value) / 200);
   }
 
   /** The character and the cards around her, without the data samples that only feed a view */
@@ -1857,7 +1862,7 @@ export class Island {
       if (hint) hint.textContent = peek ? peek.label : hotkey;
     }
 
-    syncMiniBotStates(State.tasks);
+    syncMiniBotStates(State.tasks, State.settings.avatarMotion);
     this.engine.setState(State.effectiveState);
     this.syncPcWatch();
   }
@@ -1869,6 +1874,12 @@ export class Island {
     this.fsm.homeToPetitDelay = State.settings.autoCloseInterval;
     this.fsm.petitToHiddenDelay = State.settings.notchHideInterval;
     State.notify();
+    // Flipping the avatar's motion switch starts or stops her loop at once
+    if (this.motionOn !== State.settings.avatarMotion) {
+      this.motionOn = State.settings.avatarMotion;
+      this.botDirty = true;
+      this.ensureRunning();
+    }
   }
 
   /** Rust already made the top edge click-through, this keeps the island away */
@@ -1883,6 +1894,12 @@ export class Island {
     // A reminder is the one thing a game may not take away, it keeps its countdown
     if (State.reminder && State.view === "reminder" && State.mode === "expanded") {
       void Bridge.log("ui  fullscreen on — the reminder card stays up");
+      State.notify();
+      return;
+    }
+    // A check card is telling the user something; a game starting does not take it away
+    if (State.view === "routineCheck" && State.mode === "expanded") {
+      void Bridge.log("ui  fullscreen on — the check card stays up");
       State.notify();
       return;
     }
