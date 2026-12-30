@@ -1902,7 +1902,9 @@ pub fn run() {
                 loaded.pin_hotkey.clone(),
             );
 
-            // A killed run leaves children behind, and logs that no longer mean anything
+            // Entries left by an older build roam with the profile; rewrite them local
+            std::thread::spawn(secrets::harden);
+            // Killed runs leave children behind, and logs that no longer mean anything
             shell::kill_orphans();
             shell::clear_logs();
             log::line(format!(
