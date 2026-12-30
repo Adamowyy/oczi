@@ -2411,7 +2411,7 @@ dependencies = [
 
 [[package]]
 name = "oczi"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "png 0.17.16",
  "reqwest 0.12.28",
